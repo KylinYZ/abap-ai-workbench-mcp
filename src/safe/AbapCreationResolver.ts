@@ -324,11 +324,14 @@ function requireSource(value: string | undefined, objectType: CreationObjectType
 
 function assertSourceFrame(objectType: CreationObjectType, objectName: string, source: string): void {
   const escaped = escapeRegExp(objectName);
-  if (objectType === 'PROGRAM' && !new RegExp(`^\\s*(REPORT|PROGRAM)\\s+${escaped}\\s*\\.`, 'i').test(source)) {
+  // Ignore only leading blank/comment lines for declaration validation. ABAP's
+  // asterisk comments start in column one; retain the original source and hash.
+  const declarationSource = source.replace(/^(?:(?:[ \t]*|\*[^\r\n]*|[ \t]*"[^\r\n]*)(?:\r\n|\r|\n|$))*/, '');
+  if (objectType === 'PROGRAM' && !new RegExp(`^\\s*(REPORT|PROGRAM)\\s+${escaped}\\s*\\.`, 'i').test(declarationSource)) {
     throw invalidGraph(`Program source must start with REPORT or PROGRAM ${objectName}.`);
   }
   if (objectType === 'FUNCTION_MODULE') {
-    if (!new RegExp(`^\\s*FUNCTION\\s+${escaped}(?:\\s|\\.)`, 'i').test(source)
+    if (!new RegExp(`^\\s*FUNCTION\\s+${escaped}(?:\\s|\\.)`, 'i').test(declarationSource)
       || !/ENDFUNCTION\s*\.\s*$/i.test(source)) {
       throw invalidGraph(`Function-module source must start with FUNCTION ${objectName} and end with ENDFUNCTION.`);
     }

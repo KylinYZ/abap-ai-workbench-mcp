@@ -1,6 +1,7 @@
 import { AbapCreationResolver } from '../safe/AbapCreationResolver';
 import { SafetyPolicy } from '../safe/SafetyPolicy';
 import type { CreationAdtClient } from '../safe/creationTypes';
+import { sourceHash } from '../safe/sourceTools';
 
 const policy = new SafetyPolicy({
   sapUrl: 'https://dev.example.com',
@@ -33,6 +34,55 @@ function client(): jest.Mocked<CreationAdtClient> {
 }
 
 describe('AbapCreationResolver', () => {
+  it.each(['REPORT', 'PROGRAM'])('accepts leading blank and ABAP comment lines before %s without altering source', async keyword => {
+    const source = `\r\n* 程序说明\r\n  " header\r\n\t\r\n  ${keyword.toLowerCase()} znew.\r\nWRITE / 'demo'.\r\n`;
+    const [resolved] = await new AbapCreationResolver(client(), policy).resolve([{
+      objectType: 'PROGRAM', objectName: 'ZNEW', description: 'New', packageName: 'Z001', source
+    }]);
+    expect(resolved.source).toBe(source);
+    expect(resolved.sourceHash).toBe(sourceHash(source));
+  });
+
+  it.each([
+    '* REPORT znew.\n" comment only',
+    '* header\nWRITE / \'first\'.\nREPORT znew.',
+    '* header\nREPORT zother.',
+    '* header\nREPORT znew_suffix.',
+    '* header\nREPORT znew',
+    '  * not a column-one comment\nREPORT znew.'
+  ])('rejects a program without an exact first declaration after its header (%s)', async source => {
+    const adt = client();
+    await expect(new AbapCreationResolver(adt, policy).resolve([{
+      objectType: 'PROGRAM', objectName: 'ZNEW', description: 'New', packageName: 'Z001', source
+    }])).rejects.toMatchObject({ code: 'INVALID_CREATION_GRAPH' });
+    expect(adt.searchObject).not.toHaveBeenCalled();
+  });
+
+  it.each(['\n', '\r\n', '\r'])('accepts function-module comment headers with %j line endings and preserves the full source', async newline => {
+    const source = ['', '* 函数说明', '  " header', '', 'FUNCTION z_fm.', 'ENDFUNCTION.', ''].join(newline);
+    const resolved = await new AbapCreationResolver(client(), policy).resolve([
+      { objectType: 'FUNCTION_GROUP', objectName: 'ZFG', description: 'Group', packageName: 'Z001' },
+      { objectType: 'FUNCTION_MODULE', objectName: 'Z_FM', description: 'Module', parentFunctionGroup: 'ZFG', source }
+    ]);
+    expect(resolved[1].source).toBe(source);
+    expect(resolved[1].sourceHash).toBe(sourceHash(source));
+  });
+
+  it.each([
+    '* FUNCTION z_fm.\n" ENDFUNCTION.',
+    '* header\nDATA value TYPE i.\nFUNCTION z_fm.\nENDFUNCTION.',
+    '* header\nFUNCTION z_other.\nENDFUNCTION.',
+    '* header\nFUNCTION z_fm_suffix.\nENDFUNCTION.',
+    '* header\nFUNCTION z_fm.\n',
+    '* header\nFUNCTION z_fm.\nENDFUNCTION.\nWRITE / \'extra\'.',
+    '* header\nFUNCTION z_fm.\nENDFUNCTION.\n" trailing comment'
+  ])('preserves function-module declaration and tail rejection (%s)', async source => {
+    await expect(new AbapCreationResolver(client(), policy).resolve([
+      { objectType: 'FUNCTION_GROUP', objectName: 'ZFG', description: 'Group', packageName: 'Z001' },
+      { objectType: 'FUNCTION_MODULE', objectName: 'Z_FM', description: 'Module', parentFunctionGroup: 'ZFG', source }
+    ])).rejects.toMatchObject({ code: 'INVALID_CREATION_GRAPH' });
+  });
+
   it('falls back to TADIR SQL when quick search fails (A7 degradation)', async () => {
     // quick search 端点间歇 400（真机实证）；降级用 TADIR 只读 SQL 判定缺席
     const adt = client();

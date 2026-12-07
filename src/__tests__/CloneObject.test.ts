@@ -181,6 +181,20 @@ describe('CloneObjectWorkflow', () => {
       .rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
   });
 
+  it('delegates a comment-headed program clone without changing the renamed source', async () => {
+    const source = `* Source header\nREPORT ZVSRC.\nWRITE / 'demo'.`;
+    const expectedSource = `* Source header\nREPORT ZVDST.\nWRITE / 'demo'.`;
+    const { workflow, delegate } = makeWorkflow(source);
+    const preview = await workflow.preview({
+      objectType: 'PROGRAM', sourceName: 'ZVSRC', targetName: 'ZVDST', packageName: 'Z001', transport: 'S4HK900009'
+    });
+    const planId = (preview as { plan: { clonePlanId: string } }).plan.clonePlanId;
+    await expect(workflow.applyConfirmed(planId)).resolves.toMatchObject({ status: 'success' });
+    const previewRequest = delegate.preview.mock.calls[0][0] as Record<string, unknown>;
+    expect(previewRequest).toMatchObject({ objectKind: 'PROGRAM', name: 'ZVDST' });
+    expect(previewRequest.source).toBe(expectedSource);
+  });
+
   it('rejects context-mismatched plan access (replay across profiles)', async () => {
     // 同一 policy 对象原地改 profile：plan 的上下文快照在 preview 时冻结，
     // apply/status 时按当前 policy 上下文比对——跨 profile 重放必须拒绝。
