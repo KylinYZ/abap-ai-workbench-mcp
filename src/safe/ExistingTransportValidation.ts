@@ -46,8 +46,9 @@ const R3TR_TYPES: Record<string, string> = { PROGRAM: 'PROG', CLASS: 'CLAS', PRO
 const GUIDANCE = 'Inspect the object and current-user task in SE09/SE10. If a new workbench request is needed, create it there and make a fresh preview.';
 
 /**
- * Keep successful ADT availability checks authoritative. Missing routes permit only
- * an already-registered, locked object in the same package and current user's task.
+ * Keep successful ADT availability checks authoritative. Missing routes or a known
+ * user-tree details response require an already-registered, locked object in the
+ * same package and current user's task.
  * Request status alone cannot prove package or object applicability.
  */
 export async function validateExistingTransport(
@@ -141,8 +142,11 @@ async function validateAvailability(
 
   try {
     const details = await client.transportDetails(transportRequest);
+    const treeResponse = details?.detailsResponse;
+    const userWorkbenchTree = treeResponse?.shape === 'USER_WORKBENCH_TREE';
+    if (userWorkbenchTree) compatibilityRequired = true;
     const number = String(details?.['tm:number'] ?? '').trim().toUpperCase();
-    if (number && number !== transportRequest) {
+    if ((number && number !== transportRequest) || (userWorkbenchTree && treeResponse.requestedNumber !== transportRequest)) {
       throw new SafeAbapError('TRANSPORT_INVALID', 'CTS_DETAILS', 'SAP returned details for a different transport request.');
     }
     const requestType = String((details as unknown as Record<string, unknown>)?.['tm:type'] ?? '').trim().toUpperCase();
@@ -153,8 +157,19 @@ async function validateAvailability(
     if (status === 'R' || status.includes('RELEASE')) {
       throw new SafeAbapError('TRANSPORT_INVALID', 'CTS_VALIDATION', `Transport ${transportRequest} is already released.`);
     }
-    if (!allowedStatuses.includes(status)) {
+    if (!allowedStatuses.includes(status) && !(userWorkbenchTree && !status)) {
       throw new SafeAbapError('TRANSPORT_INVALID', 'CTS_DETAILS', `SAP did not prove transport ${transportRequest} is unreleased and modifiable.`);
+    }
+    if (userWorkbenchTree) {
+      for (const request of treeResponse.matchingRequests) {
+        if (request.released || request.status === 'R' || request.status.includes('RELEASE')) {
+          throw new SafeAbapError('TRANSPORT_INVALID', 'CTS_VALIDATION', `Transport ${transportRequest} is already released.`);
+        }
+        if (request.number !== transportRequest || !allowedStatuses.includes(request.status)
+          || (request.type && String(request.type).trim().toUpperCase() !== 'K')) {
+          throw new SafeAbapError('TRANSPORT_INVALID', 'CTS_DETAILS', 'The user request tree contains incompatible transport details.');
+        }
+      }
     }
   } catch (error) {
     if (error instanceof SafeAbapError && error.code === 'POLICY_DENIED') throw error;
@@ -201,8 +216,8 @@ function column(row: Record<string, unknown>, name: string): string | undefined 
  * be reconstructed, and only when the returned projected schema confirms them.
  */
 function initialColumn(result: TransportQueryResult, row: Record<string, unknown>, name: string): string | undefined {
-  const present = Object.keys(row).some(key => key.toUpperCase().split(/[.~]/).pop() === name);
-  if (present) return column(row, name);
+  const value = column(row, name);
+  if (value !== undefined) return value;
   return result.columns?.some(item => item.name.toUpperCase().split(/[.~]/).pop() === name) ? '' : undefined;
 }
 

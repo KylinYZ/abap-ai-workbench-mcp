@@ -7,6 +7,7 @@
  */
 import { transportDetails, transportInfo } from '../adt/api/transports';
 import { backendDiagnostic } from '../safe/PreviewDiagnostics';
+import { DIRECT_WORKBENCH_TREE_XML, TARGET_WORKBENCH_TREE_XML } from './fixtures/transportEvidence';
 
 // 真机抓包节选：请求 S4HK900029 + 自动子任务 S4HK900030 + tm:all_objects 包装条目
 const REAL_SHAPE_XML = `<?xml version="1.0" encoding="UTF-8"?>
@@ -40,6 +41,7 @@ describe('transportDetails 解析（tm:all_objects 真机形态回归）', () =>
     expect(details.objects[1]['tm:name']).toBe('ZPRGWF0864');
     expect(details.tasks).toHaveLength(1);
     expect(details.tasks[0]['tm:number']).toBe('S4HK900030');
+    expect(details).not.toHaveProperty('detailsResponse');
   });
 
   it('兼容旧形态：直接子级 tm:abap_object 仍然解析', async () => {
@@ -53,6 +55,59 @@ describe('transportDetails 解析（tm:all_objects 真机形态回归）', () =>
     const details = await transportDetails(h, 'DEVK900001');
     expect(details.objects).toHaveLength(1);
     expect(details.objects[0]['tm:name']).toBe('ZOLD');
+    expect(details).not.toHaveProperty('detailsResponse');
+  });
+});
+
+describe('transportDetails user workbench tree classification', () => {
+  function parseDetails(body: string) {
+    const http = { request: jest.fn().mockResolvedValue({ body }) } as unknown as Parameters<typeof transportDetails>[0];
+    return transportDetails(http, 'DEVK900001');
+  }
+
+  it.each([DIRECT_WORKBENCH_TREE_XML, TARGET_WORKBENCH_TREE_XML])('marks a rooted tree without presenting it as exact request proof %#', async xml => {
+    const details = await parseDetails(xml);
+    expect(details).toEqual({
+      objects: [], links: [], tasks: [],
+      detailsResponse: {
+        shape: 'USER_WORKBENCH_TREE', requestedNumber: 'DEVK900001',
+        matchingRequests: [{ number: 'DEVK900001', status: 'D', type: 'K', released: false }]
+      }
+    });
+    expect(details).not.toHaveProperty('tm:number');
+    expect(details).not.toHaveProperty('tm:status');
+  });
+
+  it('classifies the tree when the requested number is absent without substituting another row', async () => {
+    const details = await parseDetails(TARGET_WORKBENCH_TREE_XML.replace(/DEVK900001/g, 'DEVK900097'));
+    expect(details.detailsResponse).toMatchObject({ shape: 'USER_WORKBENCH_TREE', matchingRequests: [] });
+    expect(details.objects).toEqual([]);
+  });
+
+  it.each([
+    '', '<tm:root xmlns:tm="http://www.sap.com/cts/transportorganizer"/>',
+    DIRECT_WORKBENCH_TREE_XML.replace(/tm:workbench/g, 'tm:customizing'),
+    DIRECT_WORKBENCH_TREE_XML.replace('http://www.sap.com/cts/transportorganizer', 'urn:unknown'),
+    DIRECT_WORKBENCH_TREE_XML.replace('http://www.sap.com/cts/transportorganizer', 'http://www.sap.com/cts/adt/tm'),
+    DIRECT_WORKBENCH_TREE_XML.replace(/tm:root/g, 'tm:wrapper'),
+    DIRECT_WORKBENCH_TREE_XML.replace('tm:status="D"', 'tm:unknown="D"'),
+    DIRECT_WORKBENCH_TREE_XML.replace('</tm:workbench>', ''),
+    DIRECT_WORKBENCH_TREE_XML.replace('<tm:workbench>', '<tm:request tm:number="DEVK900001" tm:status="D"/><tm:workbench>')
+  ])('does not mark missing, unknown, malformed or mixed exact-request responses %#', async xml => {
+    const details = await parseDetails(xml);
+    expect(details).not.toHaveProperty('detailsResponse');
+  });
+
+  it('retains all conflicting matching rows across targets and released sections', async () => {
+    const xml = TARGET_WORKBENCH_TREE_XML.replace('</tm:target>', `</tm:target>
+      <tm:target tm:name="OTHER"><tm:released>
+        <tm:request tm:number="DEVK900001" tm:status="R" tm:type="K"/>
+      </tm:released></tm:target>`);
+    const details = await parseDetails(xml);
+    expect(details.detailsResponse?.matchingRequests).toEqual([
+      { number: 'DEVK900001', status: 'D', type: 'K', released: false },
+      { number: 'DEVK900001', status: 'R', type: 'K', released: true }
+    ]);
   });
 });
 

@@ -12,6 +12,7 @@ import {
   xmlNodeAttr
 } from "../utilities"
 import { Link } from "./objectstructure"
+import { XMLValidator } from "fast-xml-parser"
 
 interface TransportHeader {
   TRKORR: string
@@ -214,6 +215,16 @@ export interface TransportTask {
 
 export interface TransportRequest extends TransportTask {
   tasks: TransportTask[]
+  detailsResponse?: {
+    shape: "USER_WORKBENCH_TREE"
+    requestedNumber: string
+    matchingRequests: Array<{
+      number: string
+      status: string
+      type?: string
+      released: boolean
+    }>
+  }
 }
 
 export interface TransportTarget {
@@ -257,12 +268,38 @@ const parseTargets = (s: any) => ({
   released: xmlArray(s, "tm:released", "tm:request").map(parseRequest)
 })
 
+function userWorkbenchTreeResponse(parsed: any, body: string, transportNumber: string): TransportRequest["detailsResponse"] {
+  const root = parsed?.["tm:root"]
+  if (!root || Array.isArray(root) || root["tm:request"] !== undefined
+    || root["@_xmlns:tm"] !== "http://www.sap.com/cts/transportorganizer") return
+  const workbench = root["tm:workbench"]
+  if (!workbench || typeof workbench !== "object" || Array.isArray(workbench)) return
+  const containers = [workbench, ...xmlArray<any>(workbench, "tm:target")]
+  const requests = containers.flatMap(container => ["tm:modifiable", "tm:released"].flatMap(kind =>
+    xmlArray<any>(container, kind, "tm:request").map(request => ({
+      number: String(request?.["@_tm:number"] ?? "").trim().toUpperCase(),
+      status: String(request?.["@_tm:status"] ?? "").trim().toUpperCase(),
+      type: request?.["@_tm:type"],
+      released: kind === "tm:released"
+    }))))
+  if (!requests.length || requests.some(request => !/^[A-Z0-9]{10}$/.test(request.number) || !request.status)
+    || XMLValidator.validate(body) !== true) return
+  return {
+    shape: "USER_WORKBENCH_TREE",
+    requestedNumber: transportNumber,
+    matchingRequests: requests.filter(request => request.number === transportNumber.toUpperCase())
+  }
+}
+
 export async function transportDetails(h: AdtHTTP, transportNumber: string) {
   const Accept = "application/vnd.sap.adt.transportorganizer.v1+xml"
   const url = `/sap/bc/adt/cts/transportrequests/${transportNumber}`
   const raw = await h.request(url, { headers: { Accept } })
   const parsed = fullParse(raw.body)
-  return parseRequest(xmlNode(parsed, "tm:root", "tm:request"))
+  const details = parseRequest(xmlNode(parsed, "tm:root", "tm:request"))
+  const treeResponse = userWorkbenchTreeResponse(parsed, raw.body, transportNumber)
+  if (treeResponse) details.detailsResponse = treeResponse
+  return details
 }
 
 export async function userTransports(h: AdtHTTP, user: string, targets = true) {

@@ -2,11 +2,13 @@ import {
   validateExistingTransport,
   validateExistingTransportBatch,
   verifyExistingTransportRegistration,
+  revalidateExistingTransportTask,
   assertTransportEvidenceUnchanged,
   type ExistingTransportClient,
   type ExistingTransportTarget
 } from '../safe/ExistingTransportValidation';
-import { transportEvidenceFixture } from './fixtures/transportEvidence';
+import { transportDetails } from '../adt/api/transports';
+import { DIRECT_WORKBENCH_TREE_XML, TARGET_WORKBENCH_TREE_XML, transportEvidenceFixture } from './fixtures/transportEvidence';
 
 const target: ExistingTransportTarget = {
   objectName: 'ZTEST', objectType: 'PROGRAM', packageName: 'ZPKG',
@@ -42,10 +44,16 @@ describe('existing-request compatibility evidence', () => {
     await expect(test.validate()).resolves.toMatchObject({ channel: 'CURRENT_USER_TASK' });
   });
 
+  it('reconstructs explicitly null initial cells only with projected metadata', async () => {
+    const test = harness();
+    test.header.STRKORR = null;
+    test.registration.OBJFUNC = null;
+    await expect(test.validate()).resolves.toMatchObject({ channel: 'CURRENT_USER_TASK' });
+  });
+
   it.each([
     ['header', 'TRKORR', 'DEVK999999'],
     ['header', 'STRKORR', 'DEVK900099'],
-    ['header', 'STRKORR', null],
     ['header', 'TRSTATUS', 'R'],
     ['header', 'TRSTATUS', 'M'],
     ['header', 'TRSTATUS', 'L'],
@@ -68,7 +76,6 @@ describe('existing-request compatibility evidence', () => {
     ['registration', 'OBJECT', 'REPS'],
     ['registration', 'OBJ_NAME', 'OTHER'],
     ['registration', 'OBJFUNC', 'D'],
-    ['registration', 'OBJFUNC', null],
     ['registration', 'LOCKFLAG', ''],
     ['registration', 'LOCKFLAG', undefined]
   ] as const)('rejects conflicting or insufficient %s.%s=%s', async (section, key, value) => {
@@ -77,8 +84,13 @@ describe('existing-request compatibility evidence', () => {
     await expect(test.validate()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID', stage: 'CTS_VALIDATION' });
   });
 
-  it.each(['STRKORR', 'OBJFUNC'])('requires projected schema for an omitted initial %s', async field => {
+  it.each([
+    ['STRKORR', 'missing'], ['STRKORR', 'null'], ['STRKORR', 'undefined'],
+    ['OBJFUNC', 'missing'], ['OBJFUNC', 'null'], ['OBJFUNC', 'undefined']
+  ])('requires projected schema for an initial %s returned as %s', async (field, representation) => {
     const test = harness();
+    const row = field === 'STRKORR' ? test.header : test.registration;
+    if (representation !== 'missing') row[field] = representation === 'null' ? null : undefined;
     const query = test.query.getMockImplementation()!;
     test.query.mockImplementation(async sql => {
       const result = await query(sql);
@@ -223,4 +235,148 @@ describe('existing-request compatibility evidence', () => {
     await expect(batch()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
     expect(test.query).toHaveBeenCalledTimes(5);
   });
+});
+
+describe.each(['single', 'batch'] as const)('ED1 request tree %s validation', mode => {
+  function treeHarness(xml = TARGET_WORKBENCH_TREE_XML) {
+    const test = harness();
+    const http = { request: jest.fn().mockResolvedValue({ body: xml }) } as unknown as Parameters<typeof transportDetails>[0];
+    test.client.transportDetails.mockImplementation(number => transportDetails(http, number));
+    return {
+      ...test,
+      validate: () => mode === 'single'
+        ? validateExistingTransport(test.client, target, 'DEVK900001', 'DEVEL')
+        : validateExistingTransportBatch(test.client, [target, { ...target }], 'DEVK900001', 'DEVEL', () => undefined)
+    };
+  }
+
+  it.each([DIRECT_WORKBENCH_TREE_XML, TARGET_WORKBENCH_TREE_XML])('requires full SQL evidence for either rooted tree shape %#', async xml => {
+    const test = treeHarness(xml);
+    const result = await test.validate();
+    const evidence = { channel: 'CURRENT_USER_TASK', transportRequest: 'DEVK900001', task: 'DEVK900002' };
+    expect(result).toEqual(mode === 'single' ? evidence : [evidence, evidence]);
+    expect(test.query).toHaveBeenCalledTimes(4);
+  });
+
+  it('requires SQL proof even with positive ADT availability and positive tree rows', async () => {
+    const test = treeHarness();
+    test.client.transportInfo.mockResolvedValue({ DEVCLASS: 'ZPKG', TRANSPORTS: [{ TRKORR: 'DEVK900001' }] });
+    test.registration.LOCKFLAG = '';
+    await expect(test.validate()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID', stage: 'CTS_VALIDATION' });
+    expect(test.query).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not require the user tree to contain a positive matching row', async () => {
+    const test = treeHarness(TARGET_WORKBENCH_TREE_XML.replace(/DEVK900001/g, 'DEVK900097'));
+    await expect(test.validate()).resolves.toBeDefined();
+    expect(test.query).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([
+    '', '<tm:root xmlns:tm="http://www.sap.com/cts/transportorganizer"/>',
+    DIRECT_WORKBENCH_TREE_XML.replace(/tm:workbench/g, 'tm:customizing'),
+    DIRECT_WORKBENCH_TREE_XML.replace('http://www.sap.com/cts/transportorganizer', 'urn:unknown'),
+    DIRECT_WORKBENCH_TREE_XML.replace('</tm:workbench>', ''),
+    '<tm:root xmlns:tm="http://www.sap.com/cts/transportorganizer"><tm:request tm:number="DEVK900001"/></tm:root>'
+  ])('rejects missing or unrecognized details before SQL %#', async xml => {
+    const test = treeHarness(xml);
+    await expect(test.validate()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID', stage: 'CTS_DETAILS' });
+    expect(test.query).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { DEVCLASS: 'ZPKG', TRANSPORTS: [] },
+    { DEVCLASS: 'OTHER', TRANSPORTS: [{ TRKORR: 'DEVK900001' }] },
+    { DEVCLASS: '$TMP', TRANSPORTS: [{ TRKORR: 'DEVK900001' }] },
+    { DEVCLASS: 'ZPKG', TRANSPORTS: [{ TRKORR: 'DEVK900001' }], MESSAGES: [{ SEVERITY: 'E' }] }
+  ])('honors authoritative transportInfo negatives before tree compatibility %#', async info => {
+    const test = treeHarness();
+    test.client.transportInfo.mockResolvedValue(info);
+    await expect(test.validate()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
+    expect(test.client.transportDetails).not.toHaveBeenCalled();
+    expect(test.query).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['R', 'K'], ['RELEASED', 'K'], ['M', 'K'], ['A', 'K'], ['D', 'W'], ['D', 'T']
+  ])('rejects targeted tree status %s / type %s despite positive SQL', async (status, type) => {
+    const xml = TARGET_WORKBENCH_TREE_XML.replace('tm:number="DEVK900001" tm:status="D" tm:type="K"',
+      `tm:number="DEVK900001" tm:status="${status}" tm:type="${type}"`);
+    const test = treeHarness(xml);
+    await expect(test.validate()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
+    expect(test.query).not.toHaveBeenCalled();
+  });
+
+  it('rejects a matching released-section row even if its status claims D', async () => {
+    const xml = TARGET_WORKBENCH_TREE_XML.replace('tm:number="DEVK900098" tm:status="R"', 'tm:number="DEVK900001" tm:status="D"');
+    const test = treeHarness(xml);
+    await expect(test.validate()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID', stage: 'CTS_VALIDATION' });
+    expect(test.query).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { 'tm:number': 'DEVK999999', 'tm:status': 'D' },
+    { 'tm:number': 'DEVK900001', 'tm:status': 'R' },
+    { 'tm:number': 'DEVK900001', 'tm:status': 'M' },
+    { 'tm:number': 'DEVK900001', 'tm:status': 'D', 'tm:type': 'W' }
+  ])('rejects explicit detail conflicts even if tree metadata is attached %#', async conflict => {
+    const test = treeHarness();
+    const details = await test.client.transportDetails('DEVK900001');
+    test.client.transportDetails.mockResolvedValue({ ...details, ...conflict });
+    await expect(test.validate()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
+    expect(test.query).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['header', 'TRSTATUS', 'R'], ['directory', 'DEVCLASS', 'OTHER'],
+    ['task', 'AS4USER', 'ANOTHER'], ['registration', 'LOCKFLAG', ''],
+    ['header', 'STRKORR', 'DEVK900099'], ['registration', 'OBJFUNC', 'D'],
+    ['task', 'STRKORR', null], ['registration', 'LOCKFLAG', null]
+  ] as const)('keeps independent per-object proof strict for %s.%s', async (section, key, value) => {
+    const test = treeHarness();
+    test[section][key] = value;
+    await expect(test.validate()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID', stage: 'CTS_VALIDATION' });
+  });
+
+  it.each([null, undefined])('reconstructs null or missing blank-predicate cells with full SQL evidence (%s)', async value => {
+    const test = treeHarness();
+    test.header.STRKORR = value;
+    test.registration.OBJFUNC = value;
+    await expect(test.validate()).resolves.toBeDefined();
+    expect(test.query).toHaveBeenCalledTimes(4);
+    const evidence = { channel: 'CURRENT_USER_TASK' as const, transportRequest: 'DEVK900001', task: 'DEVK900002' };
+    await expect(revalidateExistingTransportTask(test.client, target, evidence, 'DEVEL')).resolves.toBeUndefined();
+    await expect(verifyExistingTransportRegistration(test.client, target, evidence, 'DEVEL')).resolves.toBeUndefined();
+  });
+
+  it('requires SQL capability for recognized trees', async () => {
+    const test = treeHarness();
+    test.client.transportInfo.mockResolvedValue({ TRANSPORTS: [{ TRKORR: 'DEVK900001' }] });
+    delete (test.client as Partial<ExistingTransportClient>).runQuery;
+    await expect(test.validate()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID', details: {
+      compatibilityEvidence: { reason: 'READ_ONLY_SQL_UNAVAILABLE' }
+    } });
+  });
+
+  it('re-reads request and object evidence on subsequent validation', async () => {
+    const test = treeHarness();
+    await test.validate();
+    test.header.TRSTATUS = 'R';
+    await expect(test.validate()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
+    expect(test.query).toHaveBeenCalledTimes(5);
+  });
+});
+
+it('revalidates an ED1 task before writing and treats a changed post-write task as unknown', async () => {
+  const test = harness();
+  const http = { request: jest.fn().mockResolvedValue({ body: TARGET_WORKBENCH_TREE_XML }) } as unknown as Parameters<typeof transportDetails>[0];
+  test.client.transportDetails.mockImplementation(number => transportDetails(http, number));
+  const evidence = await test.validate();
+  await revalidateExistingTransportTask(test.client, target, evidence, 'DEVEL');
+  expect(test.query).toHaveBeenCalledTimes(8);
+  test.task.TRKORR = 'DEVK900003';
+  test.registration.TRKORR = 'DEVK900003';
+  await expect(revalidateExistingTransportTask(test.client, target, evidence, 'DEVEL')).rejects.toMatchObject({ code: 'STATE_DRIFT' });
+  await expect(verifyExistingTransportRegistration(test.client, target, evidence, 'DEVEL'))
+    .rejects.toMatchObject({ code: 'TRANSPORT_REGISTRATION_UNKNOWN' });
 });

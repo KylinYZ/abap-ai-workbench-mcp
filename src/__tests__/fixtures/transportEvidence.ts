@@ -1,5 +1,23 @@
 import type { TransportQueryResult } from '../../safe/ExistingTransportValidation';
 
+export const DIRECT_WORKBENCH_TREE_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<tm:root xmlns:tm="http://www.sap.com/cts/transportorganizer">
+  <tm:workbench>
+    <tm:modifiable>
+      <tm:request tm:number="DEVK900099" tm:status="D" tm:type="K" tm:owner="OTHER"/>
+      <tm:request tm:number="DEVK900001" tm:status="D" tm:type="K" tm:owner="DEVEL">
+        <tm:task tm:number="DEVK900002" tm:status="D" tm:owner="DEVEL"/>
+        <tm:all_objects><tm:abap_object tm:pgmid="R3TR" tm:type="PROG" tm:name="ZTEST"/></tm:all_objects>
+      </tm:request>
+    </tm:modifiable>
+    <tm:released><tm:request tm:number="DEVK900098" tm:status="R" tm:type="K"/></tm:released>
+  </tm:workbench>
+</tm:root>`;
+
+export const TARGET_WORKBENCH_TREE_XML = DIRECT_WORKBENCH_TREE_XML
+  .replace('<tm:workbench>', '<tm:workbench><tm:target tm:name="DEV" tm:desc="Development">')
+  .replace('</tm:workbench>', '</tm:target></tm:workbench>');
+
 /** datapreview omits initial values but retains the projected column schema. */
 export function transportEvidenceFixture(options: {
   request?: string;
