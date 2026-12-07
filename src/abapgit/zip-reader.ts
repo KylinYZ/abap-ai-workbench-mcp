@@ -26,8 +26,8 @@ export interface ZipTextEntry {
 
 /** ZIP 解析失败（结构/方法/截断）。 */
 export class ZipParseError extends Error {
-  constructor(message: string) {
-    super(`zip parse: ${message}`)
+  constructor(readonly reason: string, readonly entryPath?: string) {
+    super(`zip parse: ${entryPath ? `${entryPath}: ` : ''}${reason}`)
     this.name = 'ZipParseError'
   }
 }
@@ -85,21 +85,25 @@ export function readZipTextEntries(buffer: Buffer): ZipTextEntry[] {
     offset += 46 + nameLength + extraLength + commentLength
 
     // 本地文件头：名称/额外字段长度可能与中央目录不同，须按本地头实际值定位数据
-    if (localHeaderOffset + 30 > buffer.length) throw new ZipParseError(`${path}: local header out of range`)
-    if (u32(buffer, localHeaderOffset) !== 0x04034b50) throw new ZipParseError(`${path}: bad local signature`)
+    if (localHeaderOffset + 30 > buffer.length) throw new ZipParseError('local header out of range', path)
+    if (u32(buffer, localHeaderOffset) !== 0x04034b50) throw new ZipParseError('bad local signature', path)
     const localNameLength = u16(buffer, localHeaderOffset + 26)
     const localExtraLength = u16(buffer, localHeaderOffset + 28)
     const dataOffset = localHeaderOffset + 30 + localNameLength + localExtraLength
-    if (dataOffset + compressedSize > buffer.length) throw new ZipParseError(`${path}: data out of range`)
+    if (dataOffset + compressedSize > buffer.length) throw new ZipParseError('data out of range', path)
     const raw = buffer.subarray(dataOffset, dataOffset + compressedSize)
 
     let content: Buffer
     if (method === 0) {
       content = raw
     } else if (method === 8) {
-      content = inflateRawSync(raw)
+      try {
+        content = inflateRawSync(raw)
+      } catch {
+        throw new ZipParseError('invalid deflate data', path)
+      }
     } else {
-      throw new ZipParseError(`${path}: unsupported compression method ${method}`)
+      throw new ZipParseError(`unsupported compression method ${method}`, path)
     }
     entries.push({ path, text: content.subarray(0, uncompressedSize).toString('utf8') })
   }

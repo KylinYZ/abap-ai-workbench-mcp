@@ -110,6 +110,34 @@ describe('ChangePlanStore', () => {
     expect(store.view(plan.changePlanId).status).toBe('ROLLBACK_FAILED');
   });
 
+  it('retains unknown-write recovery payload and excludes it from eviction until retention expires', () => {
+    let recoveryId = 1;
+    const store = new ChangePlanStore(100, () => now, () => `recovery-${recoveryId++}`, 1, 500);
+    const plan = store.create(planInput());
+    store.beginApply(plan.changePlanId);
+    plan.executionPhase = 'OUTCOME_UNKNOWN';
+    store.setStatus(plan.changePlanId, 'OUTCOME_UNKNOWN');
+    expect(store.view(plan.changePlanId).execution).toMatchObject({ outcome: 'REQUIRES_INSPECTION', sourceWriteAttempted: true });
+    expect(() => store.beginApply(plan.changePlanId)).toThrow('already outcome_unknown');
+    expect(() => store.create(planInput())).toThrow('capacity');
+    now += 499;
+    expect(store.get(plan.changePlanId).targetSource).toContain('WRITE');
+    now += 1;
+    expect(store.get(plan.changePlanId).targetSource).toBe('');
+    expect(store.create(planInput()).status).toBe('PREVIEWED');
+  });
+
+  it.each([
+    ['PREVIEWED', 'NOT_STARTED'], ['APPLYING', 'IN_PROGRESS'],
+    ['APPLIED', 'APPLIED'], ['ROLLED_BACK', 'RESTORED'],
+    ['FAILED', 'FAILED_BEFORE_WRITE'], ['ROLLBACK_FAILED', 'REQUIRES_INSPECTION'], ['EXPIRED', 'EXPIRED']
+  ] as const)('explains %s execution state as %s', (status, outcome) => {
+    const store = new ChangePlanStore(100, () => now, () => 'plan');
+    const plan = store.create(planInput());
+    store.setStatus(plan.changePlanId, status);
+    expect(store.view(plan.changePlanId).execution).toMatchObject({ outcome, nextStep: expect.any(String) });
+  });
+
   it('evicts the oldest removable terminal record before creating a new plan', () => {
     const store = new ChangePlanStore(100, () => now, () => `plan-${nextId++}`, 2, 500);
     const first = store.create(planInput());

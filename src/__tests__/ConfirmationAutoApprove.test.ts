@@ -13,6 +13,7 @@ import { RepositoryCreationConfirmationChallengeStore } from '../safe/Repository
 import { RepositoryObjectCreationConfirmation } from '../safe/RepositoryObjectCreationConfirmation';
 import type { ChangePlanView } from '../safe/types';
 import type { ElicitResult } from '../lib/McpErrorCompat.js';
+import { SafetyPolicy } from '../safe/SafetyPolicy';
 
 /**
  * SAP_MCP_CONFIRMATION_MODE=auto（部署配置预授权）专项覆盖：
@@ -89,6 +90,34 @@ describe('Confirmation auto-approve (SAP_MCP_CONFIRMATION_MODE=auto)', () => {
       confirmedByUser: true,
       confirmationMode: 'auto-config'
     });
+  });
+
+  it.each([
+    ['DEV', undefined, 'native', 'auto', 'dev-default'],
+    ['DEV', '', 'native', 'auto', 'dev-default'],
+    ['DEV', 'native', 'native', 'native', 'configured'],
+    ['DEV', 'auto', 'auto', 'auto', 'configured'],
+    ['QAS', undefined, 'native', 'native', 'global-default'],
+    ['PRD', 'native', 'native', 'native', 'configured'],
+    ['UNKNOWN', undefined, 'native', 'native', 'global-default'],
+    ['', undefined, 'native', 'native', 'global-default']
+  ] as const)('resolves source and global confirmation separately for %s with %s', async (role, configured, globalMode, sourceMode, source) => {
+    const policy = new SafetyPolicy({ systemRole: role, confirmationMode: configured });
+    expect(policy).toMatchObject({
+      confirmationMode: globalMode,
+      confirmationAutoApprove: globalMode === 'auto',
+      codeChangeConfirmationMode: sourceMode,
+      codeChangeConfirmationSource: source
+    });
+
+    if (role === 'DEV') {
+      const { confirmation, workflow, options } = createChangeSubject(() => policy.codeChangeConfirmationMode === 'auto');
+      await confirmation.confirmAndApply('plan-1');
+      expect(options.elicitInput).toHaveBeenCalledTimes(sourceMode === 'auto' ? 0 : 1);
+      expect(workflow.apply).toHaveBeenCalledWith(expect.objectContaining({
+        confirmationMode: sourceMode === 'auto' ? 'auto-config' : 'elicitation'
+      }));
+    }
   });
 
   it('AbapChange: auto mode still refuses an already-consumed plan', async () => {

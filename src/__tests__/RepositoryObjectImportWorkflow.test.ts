@@ -8,6 +8,9 @@ import {
 import { SafetyPolicy } from '../safe/SafetyPolicy';
 import type { AuditSink } from '../safe/AbapChangeWorkflow';
 import { writeZipStoredEntries } from '../abapgit/zip-reader';
+import * as serialization from '../abapgit/serialization';
+import * as deploymentPlan from '../abapgit/deployment-plan';
+import { transportEvidenceFixture } from './fixtures/transportEvidence';
 
 /**
  * 受控对象导入工作流单测（离线内存模型，绝不连接 SAP）——v2 双包模式。
@@ -29,6 +32,7 @@ function policy(): SafetyPolicy {
   return new SafetyPolicy({
     sapUrl: 'https://dev.example.com:44300',
     sapClient: '100',
+    sapUser: 'DEVEL',
     systemRole: 'DEV',
     allowedHosts: 'dev.example.com',
     allowedClients: '100',
@@ -155,7 +159,7 @@ function clientHarness(initial: MockObjectMap = {}) {
       return { language: 'EN', masterLanguage: 'EN', masterSystem: 'SAP', responsible: 'DEVEL' };
     }),
     transportInfo: jest.fn(async () => ({ TRANSPORTS: [{ TRKORR: 'S4DK900109' }] })),
-    transportDetails: jest.fn(async () => ({ 'tm:status': 'M' })),
+    transportDetails: jest.fn(async () => ({ 'tm:status': 'D' })),
     createImportShell: jest.fn(async (input: { objectType: string; name: string }) => {
       const adtType = input.objectType === 'CLAS' ? 'CLAS/OC' : input.objectType === 'INTF' ? 'INTF/OI' : 'PROG/P';
       const url = canonicalUrl(adtType, input.name);
@@ -203,6 +207,115 @@ function harness(options?: { initial?: MockObjectMap; ttlMs?: number; now?: () =
 }
 
 describe('RepositoryObjectImportWorkflow', () => {
+  function compatibilityHarness() {
+    const test = harness({ initial: {
+      '/sap/bc/adt/programs/programs/zprog': {
+        adtType: 'PROG/P', activated: true,
+        sources: { '/sap/bc/adt/programs/programs/zprog/source/main': 'REPORT zprog.' }
+      }
+    } });
+    const evidence = transportEvidenceFixture({
+      request: 'S4DK900109', task: 'S4DK900110', objectName: 'ZPROG', packageName: 'Z001'
+    });
+    Object.assign(test.client, { runQuery: evidence.query });
+    test.client.transportInfo.mockRejectedValue(new Error('No URI-Mapping defined for URI'));
+    test.client.transportDetails.mockRejectedValue(new Error('No URI-Mapping defined for URI'));
+    return { ...test, evidence };
+  }
+
+  it('updates an exactly registered existing PROG and distinguishes CTS proof from source readback', async () => {
+    const test = compatibilityHarness();
+    const preview = await test.workflow.preview({
+      packageName: 'Z001', transportRequest: 'S4DK900109', zipBase64: base64Zip(progOnlyZipEntries())
+    }) as any;
+    expect(preview.plan.objects[0].transportValidation).toEqual({
+      channel: 'CURRENT_USER_TASK', transportRequest: 'S4DK900109', task: 'S4DK900110'
+    });
+    const result = await test.workflow.applyConfirmed(preview.plan.importPlanId) as any;
+    expect(result.plan.status).toBe('APPLIED');
+    expect(result.plan.objects[0].transportValidation.registrationReadback).toBe('CURRENT_USER_TASK_PROVEN');
+    expect(test.evidence.query).toHaveBeenCalledTimes(16);
+    expect(test.client.createImportShell).not.toHaveBeenCalled();
+  });
+
+  it('rejects mixed ZIP creates when the package route cannot prove new-object applicability', async () => {
+    const test = compatibilityHarness();
+    const error = await test.workflow.preview({
+      packageName: 'Z001', transportRequest: 'S4DK900109', zipBase64: base64Zip(sampleZipEntries())
+    }).catch(value => value);
+    expect(error).toMatchObject({ code: 'TRANSPORT_INVALID', details: {
+      compatibilityEvidence: { reason: 'EXACT_EXISTING_R3TR_OBJECT_REQUIRED' }
+    } });
+    expect(error.message).toContain('SE09/SE10');
+    expect(test.client.createImportShell).not.toHaveBeenCalled();
+    expect(test.client.setObjectSource).not.toHaveBeenCalled();
+  });
+
+  it('validates every frozen batch item before writing when a later registration loses eligibility', async () => {
+    const test = harness();
+    const preview = await test.workflow.preview({
+      packageName: 'Z001', transportRequest: 'S4DK900109', zipBase64: base64Zip(sampleZipEntries())
+    }) as any;
+    test.client.transportInfo.mockResolvedValueOnce({ TRANSPORTS: [] } as never);
+    await expect(test.workflow.applyConfirmed(preview.plan.importPlanId)).rejects.toMatchObject({
+      code: 'TRANSPORT_INVALID', details: { plan: { status: 'FAILED', outcomes: [
+        expect.objectContaining({ result: 'NOT_ATTEMPTED' }),
+        expect.objectContaining({ result: 'NOT_ATTEMPTED' })
+      ] } }
+    });
+    expect(test.client.lock).not.toHaveBeenCalled();
+    expect(test.client.createImportShell).not.toHaveBeenCalled();
+    expect(test.client.setObjectSource).not.toHaveBeenCalled();
+  });
+
+  it('pins the task across preview and apply and refuses CTS scope changes before writes', async () => {
+    const test = compatibilityHarness();
+    const preview = await test.workflow.preview({
+      packageName: 'Z001', transportRequest: 'S4DK900109', zipBase64: base64Zip(progOnlyZipEntries())
+    }) as any;
+    test.evidence.task.TRKORR = 'S4DK900111';
+    test.evidence.registration.TRKORR = 'S4DK900111';
+    await expect(test.workflow.applyConfirmed(preview.plan.importPlanId)).rejects.toMatchObject({ code: 'STATE_DRIFT' });
+    expect(test.client.setObjectSource).not.toHaveBeenCalled();
+    expect(test.client.lock).not.toHaveBeenCalled();
+  });
+
+  it('stops as OUTCOME_UNKNOWN after CTS post-write proof fails and never replays or compensates', async () => {
+    const test = compatibilityHarness();
+    const preview = await test.workflow.preview({
+      packageName: 'Z001', transportRequest: 'S4DK900109', zipBase64: base64Zip(progOnlyZipEntries())
+    }) as any;
+    const activate = test.client.activate.getMockImplementation()!;
+    test.client.activate.mockImplementationOnce(async objectRef => {
+      const result = await activate(objectRef);
+      test.evidence.registration.LOCKFLAG = '';
+      return result;
+    });
+    await expect(test.workflow.applyConfirmed(preview.plan.importPlanId)).rejects.toMatchObject({
+      code: 'UNKNOWN_OUTCOME', details: { plan: {
+        status: 'OUTCOME_UNKNOWN', primaryError: { stage: 'transport-registration' },
+        stages: expect.arrayContaining([
+          expect.objectContaining({ stage: 'SOURCE_VERIFIED:PROG ZPROG', success: true }),
+          expect.objectContaining({ stage: 'TRANSPORT_REGISTRATION_UNKNOWN:PROG ZPROG', success: false })
+        ])
+      } }
+    });
+    expect(test.client.setObjectSource).toHaveBeenCalledTimes(1);
+    expect(test.client.createImportShell).not.toHaveBeenCalled();
+    await expect(test.workflow.applyConfirmed(preview.plan.importPlanId)).rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
+  });
+
+  it('checks modern ZIP CTS once per package in preview and once for the apply batch', async () => {
+    const test = harness();
+    const preview = await test.workflow.preview({
+      packageName: 'Z001', transportRequest: 'S4DK900109', zipBase64: base64Zip(sampleZipEntries())
+    }) as any;
+    expect(test.client.transportInfo).toHaveBeenCalledTimes(1);
+    await test.workflow.applyConfirmed(preview.plan.importPlanId);
+    expect(test.client.transportInfo).toHaveBeenCalledTimes(2);
+    expect(test.client.transportDetails).toHaveBeenCalledTimes(2);
+  });
+
   let tempDir: string;
   beforeEach(() => { tempDir = mkdtempSync(join(tmpdir(), 'repo-import-')); });
   afterAll(() => { if (tempDir) rmSync(tempDir, { recursive: true, force: true }); });
@@ -421,5 +534,176 @@ describe('RepositoryObjectImportWorkflow', () => {
     const eventTypes = audit.append.mock.calls.map(call => call[0].eventType);
     expect(eventTypes).toContain('REPO_IMPORT_PREVIEW_CREATED');
     expect(eventTypes).toContain('REPO_IMPORT_COMPLETED');
+  });
+
+  it('identifies unreadable ZIP files without leaking their absolute paths', async () => {
+    const { workflow, client } = harness();
+    const read = jest.spyOn(require('node:fs'), 'readFileSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('ENOENT C:\\private\\customer-secret.zip'), { code: 'ENOENT' });
+    });
+    let error;
+    try {
+      error = await workflow.preview({ packageName: '$IMPORT', zipPath: 'C:\\private\\customer-secret.zip' }).catch(value => value);
+    } finally {
+      read.mockRestore();
+    }
+    expect(error).toMatchObject({ code: 'VALIDATION_FAILED', stage: 'ZIP_READ', details: {
+      diagnostic: { category: 'FILE_NOT_FOUND', backendCode: 'ENOENT' }
+    } });
+    expect(JSON.stringify(error.toResponse())).not.toContain('customer-secret');
+    expect(client.searchObject).not.toHaveBeenCalled();
+  });
+
+  it('identifies malformed ZIPs before making SAP calls', async () => {
+    const { workflow, client } = harness();
+    await expect(workflow.preview({ packageName: '$IMPORT', zipBase64: Buffer.from('broken ZIP').toString('base64') }))
+      .rejects.toMatchObject({ code: 'VALIDATION_FAILED', stage: 'ZIP_PARSE' });
+    expect(client.searchObject).not.toHaveBeenCalled();
+  });
+
+  it('reports the relative archive entry and decoding reason for an unreadable PROG entry', async () => {
+    const { workflow, client } = harness();
+    const zip = Buffer.from(base64Zip([{ path: 'src/ztest.prog.abap', text: 'REPORT ztest.' }]), 'base64');
+    zip.writeUInt16LE(99, zip.readUInt32LE(zip.length - 6) + 10);
+    await expect(workflow.preview({ packageName: '$IMPORT', zipBase64: zip.toString('base64') }))
+      .rejects.toMatchObject({ code: 'VALIDATION_FAILED', stage: 'ZIP_PARSE', details: {
+        diagnostic: { entryPath: 'src/ztest.prog.abap', reason: 'unsupported compression method 99' }
+      } });
+    expect(client.searchObject).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['ENTRY_IDENTIFICATION', serialization, 'parseAbapGitOfflineEntries'],
+    ['PLAN_BUILD', deploymentPlan, 'buildDeploymentPlan']
+  ] as const)('preserves the first offline failure stage %s with sanitized diagnostics', async (stage, module, method) => {
+    const { workflow, client } = harness();
+    const stub = jest.spyOn(module as any, method).mockImplementationOnce(() => {
+      throw new Error('Authorization: Bearer TOKEN C:\\private\\source.abap WRITE RAW_SOURCE.');
+    });
+    let error;
+    try {
+      error = await workflow.preview({ packageName: '$IMPORT', zipBase64: base64Zip(progOnlyZipEntries()) }).catch(value => value);
+    } finally {
+      stub.mockRestore();
+    }
+    expect(error).toMatchObject({ code: 'VALIDATION_FAILED', stage });
+    expect(JSON.stringify(error.toResponse())).not.toMatch(/TOKEN|private|RAW_SOURCE/);
+    expect(client.searchObject).not.toHaveBeenCalled();
+  });
+
+  it('reports metadata-only PROG input as an empty plan before reading SAP', async () => {
+    const { workflow, client } = harness();
+    await expect(workflow.preview({ packageName: '$IMPORT', zipBase64: base64Zip([
+      { path: 'zprog.prog.xml', text: '<abapGit />' }
+    ]) })).rejects.toMatchObject({ code: 'VALIDATION_FAILED', stage: 'PLAN_BUILD' });
+    expect(client.searchObject).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['PACKAGE_SEARCH', 'searchObject'],
+    ['PACKAGE_METADATA', 'readControlledPackage'],
+    ['OBJECT_SEARCH', 'searchObject'],
+    ['SOURCE_BASELINE', 'getObjectSource']
+  ])('labels preview backend failures at %s and avoids leaking backend source', async (stage, method) => {
+    const initial: MockObjectMap = stage === 'SOURCE_BASELINE' ? {
+      '/sap/bc/adt/programs/programs/zprog': { adtType: 'PROG/P', activated: true, sources: {} }
+    } : {};
+    const { workflow, client, audit } = harness({ initial });
+    const backendError = new Error('password=SECRET Bearer TOKEN C:\\private\\source.abap WRITE RAW_SOURCE.');
+    const mock = client[method as keyof typeof client] as jest.Mock;
+    if (stage === 'OBJECT_SEARCH') mock.mockImplementationOnce(async () => [
+      { 'adtcore:name': '$IMPORT', 'adtcore:type': 'DEVC/K', 'adtcore:uri': '/sap/bc/adt/packages/$import' }
+    ]);
+    mock.mockRejectedValueOnce(backendError);
+    const error = await workflow.preview({ packageName: '$IMPORT', zipBase64: base64Zip(progOnlyZipEntries()) }).catch(value => value);
+    expect(error).toMatchObject({ code: 'VALIDATION_FAILED', stage });
+    expect(JSON.stringify(error.toResponse())).not.toMatch(/SECRET|TOKEN|private|RAW_SOURCE/);
+    if (stage === 'OBJECT_SEARCH' || stage === 'SOURCE_BASELINE') {
+      expect(error.details.diagnostic.objectName).toBe('ZPROG');
+    }
+    expect(client.createImportShell).not.toHaveBeenCalled();
+    expect(client.setObjectSource).not.toHaveBeenCalled();
+    expect(audit.append).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['CTS_PREFLIGHT', new Error('No URI-Mapping defined for URI'), 'URI_MAPPING_MISSING'],
+    ['CTS_PREFLIGHT', Object.assign(new Error('not authorized'), { status: 403 }), 'AUTHORIZATION_DENIED'],
+    ['CTS_PREFLIGHT', Object.assign(new Error('request timeout'), { code: 'ETIMEDOUT' }), 'TIMEOUT'],
+    ['CTS_DETAILS', Object.assign(new Error('request not found'), { status: 404 }), 'HTTP_ERROR'],
+    ['CTS_VALIDATION', undefined, 'REQUEST_RELEASED'],
+    ['CTS_VALIDATION', undefined, 'REQUEST_UNAVAILABLE']
+  ])('retains existing-request checks and identifies the CTS failure stage (#%#)', async (stage, backendError, category) => {
+    const { workflow, client } = harness();
+    if (stage === 'CTS_PREFLIGHT') (client.transportInfo as jest.Mock).mockRejectedValueOnce(backendError);
+    if (stage === 'CTS_DETAILS') (client.transportDetails as jest.Mock).mockRejectedValueOnce(backendError);
+    if (category === 'REQUEST_RELEASED') (client.transportDetails as jest.Mock).mockResolvedValueOnce({ 'tm:status': 'R' });
+    if (category === 'REQUEST_UNAVAILABLE') (client.transportInfo as jest.Mock).mockResolvedValueOnce({ TRANSPORTS: [] });
+    const error = await workflow.preview({
+      packageName: 'Z001', transportRequest: 'S4DK900109', zipBase64: base64Zip(progOnlyZipEntries())
+    }).catch(value => value);
+    expect(error).toMatchObject({ code: 'TRANSPORT_INVALID', stage, details: {
+      diagnostic: { category, existingRequestValidation: 'REQUIRED', compatibilityFallback: 'UNPROVEN_FOR_THIS_WORKFLOW' }
+    } });
+    expect(error.message).toContain('SE09/SE10');
+    expect(error.message).toContain('An existing request still requires');
+    expect(client.createImportShell).not.toHaveBeenCalled();
+    expect(client.setObjectSource).not.toHaveBeenCalled();
+    expect(client.readControlledPackage).not.toHaveBeenCalled();
+    if (stage === 'CTS_PREFLIGHT') expect(client.transportDetails).not.toHaveBeenCalled();
+  });
+
+  it('previews existing PROG updates without requesting shell identity metadata', async () => {
+    const { workflow, client } = harness({ initial: {
+      '/sap/bc/adt/programs/programs/zprog': {
+        adtType: 'PROG/P', activated: true,
+        sources: { '/sap/bc/adt/programs/programs/zprog/source/main': 'REPORT zprog.' }
+      }
+    } });
+    (client.readControlledPackage as jest.Mock).mockRejectedValue(new Error('metadata endpoint unavailable'));
+    const preview = await workflow.preview({ packageName: '$IMPORT', zipBase64: base64Zip(progOnlyZipEntries()) }) as any;
+    expect(preview.plan.objects[0]).toMatchObject({ objectType: 'PROG', action: 'update' });
+    expect(preview.plan.identity).toBeUndefined();
+    expect(client.readControlledPackage).not.toHaveBeenCalled();
+    expect(client.createImportShell).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { existing: false, transportable: false },
+    { existing: true, transportable: false },
+    { existing: false, transportable: true },
+    { existing: true, transportable: true }
+  ])('freezes the same 4,044-line PROG plan for inline and file inputs, existing=$existing transportable=$transportable', async ({ existing, transportable }) => {
+    const source = ['REPORT zprog.', ...Array.from({ length: 4043 }, (_, line) => `WRITE / '中文第 ${line + 2} 行'.`)].join('\n');
+    const zip = writeZipStoredEntries([{ path: 'src/zprog.prog.abap', text: source }]);
+    const initial: MockObjectMap = existing ? {
+      '/sap/bc/adt/programs/programs/zprog': { adtType: 'PROG/P', activated: true, sources: {
+        '/sap/bc/adt/programs/programs/zprog/source/main': 'REPORT zprog.'
+      } }
+    } : {};
+    const { workflow, client } = harness({ initial });
+    const target = transportable ? { packageName: 'Z001', transportRequest: 'S4DK900109' } : { packageName: '$IMPORT' };
+    const inline = await workflow.preview({ ...target, zipBase64: zip.toString('base64') }) as any;
+    const read = jest.spyOn(require('node:fs'), 'readFileSync').mockReturnValueOnce(zip);
+    let file: any;
+    try {
+      file = await workflow.preview({ ...target, zipPath: 'C:\\private\\customer-secret.zip' });
+    } finally {
+      read.mockRestore();
+    }
+    expect(file.plan.objects).toEqual(inline.plan.objects);
+    expect(file.plan.source.zipSha256).toBe(inline.plan.source.zipSha256);
+    expect(file.plan.objects[0]).toMatchObject({ objectType: 'PROG', objectName: 'ZPROG', action: existing ? 'update' : 'create' });
+    expect(file.plan.objects[0].parts[0].bytes).toBe(Buffer.byteLength(source));
+    expect(file.plan.source.zipPath).toBeUndefined();
+    expect(JSON.stringify(file)).not.toContain('customer-secret');
+    expect(JSON.stringify(file)).not.toContain('中文第');
+    if (transportable) {
+      expect(client.transportInfo).toHaveBeenCalledTimes(2);
+      expect(client.transportDetails).toHaveBeenCalledTimes(2);
+    } else {
+      expect(client.transportInfo).not.toHaveBeenCalled();
+    }
+    expect(client.createImportShell).not.toHaveBeenCalled();
   });
 });

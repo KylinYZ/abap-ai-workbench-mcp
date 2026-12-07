@@ -5,7 +5,8 @@
  * 导致受控清理链的传输证据核验必然 VERIFICATION_FAILED（详见
  * docs/evidence/full-workflow-smoke-verified.md 的发现 D3）。
  */
-import { transportDetails } from '../adt/api/transports';
+import { transportDetails, transportInfo } from '../adt/api/transports';
+import { backendDiagnostic } from '../safe/PreviewDiagnostics';
 
 // 真机抓包节选：请求 S4HK900029 + 自动子任务 S4HK900030 + tm:all_objects 包装条目
 const REAL_SHAPE_XML = `<?xml version="1.0" encoding="UTF-8"?>
@@ -52,5 +53,36 @@ describe('transportDetails 解析（tm:all_objects 真机形态回归）', () =>
     const details = await transportDetails(h, 'DEVK900001');
     expect(details.objects).toHaveLength(1);
     expect(details.objects[0]['tm:name']).toBe('ZOLD');
+  });
+});
+
+describe('transportInfo CTS messages without VARIABLES', () => {
+  const requestUri = '/sap/bc/adt/programs/programs/zoffline/source/main';
+
+  function response(message: string) {
+    return { request: jest.fn().mockResolvedValue({ body: `
+      <asx:abap xmlns:asx="http://www.sap.com/abapxml"><asx:values><DATA>
+        <DEVCLASS>ZPKG</DEVCLASS>
+        <REQUESTS><CTS_REQUEST><REQ_HEADER><TRKORR>DEVK900001</TRKORR></REQ_HEADER></CTS_REQUEST></REQUESTS>
+        <MESSAGES><CTS_MESSAGE>${message}</CTS_MESSAGE></MESSAGES>
+      </DATA></asx:values></asx:abap>` }) } as unknown as Parameters<typeof transportInfo>[0];
+  }
+
+  it('allows a warning and still returns the available requests', async () => {
+    const client = response('<SEVERITY>W</SEVERITY><TEXT>Warning without variables</TEXT>');
+    await expect(transportInfo(client, requestUri, 'ZPKG')).resolves.toMatchObject({
+      DEVCLASS: 'ZPKG', TRANSPORTS: [{ TRKORR: 'DEVK900001' }]
+    });
+  });
+
+  it('classifies an error with no variables from the original SAP message', async () => {
+    const client = response('<SEVERITY>E</SEVERITY><TEXT>No URI-Mapping defined for URI</TEXT>');
+    const result = await transportInfo(client, requestUri, 'ZPKG').catch(backendDiagnostic);
+    expect(result).toMatchObject({ category: 'URI_MAPPING_MISSING' });
+  });
+
+  it('rejects a malformed message even when the backend returned an available request', async () => {
+    const client = response('<TEXT>Unknown severity</TEXT>');
+    await expect(transportInfo(client, requestUri, 'ZPKG')).rejects.toThrow('CTS preflight returned a message without severity');
   });
 });

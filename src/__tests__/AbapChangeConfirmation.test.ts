@@ -163,6 +163,15 @@ describe('AbapChangeConfirmation', () => {
     expect(workflow.apply).not.toHaveBeenCalled();
   });
 
+  it('reports explicit client method unavailability without turning it into approval', async () => {
+    const { confirmation, workflow } = createSubject({
+      allowTextConfirmation: true,
+      elicitInput: jest.fn().mockRejectedValue(new McpError(ErrorCode.MethodNotFound, 'No elicitation handler'))
+    });
+    await expect(confirmation.confirmAndApply('plan-1')).rejects.toMatchObject({ code: 'CONFIRMATION_UNSUPPORTED' });
+    expect(workflow.apply).not.toHaveBeenCalled();
+  });
+
   it('does not wait beyond the remaining change-plan lifetime', async () => {
     const now = Date.parse('2026-08-12T00:00:00.000Z');
     const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(now);

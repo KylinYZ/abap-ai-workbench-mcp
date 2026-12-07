@@ -52,10 +52,19 @@ import { readZipTextEntries, ZipParseError } from '../abapgit/zip-reader.js';
 import { parseAbapGitOfflineEntries } from '../abapgit/serialization.js';
 import { buildDeploymentPlan } from '../abapgit/deployment-plan.js';
 import { SafeAbapError, errorMessage } from './errors.js';
+import { previewDiagnosticError } from './PreviewDiagnostics.js';
 import type { SafetyPolicy } from './SafetyPolicy.js';
 import type { AuditEvent } from './AuditLogger.js';
-import { assertActivation, assertTransportAvailable, controlledResponsible } from './adapters/creationAdapterTools.js';
+import { assertActivation, controlledResponsible } from './adapters/creationAdapterTools.js';
 import { compareAbapClassSources, compareSources, sourceHash } from './sourceTools.js';
+import {
+  validateExistingTransportBatch,
+  revalidateExistingTransportTask,
+  assertTransportEvidenceUnchanged,
+  verifyExistingTransportRegistration,
+  type ExistingTransportEvidence,
+  type TransportQueryResult
+} from './ExistingTransportValidation.js';
 
 /** 受控导入执行面支持的仓库对象类型（v1：纯源码对象）。 */
 export type ImportObjectType = 'CLAS' | 'INTF' | 'PROG';
@@ -99,7 +108,11 @@ const DEFAULT_TTL_MS = 15 * 60 * 1000;
 const LOCAL_PACKAGE_PATTERN = /^\$[A-Z][A-Z0-9_]{0,29}$/;
 
 /** "请求已发出、结果不可知"的错误包装（apply 层捕获后终结 OUTCOME_UNKNOWN）。 */
-export class RepositoryImportOutcomeUnknownError extends Error {}
+export class RepositoryImportOutcomeUnknownError extends Error {
+  constructor(message: string, readonly stage?: 'transport-registration') {
+    super(message);
+  }
+}
 
 /** 受控导入链的窄客户端接口（接线层由 ADTClient 组装；测试用 mock 实现）。 */
 export interface RepositoryImportAdtClient {
@@ -127,6 +140,7 @@ export interface RepositoryImportAdtClient {
   transportInfo(objectUrl: string, devClass?: string, operation?: string): Promise<TransportInfo>;
   /** 传输请求详情（未释放校验）。 */
   transportDetails(transportNumber: string): Promise<TransportRequest>;
+  runQuery?(sqlQuery: string, rowNumber?: number, decode?: boolean): Promise<TransportQueryResult>;
   /** 无传输号建壳（CLAS/INTF 受控 XML、PROG/P 通用创建）。 */
   createImportShell(input: ImportShellInput): Promise<{ location: string }>;
 }
@@ -159,6 +173,7 @@ export interface ImportObjectView {
   /** create=目标不存在；update=目标已存在（逐包含漂移基线已冻结）。 */
   action: 'create' | 'update'
   objectUrl: string
+  transportValidation?: ExistingTransportEvidence
   parts: ReadonlyArray<{ part: ImportSourcePart; sha256: string; bytes: number }>
 }
 
@@ -218,6 +233,7 @@ interface ImportObjectInternal extends ImportObjectView {
 }
 
 interface ImportPlanInternal extends RepositoryObjectImportPlanView {
+  packageUrl: string
   expiresAtMs: number
   objects: ImportObjectInternal[]
   context: { systemHost: string; client: string; sapUser: string; systemRole: string; toolProfile: string }
@@ -366,7 +382,7 @@ export class RepositoryObjectImportWorkflow {
     const hasInline = typeof input.zipBase64 === 'string' && input.zipBase64.trim() !== '';
     const hasPath = typeof input.zipPath === 'string' && input.zipPath.trim() !== '';
     if (hasInline === hasPath) {
-      throw new SafeAbapError('VALIDATION_FAILED', 'PREVIEW', 'Provide exactly one of zipBase64 or zipPath.');
+      throw new SafeAbapError('VALIDATION_FAILED', 'ZIP_READ', 'Provide exactly one of zipBase64 or zipPath.');
     }
     let zipBytes: Buffer;
     let sourceKind: 'zipBase64' | 'zipPath';
@@ -374,7 +390,7 @@ export class RepositoryObjectImportWorkflow {
       sourceKind = 'zipBase64';
       const compact = String(input.zipBase64).replace(/\s+/g, '');
       if (!/^[A-Za-z0-9+/]+={0,2}$/.test(compact)) {
-        throw new SafeAbapError('VALIDATION_FAILED', 'PREVIEW', 'zipBase64 is not valid base64.');
+        throw new SafeAbapError('VALIDATION_FAILED', 'ZIP_READ', 'zipBase64 is not valid base64.');
       }
       zipBytes = Buffer.from(compact, 'base64');
     } else {
@@ -382,14 +398,18 @@ export class RepositoryObjectImportWorkflow {
       const zipPath = String(input.zipPath).trim();
       if (zipPath.length > 1024 || /[\u0000-\u001f\u007f]/.test(zipPath)
         || !(zipPath.startsWith('/') || /^[A-Za-z]:[\\/]/.test(zipPath))) {
-        throw new SafeAbapError('VALIDATION_FAILED', 'PREVIEW', 'zipPath must be an absolute local path without control characters.');
+        throw new SafeAbapError('VALIDATION_FAILED', 'ZIP_READ', 'zipPath must be an absolute local path without control characters.');
       }
       // 服务端进程本地读取（MCP server 与用户同机；VSP ImportFromFile 同语义）
       const { readFileSync } = await import('node:fs');
-      zipBytes = readFileSync(zipPath);
+      try {
+        zipBytes = readFileSync(zipPath);
+      } catch (error) {
+        throw previewDiagnosticError(error, 'ZIP_READ', { operation: 'ZIP file read' });
+      }
     }
     if (zipBytes.length === 0 || zipBytes.length > MAX_ZIP_BYTES) {
-      throw new SafeAbapError('VALIDATION_FAILED', 'PREVIEW',
+      throw new SafeAbapError('VALIDATION_FAILED', 'ZIP_READ',
         `ZIP size must be between 1 byte and ${MAX_ZIP_BYTES} bytes (got ${zipBytes.length}).`);
     }
 
@@ -399,11 +419,21 @@ export class RepositoryObjectImportWorkflow {
       entries = readZipTextEntries(zipBytes);
     } catch (error) {
       if (error instanceof ZipParseError) {
-        throw new SafeAbapError('VALIDATION_FAILED', 'PREVIEW', `ZIP is not a readable abapGit package: ${error.message}`);
+        const path = error.entryPath;
+        const entryPath = path && path.length <= 200
+          && path.split('/').every(part => /^[a-z0-9_.#-]+$/i.test(part) && part !== '..' && part !== '.') ? path : undefined;
+        throw new SafeAbapError('VALIDATION_FAILED', 'ZIP_PARSE',
+          `ZIP decoding failed${entryPath ? ` for ${entryPath}` : ''}: ${error.reason}.`,
+          { diagnostic: { stage: 'ZIP_PARSE', category: 'ZIP_INVALID', reason: error.reason, ...(entryPath ? { entryPath } : {}) } });
       }
-      throw error;
+      throw previewDiagnosticError(error, 'ZIP_PARSE', { operation: 'ZIP archive decoding' });
     }
-    const parsed = parseAbapGitOfflineEntries(entries);
+    let parsed;
+    try {
+      parsed = parseAbapGitOfflineEntries(entries);
+    } catch (error) {
+      throw previewDiagnosticError(error, 'ENTRY_IDENTIFICATION', { operation: 'abapGit entry identification' });
+    }
     const nameFilter = input.nameFilter === undefined || String(input.nameFilter).trim() === ''
       ? undefined : String(input.nameFilter).trim();
     if (nameFilter !== undefined && (nameFilter.length > 64 || /[\u0000-\u001f\u007f]/.test(nameFilter))) {
@@ -418,10 +448,12 @@ export class RepositoryObjectImportWorkflow {
       (!typeFilter || typeFilter.includes(object.type))
       && (!nameFilter || object.name.toUpperCase().includes(nameFilter.toUpperCase())));
     // 部署计划构建（强制 $ 本地包 + 静态弱序：包→接口→类→程序→函数组）
-    const deployment = buildDeploymentPlan(
-      { ...parsed, objects: filteredObjects },
-      packageName
-    );
+    let deployment;
+    try {
+      deployment = buildDeploymentPlan({ ...parsed, objects: filteredObjects }, packageName);
+    } catch (error) {
+      throw previewDiagnosticError(error, 'PLAN_BUILD', { operation: 'Import deployment plan construction' });
+    }
 
     // ── 逐动作分类：执行面 / 显式跳过 / 拒绝 ─────────────────────────────
     const skips: ImportSkipEntry[] = deployment.skips.map(skip => ({
@@ -495,64 +527,39 @@ export class RepositoryObjectImportWorkflow {
       });
     }
     if (rejected.length > 0) {
-      throw new SafeAbapError('VALIDATION_FAILED', 'PREVIEW',
+      throw new SafeAbapError('VALIDATION_FAILED', 'PLAN_BUILD',
         `Object types carry source parts outside the import scope: ${rejected.join('; ')}.`);
     }
     if (candidates.length === 0) {
       const hint = isLocalMode
         ? ' Local-package mode is PROG-only; pass transportRequest for CLAS imports.'
         : '';
-      throw new SafeAbapError('VALIDATION_FAILED', 'PREVIEW', `The package contains no importable objects for this mode.${hint}`);
+      throw new SafeAbapError('VALIDATION_FAILED', 'PLAN_BUILD', `The package contains no importable objects for this mode.${hint}`);
     }
     if (candidates.length > MAX_IMPORT_OBJECTS) {
-      throw new SafeAbapError('VALIDATION_FAILED', 'PREVIEW',
+      throw new SafeAbapError('VALIDATION_FAILED', 'PLAN_BUILD',
         `The package contains ${candidates.length} importable objects; the limit is ${MAX_IMPORT_OBJECTS}. Use filters to split the import.`);
     }
 
     // ── 目标包存在性 + 建壳身份（存在 create 候选时必须可得） ────────────
-    const packageMatches = await this.deps.client.searchObject(packageName, 'DEVC/K', 10);
+    let packageMatches: SearchResult[];
+    try {
+      packageMatches = await this.deps.client.searchObject(packageName, 'DEVC/K', 10);
+    } catch (error) {
+      throw previewDiagnosticError(error, 'PACKAGE_SEARCH', { operation: 'Import target package search', objectName: packageName });
+    }
     if (!exactMatch(packageMatches, packageName, 'DEVC/K')) {
-      throw new SafeAbapError('OBJECT_NOT_FOUND', 'PREVIEW', `Package ${packageName} does not exist; import does not create packages.`);
+      throw new SafeAbapError('OBJECT_NOT_FOUND', 'PACKAGE_SEARCH', `Package ${packageName} does not exist; import does not create packages.`);
     }
-    // transportable 模式：传输可用性校验（存在、未释放、可挂目标包）。
-    if (!isLocalMode) {
-      const packageUrl = String(exactMatch(packageMatches, packageName, 'DEVC/K')?.['adtcore:uri'] || '');
-      let transportInfo: TransportInfo;
-      let transportDetails: TransportRequest;
-      try {
-        [transportInfo, transportDetails] = await Promise.all([
-          this.deps.client.transportInfo(packageUrl, packageName, 'I'),
-          this.deps.client.transportDetails(transportRequest)
-        ]);
-      } catch (error) {
-        // 底层查询失败（传输不存在/无权限等）转可读错误，不吞进 InternalError
-        throw new SafeAbapError('TRANSPORT_INVALID', 'PREVIEW',
-          `Transport ${transportRequest} could not be validated: ${errorMessage(error)}`);
-      }
-      assertTransportAvailable(transportInfo, transportDetails, transportRequest);
-    }
-    // 建壳身份（language/masterSystem/responsible）仅在有 create 候选时必需；
-    // 全 update 场景不建壳，身份可缺省。
-    let identityFrozen: { language: string; masterLanguage: string; masterSystem: string; responsible: string } | undefined;
-    if (candidates.some(candidate => candidate.action === 'create')) {
-      const metadata = await this.deps.client.readControlledPackage(packageName);
-      const language = String(metadata.language || metadata.masterLanguage || '').trim();
-      const masterLanguage = String(metadata.masterLanguage || metadata.language || '').trim();
-      // 本地包不存储 adtcore:masterSystem（无跨系统语义，系统读回时丢弃该
-      // 属性——真机实证）；系统对象自身的存储值即字面 "SAP"（与受控创建链
-      // sameControlledMasterSystem 的 'SAP' 特判一致），故缺失时回退 "SAP"。
-      const masterSystem = String(metadata.masterSystem || '').trim() || 'SAP';
-      const responsible = controlledResponsible(metadata.responsible, this.deps.policy.sapUser);
-      if (!language || !masterLanguage || !responsible) {
-        throw new SafeAbapError('VALIDATION_FAILED', 'PREVIEW',
-          `Package ${packageName} did not expose the identity metadata (language/responsible) required for shell creation.`);
-      }
-      identityFrozen = { language, masterLanguage, masterSystem, responsible };
-    }
-
+    const packageUrl = String(exactMatch(packageMatches, packageName, 'DEVC/K')?.['adtcore:uri'] || '');
     // ── 逐对象存在性 + 既有对象逐包含 active 源 hash（漂移基线） ─────────
     for (const candidate of candidates) {
-      const matches = await this.deps.client.searchObject(candidate.objectName, SEARCH_TYPE[candidate.objectType], 10);
+      let matches: SearchResult[];
+      try {
+        matches = await this.deps.client.searchObject(candidate.objectName, SEARCH_TYPE[candidate.objectType], 10);
+      } catch (error) {
+        throw previewDiagnosticError(error, 'OBJECT_SEARCH', { operation: 'Import object existence search', objectName: candidate.objectName });
+      }
       const existing = exactMatch(matches, candidate.objectName, SEARCH_TYPE[candidate.objectType]);
       if (!existing) continue;
       candidate.action = 'update';
@@ -563,11 +570,41 @@ export class RepositoryObjectImportWorkflow {
         try {
           current = await readSourceWithRetry(this.deps.client, sourceUrl, 'active');
         } catch (error) {
-          throw new SafeAbapError('VALIDATION_FAILED', 'PREVIEW',
-            `Existing ${candidate.objectType} ${candidate.objectName} part ${part.part} could not be read for baselining: ${errorMessage(error)}`);
+          throw previewDiagnosticError(error, 'SOURCE_BASELINE', {
+            operation: 'Existing import object source baseline read', objectName: candidate.objectName, sourcePart: part.part
+          });
         }
         candidate.baselineHashes[part.part] = sourceHash(current);
       }
+    }
+
+    if (!isLocalMode) {
+      const validation = await this.validateTransports(candidates, packageName, packageUrl, transportRequest);
+      candidates.forEach((candidate, index) => { candidate.transportValidation = validation[index]; });
+    }
+
+    // 建壳身份（language/masterSystem/responsible）仅在有 create 候选时必需；
+    // 全 update 场景不建壳，身份可缺省。
+    let identityFrozen: { language: string; masterLanguage: string; masterSystem: string; responsible: string } | undefined;
+    if (candidates.some(candidate => candidate.action === 'create')) {
+      let metadata;
+      try {
+        metadata = await this.deps.client.readControlledPackage(packageName);
+      } catch (error) {
+        throw previewDiagnosticError(error, 'PACKAGE_METADATA', { operation: 'Import package identity read', objectName: packageName });
+      }
+      const language = String(metadata.language || metadata.masterLanguage || '').trim();
+      const masterLanguage = String(metadata.masterLanguage || metadata.language || '').trim();
+      // 本地包不存储 adtcore:masterSystem（无跨系统语义，系统读回时丢弃该
+      // 属性——真机实证）；系统对象自身的存储值即字面 "SAP"（与受控创建链
+      // sameControlledMasterSystem 的 'SAP' 特判一致），故缺失时回退 "SAP"。
+      const masterSystem = String(metadata.masterSystem || '').trim() || 'SAP';
+      const responsible = controlledResponsible(metadata.responsible, this.deps.policy.sapUser);
+      if (!language || !masterLanguage || !responsible) {
+        throw new SafeAbapError('VALIDATION_FAILED', 'PACKAGE_METADATA',
+          `Package ${packageName} did not expose the identity metadata (language/responsible) required for shell creation.`);
+      }
+      identityFrozen = { language, masterLanguage, masterSystem, responsible };
     }
 
     // ── 冻结 plan ────────────────────────────────────────────────────────
@@ -576,6 +613,7 @@ export class RepositoryObjectImportWorkflow {
       packageName, importMode, transportRequest, sourceKind, zipSha256: sha256Hex(zipBytes), filters: { nameFilter, typeFilter },
       objects: candidates.map(candidate => ({
         objectType: candidate.objectType, objectName: candidate.objectName, action: candidate.action,
+        transportValidation: candidate.transportValidation,
         parts: candidate.parts.map(part => ({ part: part.part, sha256: part.sha256 }))
       }))
     };
@@ -586,11 +624,11 @@ export class RepositoryObjectImportWorkflow {
       status: 'PREVIEWED',
       ...this.context(),
       packageName,
+      packageUrl,
       mode: importMode,
       ...(isLocalMode ? {} : { transportRequest }),
       source: {
         kind: sourceKind,
-        ...(sourceKind === 'zipPath' ? { zipPath: String(input.zipPath).trim() } : {}),
         zipSha256: sha256Hex(zipBytes),
         zipBytes: zipBytes.length
       },
@@ -646,12 +684,36 @@ export class RepositoryObjectImportWorkflow {
     };
     record('APPLY_STARTED', true, `${plan.objects.length} object(s) into ${plan.packageName}`);
 
+    // Validate the whole frozen CTS batch before any shell or source write.
+    if (plan.transportRequest) {
+      try {
+        const current = await this.validateTransports(plan.objects, plan.packageName, plan.packageUrl, plan.transportRequest);
+        plan.objects.forEach((entry, index) => assertTransportEvidenceUnchanged(entry.transportValidation, current[index]));
+        record('CTS_BATCH_REVALIDATED', true);
+      } catch (error) {
+        const code = error instanceof SafeAbapError ? error.code : 'TRANSPORT_INVALID';
+        const view = this.settle(plan, 'FAILED', {
+          outcomes, primaryError: { code, stage: 'CTS_VALIDATION', message: errorMessage(error) }
+        });
+        await this.auditSafe(plan, 'REPO_IMPORT_FAILED', false, { errorSummary: errorMessage(error) });
+        throw new SafeAbapError(code, 'CTS_VALIDATION', errorMessage(error),
+          { ...(error instanceof SafeAbapError ? error.details : {}), plan: view });
+      }
+    }
+
     for (let index = 0; index < plan.objects.length; index += 1) {
       const entry = plan.objects[index];
       try {
         // 漂移复核（写未发出前的安全失败点）：存在性必须与 preview 一致；
         // update 对象逐包含 active 源 hash 必须与基线一致。
         await this.revalidateBaseline(entry);
+        if (entry.transportValidation?.channel === 'CURRENT_USER_TASK') {
+          // Long batches can outlive task changes. Refresh only compatibility evidence here.
+          await revalidateExistingTransportTask(this.deps.client, {
+            objectName: entry.objectName, objectType: entry.objectType, packageName: plan.packageName,
+            checkUri: plan.packageUrl, exists: entry.action === 'update'
+          }, entry.transportValidation, this.deps.policy.sapUser);
+        }
         record(`DRIFT_RECHECKED:${entry.objectType} ${entry.objectName}`, true);
         await this.deployObject(plan, entry);
         outcomes[index] = { ...outcomes[index], result: 'APPLIED' };
@@ -659,10 +721,10 @@ export class RepositoryObjectImportWorkflow {
       } catch (error) {
         if (error instanceof RepositoryImportOutcomeUnknownError) {
           outcomes[index] = { ...outcomes[index], result: 'UNKNOWN', error: errorMessage(error) };
-          record(`UNKNOWN:${entry.objectType} ${entry.objectName}`, false, errorMessage(error));
+          record(`${error.stage === 'transport-registration' ? 'TRANSPORT_REGISTRATION_UNKNOWN' : 'UNKNOWN'}:${entry.objectType} ${entry.objectName}`, false, errorMessage(error));
           const view = this.settle(plan, 'OUTCOME_UNKNOWN', {
             outcomes,
-            primaryError: { code: 'UNKNOWN_OUTCOME', stage: 'apply', message: errorMessage(error) }
+            primaryError: { code: 'UNKNOWN_OUTCOME', stage: error.stage ?? 'apply', message: errorMessage(error) }
           });
           await this.auditSafe(plan, 'REPO_IMPORT_UNKNOWN', false, { unknownOutcome: true, errorSummary: errorMessage(error) });
           throw new SafeAbapError('UNKNOWN_OUTCOME', 'APPLY',
@@ -695,6 +757,19 @@ export class RepositoryObjectImportWorkflow {
     const plan = this.plans.get(importPlanId);
     if (!plan) throw new SafeAbapError('PLAN_NOT_FOUND', 'import-plan', 'Repository import plan does not exist.');
     return this.publicView(plan);
+  }
+
+  private validateTransports(
+    entries: ImportObjectInternal[],
+    packageName: string,
+    packageUrl: string,
+    transportRequest: string
+  ): Promise<ExistingTransportEvidence[]> {
+    return validateExistingTransportBatch(this.deps.client, entries.map(entry => ({
+      objectName: entry.objectName, objectType: entry.objectType, packageName,
+      checkUri: packageUrl, exists: entry.action === 'update'
+    })), transportRequest, this.deps.policy.sapUser,
+    value => this.deps.policy.assertTransportablePackage(value));
   }
 
   /** 单对象漂移复核：存在性翻转或任一包含内容变化 → STATE_DRIFT（写未发出）。 */
@@ -860,6 +935,21 @@ export class RepositoryObjectImportWorkflow {
           `Activated source for ${entry.objectType} ${entry.objectName} part ${part.part} does not match the confirmed plan (${comparison.matchType}).`);
       }
     }
+    if (entry.transportValidation?.channel === 'CURRENT_USER_TASK') {
+      plan.stages.push({
+        stage: `SOURCE_VERIFIED:${entry.objectType} ${entry.objectName}`, success: true,
+        timestamp: new Date(this.deps.now?.() ?? Date.now()).toISOString()
+      });
+      try {
+        await verifyExistingTransportRegistration(this.deps.client, {
+          objectName: entry.objectName, objectType: entry.objectType, packageName: plan.packageName,
+          checkUri: plan.packageUrl, exists: true
+        }, entry.transportValidation, this.deps.policy.sapUser);
+        entry.transportValidation = { ...entry.transportValidation, registrationReadback: 'CURRENT_USER_TASK_PROVEN' };
+      } catch (error) {
+        throw new RepositoryImportOutcomeUnknownError(errorMessage(error), 'transport-registration');
+      }
+    }
   }
 
   /** 终结 plan：剥离源码全文（保 hash/字节数），返回对外视图。 */
@@ -913,6 +1003,7 @@ export class RepositoryObjectImportWorkflow {
         description: entry.description,
         action: entry.action,
         objectUrl: entry.objectUrl,
+        ...(entry.transportValidation ? { transportValidation: { ...entry.transportValidation } } : {}),
         parts: entry.parts.map(part => ({ part: part.part, sha256: part.sha256, bytes: part.bytes }))
       })),
       ...(outcomes ? { outcomes } : {}),

@@ -26,6 +26,7 @@
 import type { TransportRequest } from '../adt/index.js';
 import type { AuditEvent } from './AuditLogger.js';
 import { SafeAbapError } from './errors.js';
+import { backendDiagnostic, previewDiagnosticError } from './PreviewDiagnostics.js';
 import { TransportCreationPlanStore } from './TransportCreationPlanStore.js';
 import { SafetyPolicy } from './SafetyPolicy.js';
 import type {
@@ -92,11 +93,10 @@ export class TransportCreationWorkflow {
     try {
       await this.client.transportInfo(target.anchorUri, target.devClass, 'I');
     } catch (error) {
-      throw new SafeAbapError(
-        'VALIDATION_FAILED',
-        'PREVIEW',
-        `CTS preflight for package ${target.devClass} failed: ${sanitizeMessage(error)}`
-      );
+      throw previewDiagnosticError(error, 'CTS_PREFLIGHT', {
+        operation: 'Transport creation CTS preflight', objectName: target.devClass,
+        endpoint: '/sap/bc/adt/cts/transportchecks'
+      });
     }
 
     const plan = this.plans.create({
@@ -179,8 +179,9 @@ export class TransportCreationWorkflow {
       return this.failWithUnknownOutcome(transportCreationPlanId, plan, new SafeAbapError(
         'UNKNOWN_OUTCOME',
         'EXECUTE',
-        `The transport creation request outcome is unknown (${sanitizeMessage(error)}). `
-        + 'Verify existing requests read-only before any further action.'
+        `The transport creation request outcome is unknown (${backendDiagnostic(error).category}). `
+        + 'Inspect requests read-only in SE09/SE10 before any further action.',
+        { diagnostic: { operation: 'Transport creation', endpoint: '/sap/bc/adt/cts/transportrequests', ...backendDiagnostic(error) } }
       ));
     }
     if (!createdNumber) {
@@ -202,8 +203,9 @@ export class TransportCreationWorkflow {
       return this.failWithUnknownOutcome(transportCreationPlanId, plan, new SafeAbapError(
         'UNKNOWN_OUTCOME',
         'READBACK',
-        `Transport ${createdNumber} could not be read back (${sanitizeMessage(error)}). `
-        + 'The request may exist; verify read-only before any further action.'
+        `Transport ${createdNumber} could not be read back (${backendDiagnostic(error).category}). `
+        + 'The request may exist; inspect it read-only in SE09/SE10 before any further action.',
+        { diagnostic: { operation: 'Transport creation readback', ...backendDiagnostic(error) } }
       ));
     }
     const readbackNumber = String(readback?.['tm:number'] || '').trim();
@@ -256,7 +258,7 @@ export class TransportCreationWorkflow {
     } catch {
       // 审计失败不掩盖主错误；plan 上保留的 UNKNOWN_OUTCOME 状态是首要重放安全信号。
     }
-    throw new SafeAbapError(error.code, error.stage, error.message, { plan: this.status(transportCreationPlanId) });
+    throw new SafeAbapError(error.code, error.stage, error.message, { ...error.details, plan: this.status(transportCreationPlanId) });
   }
 }
 
@@ -375,10 +377,4 @@ function asRecord(value: unknown): Record<string, any> {
     throw new SafeAbapError('VALIDATION_FAILED', 'PREVIEW', 'Transport creation input must be an object.');
   }
   return value as Record<string, any>;
-}
-
-/** 错误消息脱敏：截断到 500 字符，避免把完整 ADT 响应外泄到错误通道。 */
-function sanitizeMessage(error: unknown): string {
-  const raw = error instanceof Error ? error.message : String(error);
-  return raw.replace(/\s+/g, ' ').trim().slice(0, 500);
 }

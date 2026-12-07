@@ -3,6 +3,13 @@ import { AbapChangeWorkflow, type AuditSink } from '../safe/AbapChangeWorkflow';
 import { ChangePlanStore } from '../safe/ChangePlanStore';
 import { SafetyPolicy } from '../safe/SafetyPolicy';
 import type { ResolvedAbapObject, SafeAdtClient } from '../safe/types';
+import { sourceHash } from '../safe/sourceTools';
+import { promises as fs } from 'fs';
+import path from 'path';
+import { SafeAbapError } from '../safe/errors';
+import { SafeAbapHandlers } from '../handlers/SafeAbapHandlers';
+import { FocusedTaskHandlers } from '../handlers/FocusedTaskHandlers';
+import { transportEvidenceFixture } from './fixtures/transportEvidence';
 
 const object: ResolvedAbapObject = {
   objectType: 'PROGRAM',
@@ -20,6 +27,7 @@ function policy(): SafetyPolicy {
   return new SafetyPolicy({
     sapUrl: 'https://dev.example.com:44300',
     sapClient: '100',
+    sapUser: 'DEVEL',
     systemRole: 'DEV',
     allowedHosts: 'dev.example.com',
     allowedClients: '100',
@@ -34,6 +42,7 @@ function harness(options: {
   successfulActivationTransforms?: Array<(source: string) => string>;
   syntaxMessages?: SyntaxCheckResult[];
   initialSource?: string;
+  now?: () => number;
 } = {}) {
   let source = options.initialSource ?? 'REPORT ztest.';
   const calls: string[] = [];
@@ -85,12 +94,83 @@ function harness(options: {
   const resolver = { resolve: jest.fn().mockResolvedValue(object) } as never;
   const auditEvents: unknown[] = [];
   const audit: AuditSink = { append: jest.fn(async event => { auditEvents.push(event); }) };
-  const plans = new ChangePlanStore(900_000, () => 1_000, () => 'plan-1');
+  const plans = new ChangePlanStore(900_000, options.now ?? (() => 1_000), () => 'plan-1');
   const workflow = new AbapChangeWorkflow(client, resolver, policy(), plans, audit);
   return { workflow, client, plans, calls, auditEvents, getSource: () => source, setSource: (value: string) => { source = value; } };
 }
 
 describe('AbapChangeWorkflow', () => {
+  function compatibilityHarness() {
+    const test = harness();
+    const evidence = transportEvidenceFixture();
+    test.client.runQuery = evidence.query;
+    jest.mocked(test.client.transportInfo).mockRejectedValue(new Error('No URI-Mapping defined for URI'));
+    jest.mocked(test.client.transportDetails).mockRejectedValue(new Error('No URI-Mapping defined for URI'));
+    return { ...test, evidence };
+  }
+
+  const compatibilityInput = {
+    objectType: 'PROGRAM', objectName: 'ZTEST', newSource: 'REPORT ztest.\nWRITE / test.', transportRequest: 'DEVK900001'
+  };
+
+  it('freezes current-user CTS scope and independently proves task registration after source readback', async () => {
+    const test = compatibilityHarness();
+    const preview = await test.workflow.preview(compatibilityInput) as any;
+    expect(preview.plan.transportValidation).toEqual({
+      channel: 'CURRENT_USER_TASK', transportRequest: 'DEVK900001', task: 'DEVK900002'
+    });
+    expect(test.client.setObjectSource).not.toHaveBeenCalled();
+    const applied = await test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'auto-config' }) as any;
+    expect(applied.plan.status).toBe('APPLIED');
+    expect(applied.plan.transportValidation.registrationReadback).toBe('CURRENT_USER_TASK_PROVEN');
+    expect(applied.plan.stages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ stage: 'SOURCE_VERIFIED', success: true }),
+      expect.objectContaining({ stage: 'TRANSPORT_REGISTRATION_PROVEN', success: true })
+    ]));
+    expect(test.evidence.query).toHaveBeenCalledTimes(12);
+  });
+
+  it.each(['task', 'channel', 'released'])('rechecks frozen CTS scope before any source write for %s drift', async change => {
+    const test = compatibilityHarness();
+    await test.workflow.preview(compatibilityInput);
+    if (change === 'task') {
+      test.evidence.task.TRKORR = 'DEVK900003';
+      test.evidence.registration.TRKORR = 'DEVK900003';
+    } else if (change === 'channel') {
+      jest.mocked(test.client.transportInfo).mockResolvedValue({ TRANSPORTS: [{ TRKORR: 'DEVK900001' }] } as never);
+      jest.mocked(test.client.transportDetails).mockResolvedValue({ 'tm:status': 'D' } as never);
+    } else test.evidence.header.TRSTATUS = 'R';
+    await expect(test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'auto-config' }))
+      .rejects.toMatchObject({ code: change === 'released' ? 'TRANSPORT_INVALID' : 'STATE_DRIFT' });
+    expect(test.client.lock).not.toHaveBeenCalled();
+    expect(test.client.setObjectSource).not.toHaveBeenCalled();
+  });
+
+  it('retains written source and blocks rollback/replay when CTS readback becomes indeterminate', async () => {
+    const test = compatibilityHarness();
+    await test.workflow.preview(compatibilityInput);
+    jest.mocked(test.client.setObjectSource).mockImplementationOnce(async (_url, source) => {
+      test.setSource(source);
+      test.evidence.registration.LOCKFLAG = '';
+    });
+    await expect(test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'auto-config' }))
+      .rejects.toMatchObject({ code: 'TRANSPORT_REGISTRATION_UNKNOWN', details: { plan: {
+        status: 'OUTCOME_UNKNOWN', execution: { outcome: 'REQUIRES_INSPECTION' }
+      } } });
+    expect(test.client.setObjectSource).toHaveBeenCalledTimes(1);
+    expect(test.getSource()).toBe(compatibilityInput.newSource);
+    expect(test.workflow.status('plan-1').rollbackAttempted).not.toBe(true);
+    expect(test.workflow.status('plan-1').stages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ stage: 'SOURCE_VERIFIED', success: true }),
+      expect.objectContaining({ stage: 'TRANSPORT_REGISTRATION_UNKNOWN', success: false })
+    ]));
+    expect(test.workflow.status('plan-1').stages).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ stage: 'WRITE_OUTCOME_UNKNOWN' })
+    ]));
+    await expect(test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'auto-config' }))
+      .rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
+  });
+
   it('returns complete source for an allow-listed object without auditing', async () => {
     const test = harness();
 
@@ -165,12 +245,175 @@ describe('AbapChangeWorkflow', () => {
     expect(test.getSource()).toBe('REPORT ztest.\nWRITE / test.');
     expect(test.calls).toEqual([
       'transportInfo', 'transportDetails', 'getSource', 'syntaxCheck',
-      'transportInfo', 'transportDetails', 'getSource', 'lock', 'writeSource',
+      'transportInfo', 'transportDetails', 'getSource', 'lock', 'getSource', 'writeSource',
       'syntaxCheck', 'unlock', 'activate', 'getSource'
     ]);
     expect(test.workflow.status('plan-1').status).toBe('APPLIED');
     await expect(test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'elicitation' }))
       .rejects.toThrow('already applied');
+  });
+
+  it('previews a local 4044-line file through focused, pages its diff, and auto-applies the frozen source', async () => {
+    const test = harness({ now: Date.now });
+    const directory = await fs.mkdtemp(path.join(process.cwd(), '.change-file-test-'));
+    try {
+      const file = path.join(directory, 'source.abap');
+      const source = Array.from({ length: 4044 }, (_, index) => `* 中文 ${index}`).join('\n');
+      await fs.writeFile(file, source);
+      const elicitInput = jest.fn();
+      const handlers = new SafeAbapHandlers(test.workflow, {
+        allowTextConfirmation: false,
+        supportsFormElicitation: () => true,
+        autoApprove: () => policy().codeChangeConfirmationMode === 'auto',
+        elicitInput
+      }, undefined, undefined, { sourceRoots: [directory] });
+      const focused = new FocusedTaskHandlers((tool, args) => handlers.handle(tool, args), () => ({}));
+      const response = await focused.handle('sap', { action: 'edit', params: {
+        objectType: 'PROGRAM', objectName: 'ZTEST', newSourcePath: file,
+        transportRequest: 'DEVK900001'
+      } });
+      expect(response.structuredContent).toMatchObject({ result: {
+        delegatedTool: 'previewAbapChange',
+        nextStep: expect.stringContaining('without a confirmation dialog'),
+        result: {
+          codeChangeConfirmationMode: 'auto',
+          diffPage: { hasMore: true, totalHunks: 1 },
+          plan: { changePlanId: 'plan-1', sourceInput: { kind: 'local-file', byteCount: Buffer.byteLength(source), sourceHash: sourceHash(source) } }
+        }
+      } });
+      expect(JSON.stringify(response)).not.toContain('* 中文 4043');
+      expect(JSON.stringify(response)).not.toContain(directory.replace(/\\/g, '\\\\'));
+      expect(test.client.setObjectSource).not.toHaveBeenCalled();
+      await fs.writeFile(file, '* local file subsequently changed');
+      const fullDiff = test.plans.get('plan-1').diff;
+      const firstPage = await handlers.handle('getAbapChangeStatus', { changePlanId: 'plan-1', diffMaxLines: 1 });
+      expect(firstPage).toMatchObject({ diffPage: { diff: fullDiff.slice(0, fullDiff.indexOf('\n') + 1), nextStartLine: 2 } });
+      await expect(handlers.handle('applyAbapChange', { changePlanId: 'plan-1' })).resolves.toMatchObject({
+        codeChangeConfirmationMode: 'auto', plan: { status: 'APPLIED' }
+      });
+      expect(elicitInput).not.toHaveBeenCalled();
+      expect(test.auditEvents).toEqual(expect.arrayContaining([
+        expect.objectContaining({ confirmationMode: 'auto-config', confirmationSource: 'dev-default' })
+      ]));
+      expect(test.getSource()).toBe(source);
+      expect(test.workflow.status('plan-1').execution).toMatchObject({ started: true, outcome: 'APPLIED', sourceWriteAttempted: true });
+      await expect(handlers.handle('applyAbapChange', { changePlanId: 'plan-1' })).rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
+      expect(test.client.setObjectSource).toHaveBeenCalledTimes(1);
+      await expect(test.workflow.diffPage('plan-1')).rejects.toThrow('purged');
+    } finally {
+      if (path.dirname(directory) !== process.cwd() || !path.basename(directory).startsWith('.change-file-test-')) throw new Error('Unexpected cleanup path');
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('reads and hashes the classInclude resource used by an exact replacement', async () => {
+    const test = harness({ initialSource: '* definitions old' });
+    const include = { ...object, objectType: 'CLASS' as const, objectName: 'ZCL_TEST', classInclude: 'definitions' as const, sourceUrl: '/sap/bc/adt/oo/classes/zcl_test/includes/definitions' };
+    const resolver = { resolve: jest.fn().mockResolvedValue(include) };
+    const workflow = new AbapChangeWorkflow(test.client, resolver as never, policy(), test.plans, { append: jest.fn() });
+    const inspected = await workflow.inspect('CLASS', 'ZCL_TEST', { classInclude: 'definitions' });
+    expect(resolver.resolve).toHaveBeenCalledWith('CLASS', 'ZCL_TEST', 'definitions');
+    expect(test.client.getObjectSource).toHaveBeenCalledWith(include.sourceUrl);
+    expect(inspected.sourceHash).toBe(sourceHash('* definitions old'));
+    await workflow.preview({
+      objectType: 'CLASS', objectName: 'ZCL_TEST', classInclude: 'definitions', transportRequest: 'DEVK900001',
+      replacement: { baselineHash: inspected.sourceHash as string, oldText: 'old', newText: 'new' }
+    });
+    expect(test.plans.get('plan-1').targetSource).toBe('* definitions new');
+    expect(test.plans.get('plan-1').object.sourceUrl).toBe(include.sourceUrl);
+  });
+
+  it('freezes an exact replacement and rejects drift before a write', async () => {
+    const test = harness();
+    await test.workflow.preview({
+      objectType: 'PROGRAM', objectName: 'ZTEST', transportRequest: 'DEVK900001',
+      replacement: { baselineHash: sourceHash('REPORT ztest.'), oldText: 'ztest', newText: 'ztest_new' }
+    });
+    expect(test.plans.get('plan-1').targetSource).toBe('REPORT ztest_new.');
+    expect(test.workflow.status('plan-1').execution).toMatchObject({ started: false, sourceWriteAttempted: false, outcome: 'NOT_STARTED' });
+    test.setSource('* SAP changed');
+    await expect(test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'auto-config' }))
+      .rejects.toMatchObject({ code: 'SOURCE_DRIFT' });
+    expect(test.client.setObjectSource).not.toHaveBeenCalled();
+  });
+
+  it('rejects stale, missing and ambiguous fragments before syntax checking or a plan', async () => {
+    for (const replacement of [
+      { baselineHash: 'a'.repeat(64), oldText: 'REPORT', newText: 'X' },
+      { baselineHash: sourceHash('REPORT ztest.'), oldText: 'missing', newText: 'X' }
+    ]) {
+      const test = harness();
+      await expect(test.workflow.preview({ objectType: 'PROGRAM', objectName: 'ZTEST', transportRequest: 'DEVK900001', replacement })).rejects.toBeInstanceOf(SafeAbapError);
+      expect(test.client.syntaxCheck).not.toHaveBeenCalled();
+      expect(() => test.plans.get('plan-1')).toThrow('not found');
+    }
+  });
+
+  it('reports an in-flight write, retains unknown outcomes and blocks concurrent or repeated apply', async () => {
+    const test = harness();
+    await test.workflow.preview({ objectType: 'PROGRAM', objectName: 'ZTEST', newSource: '* new', transportRequest: 'DEVK900001' });
+    let rejectWrite: (reason: Error) => void = () => undefined;
+    let enteredWrite: () => void = () => undefined;
+    const entered = new Promise<void>(resolve => { enteredWrite = resolve; });
+    jest.mocked(test.client.setObjectSource).mockImplementationOnce(() => new Promise<void>((_resolve, reject) => {
+      rejectWrite = reject;
+      enteredWrite();
+    }));
+    const apply = test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'auto-config' });
+    const rejected = expect(apply).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME', details: { plan: { status: 'OUTCOME_UNKNOWN' } } });
+    await entered;
+    expect(test.workflow.status('plan-1')).toMatchObject({
+      status: 'APPLYING', executionPhase: 'WRITE_REQUEST_SENT', execution: { started: true, sourceWriteAttempted: true, outcome: 'IN_PROGRESS' }
+    });
+    await expect(test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'auto-config' })).rejects.toThrow('already applying');
+    rejectWrite(new Error('response lost'));
+    await rejected;
+    expect(test.workflow.status('plan-1')).toMatchObject({
+      status: 'OUTCOME_UNKNOWN', execution: { outcome: 'REQUIRES_INSPECTION', sourceWriteAttempted: true }
+    });
+    expect(test.client.setObjectSource).toHaveBeenCalledTimes(1);
+    expect(test.client.activate).not.toHaveBeenCalled();
+    expect(test.client.unLock).toHaveBeenCalledTimes(1);
+    expect(test.plans.get('plan-1').originalSource).toBe('REPORT ztest.');
+    await expect(test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'auto-config' })).rejects.toThrow('already outcome_unknown');
+  });
+
+  it.each([
+    ['transportInfo', 'CTS_PREFLIGHT', '/sap/bc/adt/cts/transportchecks'],
+    ['transportDetails', 'CTS_DETAILS', '/sap/bc/adt/cts/transportrequests']
+  ] as const)('classifies %s failures and stops before source writes', async (method, stage, endpoint) => {
+    const test = harness();
+    jest.mocked(test.client[method]).mockRejectedValue(new Error('No URI-Mapping defined for URI secret-backend'));
+    await expect(test.workflow.preview({ objectType: 'PROGRAM', objectName: 'ZTEST', newSource: '* new', transportRequest: 'DEVK900001' }))
+      .rejects.toMatchObject({ code: 'TRANSPORT_INVALID', stage, details: { diagnostic: { stage, endpoint, category: 'URI_MAPPING_MISSING', compatibilityFallback: 'UNPROVEN_FOR_THIS_WORKFLOW' } } });
+    expect(test.client.setObjectSource).not.toHaveBeenCalled();
+  });
+
+  it('revalidates CTS during apply and preserves policy denials', async () => {
+    const test = harness();
+    await test.workflow.preview({ objectType: 'PROGRAM', objectName: 'ZTEST', newSource: '* new', transportRequest: 'DEVK900001' });
+    jest.mocked(test.client.transportInfo).mockRejectedValue(new Error('No URI-Mapping defined for URI'));
+    await expect(test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'auto-config' }))
+      .rejects.toMatchObject({ code: 'TRANSPORT_INVALID', stage: 'CTS_PREFLIGHT' });
+    expect(test.client.lock).not.toHaveBeenCalled();
+    const denied = harness();
+    jest.mocked(denied.client.transportInfo).mockRejectedValue(new SafeAbapError('POLICY_DENIED', 'policy', 'denied'));
+    await expect(denied.workflow.preview({ objectType: 'PROGRAM', objectName: 'ZTEST', newSource: '* new', transportRequest: 'DEVK900001' }))
+      .rejects.toMatchObject({ code: 'POLICY_DENIED', stage: 'policy' });
+  });
+
+  it.each([undefined, null, {}, { DEVCLASS: 'ZPKG', TRANSPORTS: [] }])('fails closed for missing transport availability %p', async info => {
+    const test = harness();
+    jest.mocked(test.client.transportInfo).mockResolvedValue(info as never);
+    await expect(test.workflow.preview({ objectType: 'PROGRAM', objectName: 'ZTEST', newSource: '* new', transportRequest: 'DEVK900001' })).rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
+    expect(test.client.transportDetails).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when details cannot prove a modifiable request', async () => {
+    const test = harness();
+    jest.mocked(test.client.transportDetails).mockResolvedValue({} as never);
+    await expect(test.workflow.preview({ objectType: 'PROGRAM', objectName: 'ZTEST', newSource: '* new', transportRequest: 'DEVK900001' }))
+      .rejects.toMatchObject({ code: 'TRANSPORT_INVALID', stage: 'CTS_DETAILS' });
   });
 
   it('previews a class include change against the include source URL', async () => {
@@ -464,6 +707,20 @@ describe('AbapChangeWorkflow', () => {
       .rejects.toMatchObject({ code: 'SOURCE_DRIFT' });
     expect(test.calls).not.toContain('lock');
     expect(test.workflow.status('plan-1').status).toBe('FAILED');
+  });
+
+  it('blocks a change made during lock acquisition and releases the acquired lock', async () => {
+    const test = harness();
+    await test.workflow.preview({ objectType: 'PROGRAM', objectName: 'ZTEST', newSource: '* planned', transportRequest: 'DEVK900001' });
+    jest.mocked(test.client.lock).mockImplementationOnce(async () => {
+      test.setSource('* changed while lock was being acquired');
+      return { LOCK_HANDLE: 'secret-lock' } as never;
+    });
+    await expect(test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'auto-config' }))
+      .rejects.toMatchObject({ code: 'SOURCE_DRIFT', stage: 'source-drift' });
+    expect(test.client.setObjectSource).not.toHaveBeenCalled();
+    expect(test.client.unLock).toHaveBeenCalledWith(object.lockUrl, 'secret-lock');
+    expect(test.workflow.status('plan-1')).toMatchObject({ status: 'FAILED', unlockSucceeded: true });
   });
 
   it('rejects released or unavailable transports during preview', async () => {

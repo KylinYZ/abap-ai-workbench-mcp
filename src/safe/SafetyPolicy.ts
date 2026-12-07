@@ -46,6 +46,8 @@ export class SafetyPolicy {
   readonly allowTextConfirmation: boolean;
   readonly confirmationMode: ConfirmationPolicyMode;
   readonly confirmationAutoApprove: boolean;
+  readonly codeChangeConfirmationMode: ConfirmationPolicyMode;
+  readonly codeChangeConfirmationSource: 'configured' | 'dev-default' | 'global-default';
   readonly allowedDebugUsers: Set<string>;
   readonly debugAuthTtlMs: number;
   readonly realDevValidationEnabled: boolean;
@@ -71,6 +73,16 @@ export class SafetyPolicy {
     // 属服务器部署级授权锚点；工具调用方永远无法通过参数自行跳过确认。
     this.confirmationMode = parseConfirmationMode(options.confirmationMode);
     this.confirmationAutoApprove = this.confirmationMode === 'auto';
+    if (options.confirmationMode) {
+      this.codeChangeConfirmationSource = 'configured';
+      this.codeChangeConfirmationMode = this.confirmationMode;
+    } else if (this.systemRole === 'DEV') {
+      this.codeChangeConfirmationSource = 'dev-default';
+      this.codeChangeConfirmationMode = 'auto';
+    } else {
+      this.codeChangeConfirmationSource = 'global-default';
+      this.codeChangeConfirmationMode = this.confirmationMode;
+    }
     const configuredDebugUsers = csvSet(options.allowedDebugUsers, normalizeSapUser);
     this.allowedDebugUsers = configuredDebugUsers.size > 0
       ? configuredDebugUsers

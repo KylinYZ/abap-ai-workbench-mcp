@@ -1,10 +1,18 @@
 import { performance } from 'perf_hooks';
-import type { SyntaxCheckResult, TransportInfo } from '../adt/index.js';
+import type { SyntaxCheckResult } from '../adt/index.js';
 import { AbapObjectResolver } from './AbapObjectResolver.js';
 import type { AuditEvent } from './AuditLogger.js';
 import { ChangePlanStore } from './ChangePlanStore.js';
 import { SafeAbapError, errorMessage } from './errors.js';
+import { readSourceFile, replaceSource, validateSourceInput } from './AbapSourceInput.js';
+import { pageSourceDiff, type DiffPage, type DiffPageInput } from './SourceDiff.js';
 import { SafetyPolicy } from './SafetyPolicy.js';
+import {
+  validateExistingTransport,
+  assertTransportEvidenceUnchanged,
+  verifyExistingTransportRegistration,
+  type ExistingTransportEvidence
+} from './ExistingTransportValidation.js';
 import {
   compareFunctionModuleSources,
   compareSources,
@@ -27,15 +35,24 @@ export interface AuditSink {
 export interface InspectSourcePage {
   startLine?: number;
   maxLines?: number;
+  classInclude?: string;
 }
 
 export interface PreviewChangeInput {
   objectType: SupportedObjectType | string;
   objectName: string;
-  newSource: string;
+  newSource?: string;
+  newSourcePath?: string;
+  replacement?: {
+    baselineHash: string;
+    oldText: string;
+    newText: string;
+  };
   transportRequest: string;
   /** 可选：CLASS include 粒度目标（definitions/implementations/macros/testclasses）。 */
   classInclude?: string;
+  /** 部署接线注入的进程内源码根目录，工具调用方无法提供。 */
+  sourceRoots?: readonly string[];
 }
 
 export interface ApplyChangeInput {
@@ -61,7 +78,7 @@ export class AbapChangeWorkflow {
     this.policy.assertReadAllowed(objectName);
     const startLine = inspectPageValue(page.startLine, 'startLine', 10_000_000) ?? 1;
     const maxLines = inspectPageValue(page.maxLines, 'maxLines', 1_000);
-    const object = await this.resolver.resolve(objectType, objectName);
+    const object = await this.resolver.resolve(objectType, objectName, page.classInclude);
     const fullSource = await this.client.getObjectSource(object.sourceUrl);
     const lines = splitSourceLines(fullSource);
     const totalLines = lines.length;
@@ -105,15 +122,18 @@ export class AbapChangeWorkflow {
   async preview(input: PreviewChangeInput): Promise<Record<string, unknown>> {
     this.policy.assertMutationAllowed(input.objectName);
     const transportRequest = this.policy.assertTransportFormat(input.transportRequest);
-    if (typeof input.newSource !== 'string' || input.newSource.trim().length === 0) {
-      throw new SafeAbapError('VERIFY_FAILED', 'preview', 'newSource must contain the complete proposed ABAP source.');
-    }
+    validateSourceInput(input);
 
     const object = await this.resolver.resolve(input.objectType, input.objectName, input.classInclude);
-    await this.validateTransport(object, transportRequest);
+    const transportValidation = await this.validateTransport(object, transportRequest);
     const originalSource = await this.client.getObjectSource(object.sourceUrl);
     const originalHash = sourceHash(originalSource);
-    const targetHash = sourceHash(input.newSource);
+    const targetSource = input.newSource !== undefined
+      ? input.newSource
+      : input.newSourcePath !== undefined
+        ? await readSourceFile(input.newSourcePath, { sourceRoots: input.sourceRoots })
+        : replaceSource(originalSource, input.replacement as NonNullable<PreviewChangeInput['replacement']>);
+    const targetHash = sourceHash(targetSource);
     if (originalHash === targetHash) {
       throw new SafeAbapError('VERIFY_FAILED', 'preview', 'The proposed source is identical to the current SAP source.');
     }
@@ -123,20 +143,28 @@ export class AbapChangeWorkflow {
     // before Eclipse-compatible activation, so the checked source is the planned one.
     const syntaxMessages = object.objectType === 'FUNCTION_MODULE'
       ? []
-      : await this.syntaxCheck(object, input.newSource);
+      : await this.syntaxCheck(object, targetSource);
     assertSyntaxSuccess(syntaxMessages, 'preview');
-    const { diff, summary } = createUnifiedDiff(originalSource, input.newSource);
+    const { diff, summary } = createUnifiedDiff(originalSource, targetSource);
     const plan = this.plans.create({
       systemHost: this.policy.systemHost,
       client: this.policy.client,
       object,
       transportRequest,
+      transportValidation,
       originalSource,
-      targetSource: input.newSource,
+      targetSource,
       originalHash,
       targetHash,
       diff,
       diffSummary: summary,
+      sourceInput: {
+        kind: input.newSource !== undefined ? 'inline-text'
+          : input.newSourcePath !== undefined ? 'local-file'
+            : 'replacement',
+        byteCount: Buffer.byteLength(targetSource, 'utf8'),
+        sourceHash: targetHash
+      },
       syntaxMessages
     });
 
@@ -147,12 +175,15 @@ export class AbapChangeWorkflow {
       throw error;
     }
 
+    const diffPage = pageSourceDiff(diff);
     return {
       status: 'preview',
+      transportValidation,
       plan: this.plans.view(plan.changePlanId),
-      diff,
+      diff: diffPage.diff,
       confirmationRequired: true,
-      chatConfirmationRequired: false
+      chatConfirmationRequired: false,
+      diffPage
     };
   }
 
@@ -172,7 +203,8 @@ export class AbapChangeWorkflow {
 
     try {
       await this.recordStage(plan, 'APPLY_STARTED', true);
-      await this.validateTransport(plan.object, plan.transportRequest);
+      const transportValidation = await this.validateTransport(plan.object, plan.transportRequest);
+      assertTransportEvidenceUnchanged(plan.transportValidation, transportValidation);
 
       const currentSource = await this.client.getObjectSource(plan.object.sourceUrl);
       if (sourceHash(currentSource) !== plan.originalHash) {
@@ -193,16 +225,32 @@ export class AbapChangeWorkflow {
       }
       await this.recordStage(plan, 'OBJECT_LOCKED', true);
 
-      try {
-        await this.client.setObjectSource(
-          plan.object.sourceUrl,
-          plan.targetSource,
-          lockHandle,
-          plan.transportRequest
+      const lockedSource = await this.client.getObjectSource(plan.object.sourceUrl);
+      if (sourceHash(lockedSource) !== plan.originalHash) {
+        throw new SafeAbapError(
+          'SOURCE_DRIFT',
+          'source-drift',
+          'The SAP source changed while acquiring the write lock. Inspect the current source and create a new change plan.'
         );
-        sourceWritten = true;
+      }
+      await this.recordStage(plan, 'LOCKED_SOURCE_REVALIDATED', true);
+
+      try {
+        plan.executionPhase = 'WRITE_REQUEST_SENT';
+        try {
+          await this.client.setObjectSource(
+            plan.object.sourceUrl,
+            plan.targetSource,
+            lockHandle,
+            plan.transportRequest
+          );
+          sourceWritten = true;
+          plan.executionPhase = undefined;
+        } finally {
+          if (!sourceWritten) plan.executionPhase = 'OUTCOME_UNKNOWN';
+        }
       } catch (error) {
-        throw new SafeAbapError('WRITE_FAILED', 'write', `Failed to write the proposed source: ${errorMessage(error)}`);
+        throw new SafeAbapError('UNKNOWN_OUTCOME', 'write', 'The source write was sent but its acknowledgement failed. Inspect active and inactive SAP source and transport before further writes.');
       }
       await this.recordStage(plan, 'SOURCE_WRITTEN', true);
 
@@ -241,6 +289,23 @@ export class AbapChangeWorkflow {
         );
       }
       await this.recordStage(plan, 'SOURCE_VERIFIED', true);
+      try {
+        await verifyExistingTransportRegistration(this.client, {
+          objectName: plan.object.objectName,
+          objectType: plan.object.objectType,
+          packageName: plan.object.packageName,
+          checkUri: plan.object.sourceUrl,
+          exists: true
+        }, transportValidation, this.policy.sapUser);
+      } catch (error) {
+        // Source is already written. An unproven CTS outcome must not cause another write.
+        plan.executionPhase = 'OUTCOME_UNKNOWN';
+        throw error;
+      }
+      if (transportValidation.channel === 'CURRENT_USER_TASK') {
+        plan.transportValidation = { ...transportValidation, registrationReadback: 'CURRENT_USER_TASK_PROVEN' };
+        await this.recordStage(plan, 'TRANSPORT_REGISTRATION_PROVEN', true, `Current-user task ${transportValidation.task}`);
+      }
       this.plans.setStatus(plan.changePlanId, 'APPLIED');
     } catch (error) {
       primaryError = asSafeError(error);
@@ -251,7 +316,7 @@ export class AbapChangeWorkflow {
       };
       await this.recordStage(plan, 'APPLY_FAILED', false, primaryError.message, false);
 
-      if (sourceWritten) {
+      if (sourceWritten && plan.executionPhase !== 'OUTCOME_UNKNOWN') {
         plan.rollbackAttempted = true;
         try {
           if (!lockHeld) {
@@ -303,6 +368,11 @@ export class AbapChangeWorkflow {
           this.plans.setStatus(plan.changePlanId, 'ROLLBACK_FAILED');
           await this.recordStage(plan, 'ROLLBACK_FAILED', false, errorMessage(rollbackError), false);
         }
+      } else if (plan.executionPhase === 'OUTCOME_UNKNOWN') {
+        this.plans.setStatus(plan.changePlanId, 'OUTCOME_UNKNOWN');
+        const stage = primaryError.code === 'TRANSPORT_REGISTRATION_UNKNOWN'
+          ? 'TRANSPORT_REGISTRATION_UNKNOWN' : 'WRITE_OUTCOME_UNKNOWN';
+        await this.recordStage(plan, stage, false, primaryError.message, false);
       } else {
         this.plans.setStatus(plan.changePlanId, 'FAILED');
       }
@@ -350,36 +420,23 @@ export class AbapChangeWorkflow {
     return this.plans.view(changePlanId);
   }
 
-  private async validateTransport(object: ResolvedAbapObject, transportRequest: string): Promise<void> {
-    try {
-      const info = await this.client.transportInfo(object.sourceUrl, object.packageName, 'I');
-      // SAP transport metadata is authoritative for rejecting local, non-transportable objects.
-      this.policy.assertTransportablePackage(info.DEVCLASS || object.packageName);
-      const available = transportNumbers(info);
-      if (!available.has(transportRequest)) {
-        throw new SafeAbapError(
-          'TRANSPORT_INVALID',
-          'transport',
-          `Transport ${transportRequest} is not available for ${object.objectName}.`,
-          { availableTransports: [...available] }
-        );
-      }
-
-      const details = await this.client.transportDetails(transportRequest);
-      const status = String(details['tm:status'] || '').trim().toUpperCase();
-      if (status === 'R' || status.includes('RELEASE')) {
-        throw new SafeAbapError('TRANSPORT_INVALID', 'transport', `Transport ${transportRequest} is already released.`);
-      }
-    } catch (error) {
-      if (error instanceof SafeAbapError) {
-        throw error;
-      }
-      throw new SafeAbapError(
-        'TRANSPORT_INVALID',
-        'transport',
-        `Failed to validate transport ${transportRequest}: ${errorMessage(error)}`
-      );
+  async diffPage(changePlanId: string, page: DiffPageInput = {}): Promise<DiffPage> {
+    const plan = this.plans.get(changePlanId);
+    if (!plan.diff) {
+      throw new SafeAbapError('PLAN_NOT_EXECUTABLE', 'diff-page', 'The diff payload has been purged after plan completion or expiry. Read plan status and inspect SAP source independently.');
     }
+    return pageSourceDiff(plan.diff, page);
+  }
+
+  private async validateTransport(object: ResolvedAbapObject, transportRequest: string): Promise<ExistingTransportEvidence> {
+    return validateExistingTransport(this.client, {
+      objectName: object.objectName,
+      objectType: object.objectType,
+      packageName: object.packageName,
+      checkUri: object.sourceUrl,
+      exists: true
+    }, transportRequest, this.policy.sapUser, ['D', 'L', 'MODIFIABLE'],
+    packageName => this.policy.assertTransportablePackage(packageName));
   }
 
   private syntaxCheck(object: ResolvedAbapObject, source: string): Promise<SyntaxCheckResult[]> {
@@ -463,13 +520,16 @@ export class AbapChangeWorkflow {
       rollbackSourceMatchType: plan.rollbackSourceMatchType,
       addedLines: plan.diffSummary.addedLines,
       removedLines: plan.diffSummary.removedLines,
+      inputKind: plan.sourceInput?.kind,
+      inputBytes: plan.sourceInput?.byteCount,
       success,
       errorCode: success ? undefined : plan.primaryError?.code,
       errorSummary,
       rollbackAttempted: plan.rollbackAttempted,
       rollbackSucceeded: plan.rollbackSucceeded,
       unlockSucceeded: plan.unlockSucceeded,
-      confirmationMode: plan.confirmationMode
+      confirmationMode: plan.confirmationMode,
+      confirmationSource: plan.confirmationMode === 'auto-config' ? this.policy.codeChangeConfirmationSource : undefined
     };
   }
 }
@@ -494,15 +554,6 @@ function assertSyntaxSuccess(messages: SyntaxCheckResult[], stage: string): void
 
 function isErrorSeverity(value: string): boolean {
   return ['E', 'A', 'X', 'ERROR', 'ABORT', 'EXIT'].includes(String(value || '').trim().toUpperCase());
-}
-
-function transportNumbers(info: TransportInfo): Set<string> {
-  const values = [
-    ...(info.TRANSPORTS || []).map(transport => transport.TRKORR),
-    info.LOCKS?.HEADER?.TRKORR,
-    ...(info.LOCKS?.TASKS || []).map(task => task.TRKORR)
-  ];
-  return new Set(values.filter((value): value is string => Boolean(value)).map(value => value.toUpperCase()));
 }
 
 function asSafeError(error: unknown): SafeAbapError {

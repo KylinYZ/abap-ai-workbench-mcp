@@ -40,7 +40,7 @@ export class ChangePlanStore {
     this.cleanupPayloads();
     const plan = this.plans.get(changePlanId);
     if (!plan) {
-      throw new SafeAbapError('PLAN_NOT_FOUND', 'plan', 'Change plan was not found.');
+      throw new SafeAbapError('PLAN_NOT_FOUND', 'plan', 'Change plan was not found in this process. A restart, different session, or eviction may have removed it. Check audit and read active/inactive SAP source independently before creating another write plan.');
     }
     return plan;
   }
@@ -62,7 +62,7 @@ export class ChangePlanStore {
     plan.status = status;
     if (isTerminal(status)) {
       plan.terminalAt = this.now();
-      if (status !== 'ROLLBACK_FAILED') this.purgePayload(plan);
+      if (!needsRecoveryRetention(status)) this.purgePayload(plan);
     } else {
       plan.terminalAt = undefined;
     }
@@ -81,12 +81,16 @@ export class ChangePlanStore {
       client: plan.client,
       object: plan.object,
       transportRequest: plan.transportRequest,
+      transportValidation: plan.transportValidation ? { ...plan.transportValidation } : undefined,
       originalHash: plan.originalHash,
       targetHash: plan.targetHash,
       diffSummary: plan.diffSummary,
+      sourceInput: plan.sourceInput,
       syntaxMessages: plan.syntaxMessages,
       stages: [...plan.stages],
       primaryError: plan.primaryError,
+      executionPhase: plan.executionPhase,
+      execution: executionView(plan),
       rollbackAttempted: plan.rollbackAttempted,
       rollbackSucceeded: plan.rollbackSucceeded,
       unlockSucceeded: plan.unlockSucceeded,
@@ -105,7 +109,7 @@ export class ChangePlanStore {
         plan.terminalAt = timestamp;
         this.purgePayload(plan);
       } else if (
-        plan.status === 'ROLLBACK_FAILED'
+        needsRecoveryRetention(plan.status)
         && plan.terminalAt !== undefined
         && timestamp - plan.terminalAt >= this.rollbackFailedRetentionMs
       ) {
@@ -126,7 +130,7 @@ export class ChangePlanStore {
 
   private isRemovable(plan: ChangePlan): boolean {
     if (!isTerminal(plan.status)) return false;
-    if (plan.status !== 'ROLLBACK_FAILED') return true;
+    if (!needsRecoveryRetention(plan.status)) return true;
     return plan.terminalAt !== undefined && this.now() - plan.terminalAt >= this.rollbackFailedRetentionMs;
   }
 
@@ -141,6 +145,36 @@ function isTerminal(status: ChangePlanStatus): boolean {
   return status === 'APPLIED'
     || status === 'ROLLED_BACK'
     || status === 'ROLLBACK_FAILED'
+    || status === 'OUTCOME_UNKNOWN'
     || status === 'EXPIRED'
     || status === 'FAILED';
+}
+
+function needsRecoveryRetention(status: ChangePlanStatus): boolean {
+  return status === 'ROLLBACK_FAILED' || status === 'OUTCOME_UNKNOWN';
+}
+
+function executionView(plan: ChangePlan): NonNullable<ChangePlanView['execution']> {
+  const started = plan.status === 'APPLYING' || plan.stages.some(stage => stage.stage === 'APPLY_STARTED');
+  const sourceWriteAttempted = plan.executionPhase === 'WRITE_REQUEST_SENT'
+    || plan.executionPhase === 'OUTCOME_UNKNOWN'
+    || plan.stages.some(stage => stage.stage === 'SOURCE_WRITTEN');
+  const lastCompletedStage = [...plan.stages].reverse().find(stage => stage.success)?.stage;
+  const outcome = plan.executionPhase === 'OUTCOME_UNKNOWN' || plan.status === 'ROLLBACK_FAILED' || plan.unlockSucceeded === false
+    ? 'REQUIRES_INSPECTION'
+    : plan.status === 'APPLIED' ? 'APPLIED'
+      : plan.status === 'ROLLED_BACK' ? 'RESTORED'
+        : plan.status === 'EXPIRED' ? 'EXPIRED'
+          : plan.status === 'FAILED' ? 'FAILED_BEFORE_WRITE'
+            : started ? 'IN_PROGRESS' : 'NOT_STARTED';
+  const instructions: Record<typeof outcome, string> = {
+    NOT_STARTED: 'Apply this frozen plan using the configured confirmation policy before it expires.',
+    IN_PROGRESS: 'Poll this same plan in the original server session. A client timeout does not establish whether the server operation finished. Do not repeat apply.',
+    APPLIED: 'Activated source readback matched this plan. Use an independent read to verify SAP state when reconnecting.',
+    RESTORED: 'Original source was restored, activated, and read back. Resolve the reported error before a new preview.',
+    FAILED_BEFORE_WRITE: 'No source write was attempted. Inspect the failed stage, resolve it, and create a new preview.',
+    REQUIRES_INSPECTION: 'Use read-only inspection of active/inactive source, locks, transport, and audit. Replaying this plan is blocked. Decide recovery after the SAP outcome is established.',
+    EXPIRED: 'This preview expired before apply. Create a new preview from the current SAP source.'
+  };
+  return { started, sourceWriteAttempted, outcome, lastCompletedStage, nextStep: instructions[outcome] };
 }

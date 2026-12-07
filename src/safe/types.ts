@@ -8,6 +8,7 @@ import type {
   TransportInfo,
   TransportRequest
 } from '../adt/index.js';
+import type { ExistingTransportEvidence } from './ExistingTransportValidation.js';
 
 export type SupportedObjectType = 'PROGRAM' | 'INCLUDE' | 'CLASS' | 'FUNCTION_MODULE';
 
@@ -42,6 +43,10 @@ export interface SafeAdtClient {
   mainPrograms(includeUrl: string): Promise<MainInclude[]>;
   transportInfo(objectUrl: string, devClass?: string, operation?: string): Promise<TransportInfo>;
   transportDetails(transportNumber: string): Promise<TransportRequest>;
+  runQuery?(sqlQuery: string, rowNumber?: number, decode?: boolean): Promise<{
+    columns?: Array<{ name: string }>;
+    values?: Record<string, unknown>[];
+  }>;
   getObjectSource(objectSourceUrl: string, options?: { version?: 'active' | 'inactive' | 'workingArea' }): Promise<string>;
   setObjectSource(objectSourceUrl: string, source: string, lockHandle: string, transport?: string): Promise<void>;
   syntaxCheck(
@@ -93,6 +98,12 @@ export interface DiffSummary {
   unchangedSuffixLines: number;
 }
 
+export interface SourceChangeOrigin {
+  kind: 'inline-text' | 'local-file' | 'replacement';
+  byteCount: number;
+  sourceHash: string;
+}
+
 export interface ChangeStageResult {
   stage: string;
   success: boolean;
@@ -107,6 +118,7 @@ export type ChangePlanStatus =
   | 'FAILED'
   | 'ROLLED_BACK'
   | 'ROLLBACK_FAILED'
+  | 'OUTCOME_UNKNOWN'
   | 'EXPIRED';
 
 export interface ChangePlan {
@@ -119,12 +131,14 @@ export interface ChangePlan {
   client: string;
   object: ResolvedAbapObject;
   transportRequest: string;
+  transportValidation?: ExistingTransportEvidence;
   originalSource: string;
   targetSource: string;
   originalHash: string;
   targetHash: string;
   diff: string;
   diffSummary: DiffSummary;
+  sourceInput?: SourceChangeOrigin;
   syntaxMessages: SyntaxCheckResult[];
   stages: ChangeStageResult[];
   primaryError?: {
@@ -132,6 +146,7 @@ export interface ChangePlan {
     stage: string;
     message: string;
   };
+  executionPhase?: 'NOT_STARTED' | 'WRITE_REQUEST_SENT' | 'OUTCOME_UNKNOWN';
   rollbackAttempted?: boolean;
   rollbackSucceeded?: boolean;
   unlockSucceeded?: boolean;
@@ -151,12 +166,22 @@ export interface ChangePlanView {
   client: string;
   object: ResolvedAbapObject;
   transportRequest: string;
+  transportValidation?: ExistingTransportEvidence;
   originalHash: string;
   targetHash: string;
   diffSummary: DiffSummary;
+  sourceInput?: SourceChangeOrigin;
   syntaxMessages: SyntaxCheckResult[];
   stages: ChangeStageResult[];
   primaryError?: ChangePlan['primaryError'];
+  executionPhase?: ChangePlan['executionPhase'];
+  execution?: {
+    started: boolean;
+    sourceWriteAttempted: boolean;
+    outcome: 'NOT_STARTED' | 'IN_PROGRESS' | 'APPLIED' | 'RESTORED' | 'FAILED_BEFORE_WRITE' | 'REQUIRES_INSPECTION' | 'EXPIRED';
+    lastCompletedStage?: string;
+    nextStep: string;
+  };
   rollbackAttempted?: boolean;
   rollbackSucceeded?: boolean;
   unlockSucceeded?: boolean;

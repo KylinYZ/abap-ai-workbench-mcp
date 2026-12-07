@@ -39,6 +39,7 @@ import { RevisionHandlers } from './handlers/RevisionHandlers.js';
 import { RapGeneratorHandlers } from './handlers/RapGeneratorHandlers.js';
 import { Sm21Handlers } from './handlers/Sm21Handlers.js';
 import { SafeAbapHandlers } from './handlers/SafeAbapHandlers.js';
+import { parseSourceRoots } from './safe/AbapSourceInput.js';
 import { SafeDebugHandlers } from './handlers/SafeDebugHandlers.js';
 import { SafeAdvancedHandlers } from './handlers/SafeAdvancedHandlers.js';
 import { SafeQualityHandlers } from './handlers/SafeQualityHandlers.js';
@@ -751,6 +752,7 @@ export class AbapAdtServer extends Server {
       readControlledPackage: packageName => this.adtClient.readControlledPackage(packageName),
       transportInfo: (objectUrl, devClass, operation) => this.adtClient.transportInfo(objectUrl, devClass, operation),
       transportDetails: transportNumber => this.adtClient.transportDetails(transportNumber),
+      runQuery: (sql, limit, decode) => this.adtClient.runQuery(sql, limit, decode),
       createImportShell: input => createImportObjectShell(this.adtClient.httpClient, input)
     };
     const repositoryImportWorkflow = new RepositoryObjectImportWorkflow({
@@ -954,8 +956,7 @@ export class AbapAdtServer extends Server {
     this.safeAbapHandlers = new SafeAbapHandlers(changeWorkflow, {
       allowTextConfirmation: this.safetyPolicy.allowTextConfirmation,
       supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
-      // 部署级自动确认开关：SAP_MCP_CONFIRMATION_MODE=auto（仅 DEV）时各确认链跳过人工表单
-      autoApprove: () => this.safetyPolicy.confirmationAutoApprove,
+      autoApprove: () => this.safetyPolicy.codeChangeConfirmationMode === 'auto',
       elicitInput: (params, timeoutMs) => this.elicitViaActiveRequest(params, timeoutMs),
       applyConfirmed: input => this.executionGate.run(() => changeWorkflow.apply(input))
     }, creationWorkflow, {
@@ -965,6 +966,8 @@ export class AbapAdtServer extends Server {
       autoApprove: () => this.safetyPolicy.confirmationAutoApprove,
       elicitInput: (params, timeoutMs) => this.elicitViaActiveRequest(params, timeoutMs),
       applyConfirmed: input => this.executionGate.run(() => creationWorkflow.apply(input))
+    }, {
+      sourceRoots: this.safetyPolicy.systemRole === 'DEV' ? parseSourceRoots(process.env.SAP_MCP_SOURCE_ROOTS) : []
     });
     const debugWorkflow = new DebugControlWorkflow(
       this.adtClient,
@@ -1912,6 +1915,8 @@ export class AbapAdtServer extends Server {
       statelessReads: this.sessionResilience.statelessReads,
       // 受控链二次确认模式回显：native=人工确认；auto=部署配置预授权（仅 DEV 可配置）
       confirmationMode: this.safetyPolicy.confirmationMode,
+      codeChangeConfirmationMode: this.safetyPolicy.codeChangeConfirmationMode,
+      codeChangeConfirmationSource: this.safetyPolicy.codeChangeConfirmationSource,
       // M1 版本能力协商状态回显：configured=env 显式配置（探测被跳过）；
       // cached=已探测定格；unresolved=尚未探测（下次 tools/list/healthcheck 触发）。
       // 探测结果不可得（RFC 通道不通等）= releaseGate 关闭、目录零变化。

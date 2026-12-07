@@ -110,6 +110,16 @@ describe('SafeAbapHandlers', () => {
     });
   });
 
+  it('passes classInclude through inspect so exact replacement hashes the same resource', async () => {
+    const workflow = { inspect: jest.fn().mockResolvedValue({ sourceHash: 'include-hash' }) };
+    const handlers = new SafeAbapHandlers(workflow as never);
+    await handlers.handle('inspectAbapObject', { objectType: 'CLASS', objectName: 'ZCL_TEST', classInclude: 'definitions' });
+    expect(workflow.inspect).toHaveBeenCalledWith('CLASS', 'ZCL_TEST', {
+      startLine: undefined, maxLines: undefined, classInclude: 'definitions'
+    });
+    expect(handlers.getTools().find(tool => tool.name === 'inspectAbapObject')?.inputSchema.properties).toHaveProperty('classInclude');
+  });
+
   it('dispatches creation preview, confirmation, and status to the creation workflow', async () => {
     const changeWorkflow = {} as never;
     const creationPlan = {
@@ -200,7 +210,7 @@ describe('SafeAbapHandlers', () => {
         type: 'text',
         text: expect.stringContaining('```diff\n@@ -1,2 +1,2 @@\n REPORT ztest.\n-WRITE / old.\n+WRITE / new.\n```')
       }],
-      structuredContent: preview
+      structuredContent: { ...preview, codeChangeConfirmationMode: 'native' }
     });
 
     const result = await handlers.handle('previewAbapChange', {
@@ -249,6 +259,54 @@ describe('SafeAbapHandlers', () => {
       transportRequest: 'DEVK900001',
       classInclude: undefined
     });
+  });
+
+  it('forwards file and replacement candidates and keeps deployment roots server-owned', async () => {
+    const workflow = { preview: jest.fn().mockResolvedValue({ status: 'preview' }) };
+    const handlers = new SafeAbapHandlers(workflow as never, undefined, undefined, undefined, { sourceRoots: ['C:\\work'] });
+    await handlers.handle('previewAbapChange', {
+      objectType: 'PROGRAM', objectName: 'ZTEST', transportRequest: 'DEVK900001',
+      newSourcePath: 'C:\\work\\test.abap', sourceRoots: ['C:\\']
+    });
+    expect(workflow.preview).toHaveBeenCalledWith(expect.objectContaining({
+      newSource: undefined, newSourcePath: 'C:\\work\\test.abap', sourceRoots: ['C:\\work']
+    }));
+    const replacement = { baselineHash: 'a'.repeat(64), oldText: 'old', newText: 'new' };
+    await handlers.handle('previewAbapChange', {
+      objectType: 'PROGRAM', objectName: 'ZTEST', transportRequest: 'DEVK900001', replacement
+    });
+    expect(workflow.preview).toHaveBeenLastCalledWith(expect.objectContaining({ replacement }));
+  });
+
+  it('forwards optional frozen diff paging and keeps ordinary status source-free', async () => {
+    const workflow = { status: jest.fn().mockReturnValue({ status: 'PREVIEWED' }), diffPage: jest.fn().mockResolvedValue({ diff: 'page' }) };
+    const handlers = new SafeAbapHandlers(workflow as never);
+    await expect(handlers.handle('getAbapChangeStatus', { changePlanId: 'plan' })).resolves.not.toHaveProperty('diffPage');
+    await expect(handlers.handle('getAbapChangeStatus', {
+      changePlanId: 'plan', diffStartLine: 3, diffStartColumn: 22, diffMaxLines: 7
+    })).resolves.toMatchObject({ diffPage: { diff: 'page' } });
+    expect(workflow.diffPage).toHaveBeenCalledWith('plan', { diffStartLine: 3, diffStartColumn: 22, diffMaxLines: 7 });
+  });
+
+  it('reports auto policy in tool descriptions and preview without asking for manual approval', async () => {
+    let auto = true;
+    const workflow = { preview: jest.fn().mockResolvedValue({ status: 'preview', diff: '+small', confirmationRequired: true }) };
+    const handlers = new SafeAbapHandlers(workflow as never, {
+      allowTextConfirmation: false, supportsFormElicitation: () => true,
+      elicitInput: jest.fn(), autoApprove: () => auto
+    });
+    expect(handlers.getTools().find(tool => tool.name === 'applyAbapChange')?.description).toContain('directly');
+    expect(handlers.getTools().find(tool => tool.name === 'applyAbapChange')).toMatchObject({
+      _meta: { approvalRequired: false, operationClass: 'mutating tenant' },
+      annotations: { readOnlyHint: false, destructiveHint: true }
+    });
+    expect(handlers.getTools().find(tool => tool.name === 'applyAbapObjectCreation')).toMatchObject({ _meta: { approvalRequired: true } });
+    const result = await handlers.handle('previewAbapChange', { objectType: 'PROGRAM', objectName: 'ZTEST', newSource: 'source', transportRequest: 'DEVK900001' });
+    expect(result.structuredContent).toMatchObject({ confirmationRequired: false, codeChangeConfirmationMode: 'auto' });
+    expect((result.content as Array<{ text: string }>)[0].text).toContain('直接执行此计划');
+    auto = false;
+    expect(handlers.getTools().find(tool => tool.name === 'applyAbapChange')?.description).toContain('confirmation');
+    expect(handlers.getTools().find(tool => tool.name === 'applyAbapChange')).toMatchObject({ _meta: { approvalRequired: true } });
   });
 
   it('keeps legacy tools hidden unless legacy-full is selected', () => {

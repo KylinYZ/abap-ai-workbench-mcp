@@ -33,6 +33,7 @@ const SAFE_TOOL_NAMES = new Set([
 export class SafeAbapHandlers {
   private readonly confirmation: AbapChangeConfirmation;
   private readonly creationConfirmation?: AbapCreationConfirmation;
+  private readonly autoApprove: () => boolean;
 
   constructor(
     private readonly workflow: AbapChangeWorkflow,
@@ -46,8 +47,10 @@ export class SafeAbapHandlers {
       allowTextConfirmation: false,
       supportsFormElicitation: () => false,
       elicitInput: async () => { throw new Error('Form elicitation is unavailable.'); }
-    }
+    },
+    private readonly sourceInputOptions: { sourceRoots?: readonly string[] } = {}
   ) {
+    this.autoApprove = () => confirmationOptions.autoApprove?.() === true;
     this.confirmation = new AbapChangeConfirmation(workflow, confirmationOptions);
     if (creationWorkflow) {
       this.creationConfirmation = new AbapCreationConfirmation(creationWorkflow, creationConfirmationOptions);
@@ -59,15 +62,21 @@ export class SafeAbapHandlers {
   }
 
   getTools(): SafeToolDefinition[] {
+    const autoApprove = this.autoApprove();
     return [
       {
         name: 'inspectAbapObject',
-        description: 'Read source and metadata for one allow-listed PROGRAM, INCLUDE, CLASS, or FUNCTION_MODULE. Omit paging for the complete source; use startLine/maxLines for large source and verify a stable sourceHash across every page.',
+        description: 'Read source and metadata for one allow-listed PROGRAM, INCLUDE, CLASS, or FUNCTION_MODULE. Use classInclude to inspect the same class resource targeted by a replacement. Omit paging for the complete source; use startLine/maxLines for large source and verify a stable sourceHash across every page.',
         inputSchema: {
           type: 'object',
           properties: {
             objectType: { type: 'string', description: 'PROGRAM, INCLUDE, CLASS, or FUNCTION_MODULE' },
             objectName: { type: 'string', description: 'Exact ABAP object name' },
+            classInclude: {
+              type: 'string',
+              enum: ['definitions', 'implementations', 'macros', 'testclasses'],
+              description: 'Optional CLASS-only include granularity. The returned sourceHash covers exactly this source resource.'
+            },
             startLine: {
               type: 'number',
               description: 'Optional 1-based source line. Use with maxLines for large sources.',
@@ -95,13 +104,29 @@ export class SafeAbapHandlers {
       },
       {
         name: 'previewAbapChange',
-        description: 'Validate and preview a complete ABAP source change. Display the returned Markdown diff, then call applyAbapChange directly; do not request a separate chat confirmation. The apply tool obtains the single server-managed confirmation. Preview does not lock, write, or activate SAP objects.',
+        description: 'Validate and preview one complete ABAP source change. Provide exactly one candidate through newSource, deployment-enabled newSourcePath, or replacement. Large diffs return the first bounded page; use getAbapChangeStatus paging for more. Then call applyAbapChange directly; do not request a separate chat confirmation. Preview does not lock, write, or activate SAP objects. '
+          + (autoApprove ? 'The server auto policy applies this plan directly when applyAbapChange is called.' : 'The apply tool obtains the single server-managed confirmation.'),
         inputSchema: {
           type: 'object',
           properties: {
             objectType: { type: 'string', description: 'PROGRAM, INCLUDE, CLASS, or FUNCTION_MODULE' },
             objectName: { type: 'string', description: 'Exact ABAP object name' },
-            newSource: { type: 'string', description: 'Complete proposed source for the resolved ADT source resource' },
+            newSource: { type: 'string', description: 'Complete proposed source. Exactly one of newSource, newSourcePath, and replacement is allowed.' },
+            newSourcePath: {
+              type: 'string',
+              description: 'Absolute UTF-8 file inside server-configured source roots; enabled only by deployment. Exactly one candidate field is allowed.'
+            },
+            replacement: {
+              type: 'object',
+              description: 'Unique exact fragment replacement against the sourceHash returned by inspectAbapObject. Exactly one candidate field is allowed.',
+              properties: {
+                baselineHash: { type: 'string', description: 'SHA-256 of the complete current SAP source returned by inspectAbapObject' },
+                oldText: { type: 'string', description: 'Exact text that must occur exactly once in the selected source resource' },
+                newText: { type: 'string', description: 'Exact replacement text' }
+              },
+              required: ['baselineHash', 'oldText', 'newText'],
+              additionalProperties: false
+            },
             transportRequest: { type: 'string', description: 'Existing unreleased ten-character transport request' },
             classInclude: {
               type: 'string',
@@ -109,7 +134,8 @@ export class SafeAbapHandlers {
               description: 'Optional CLASS-only include granularity: edit this class include instead of the main source'
             }
           },
-          required: ['objectType', 'objectName', 'newSource', 'transportRequest']
+          required: ['objectType', 'objectName', 'transportRequest'],
+          additionalProperties: false
         },
         annotations: {
           readOnlyHint: true,
@@ -121,7 +147,9 @@ export class SafeAbapHandlers {
       },
       {
         name: 'applyAbapChange',
-        description: 'Open the server-managed confirmation for one previously displayed change plan, then apply only if accepted. Call this directly after showing the preview; do not ask for a separate chat confirmation. Mutates SAP after confirmation.',
+        description: autoApprove
+          ? 'Apply one previously displayed change plan directly under the server auto policy. Mutates SAP and records auto-config approval. Call after showing the preview.'
+          : 'Open the server-managed confirmation for one previously displayed change plan, then apply only if accepted. Call this directly after showing the preview; do not ask for a separate chat confirmation. Mutates SAP after confirmation.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -136,17 +164,21 @@ export class SafeAbapHandlers {
           idempotentHint: false,
           openWorldHint: true
         },
-        _meta: { operationClass: 'mutating tenant', approvalRequired: true }
+        _meta: { operationClass: 'mutating tenant', approvalRequired: !autoApprove }
       },
       {
         name: 'getAbapChangeStatus',
-        description: 'Read local status and stage results for one ABAP change plan without returning source code.',
+        description: 'Read local status, stage results, and one bounded page of the frozen diff without returning source code.',
         inputSchema: {
           type: 'object',
           properties: {
-            changePlanId: { type: 'string', description: 'Change plan identifier' }
+            changePlanId: { type: 'string', description: 'Change plan identifier' },
+            diffStartLine: { type: 'number', description: 'Optional 1-based frozen-diff line for paging; also pass diffStartColumn from the previous page.', minimum: 1, maximum: 1_000_000, optional: true },
+            diffStartColumn: { type: 'number', description: 'Optional 1-based UTF-16 character column within the first returned line.', minimum: 1, maximum: 20_000_000, optional: true },
+            diffMaxLines: { type: 'number', description: 'Optional page size up to 300; default is 300.', minimum: 1, maximum: 300, optional: true }
           },
-          required: ['changePlanId']
+          required: ['changePlanId'],
+          additionalProperties: false
         },
         annotations: {
           readOnlyHint: true,
@@ -240,26 +272,43 @@ export class SafeAbapHandlers {
           String(args.objectName || ''),
           {
             startLine: args.startLine as number | undefined,
-            maxLines: args.maxLines as number | undefined
+            maxLines: args.maxLines as number | undefined,
+            ...(args.classInclude !== undefined ? { classInclude: args.classInclude as string } : {})
           }
         );
       case 'previewAbapChange':
         return this.previewChange({
           objectType: String(args.objectType || ''),
           objectName: String(args.objectName || ''),
-          newSource: typeof args.newSource === 'string' ? args.newSource : '',
+          newSource: args.newSource as string | undefined,
+          newSourcePath: args.newSourcePath as string | undefined,
+          replacement: args.replacement === undefined ? undefined : args.replacement as {
+            baselineHash: string;
+            oldText: string;
+            newText: string;
+          },
           transportRequest: String(args.transportRequest || ''),
           classInclude: typeof args.classInclude === 'string' ? args.classInclude : undefined
         });
       case 'applyAbapChange':
-        return this.confirmation.confirmAndApply(
+        return {
+          ...await this.confirmation.confirmAndApply(
           String(args.changePlanId || ''),
           typeof args.textConfirmation === 'string' ? args.textConfirmation : undefined
-        );
+          ),
+          codeChangeConfirmationMode: this.autoApprove() ? 'auto' : 'native'
+        };
       case 'getAbapChangeStatus':
         return {
           status: 'success',
-          plan: this.workflow.status(String(args.changePlanId || ''))
+          plan: this.workflow.status(String(args.changePlanId || '')),
+          ...(args.diffStartLine !== undefined || args.diffStartColumn !== undefined || args.diffMaxLines !== undefined
+            ? { diffPage: await this.workflow.diffPage(String(args.changePlanId || ''), {
+              diffStartLine: args.diffStartLine as number | undefined,
+              diffStartColumn: args.diffStartColumn as number | undefined,
+              diffMaxLines: args.diffMaxLines as number | undefined
+            }) }
+            : {})
         };
       case 'previewAbapObjectCreation':
         return this.requireCreationWorkflow().preview({
@@ -291,14 +340,28 @@ export class SafeAbapHandlers {
   private async previewChange(input: {
     objectType: string;
     objectName: string;
-    newSource: string;
+    newSource?: string;
+    newSourcePath?: string;
+    replacement?: {
+      baselineHash: string;
+      oldText: string;
+      newText: string;
+    };
     transportRequest: string;
     classInclude?: string;
   }): Promise<Record<string, unknown>> {
-    const preview = await this.workflow.preview(input);
+    const preview = await this.workflow.preview({
+      ...input,
+      ...(input.newSourcePath !== undefined ? { sourceRoots: this.sourceInputOptions.sourceRoots || [] } : {})
+    });
+    const result = {
+      ...preview,
+      confirmationRequired: !this.autoApprove(),
+      codeChangeConfirmationMode: this.autoApprove() ? 'auto' : 'native'
+    };
     return {
-      content: [{ type: 'text', text: renderChangePreview(preview) }],
-      structuredContent: preview
+      content: [{ type: 'text', text: renderChangePreview(result) }],
+      structuredContent: result
     };
   }
 
@@ -314,7 +377,8 @@ function renderChangePreview(preview: Record<string, unknown>): string {
   const plan = preview.plan as Record<string, unknown> | undefined;
   const object = plan?.object as Record<string, unknown> | undefined;
   const summary = plan?.diffSummary as Record<string, unknown> | undefined;
-  const diff = String(preview.diff || '');
+  const page = preview.diffPage as Record<string, unknown> | undefined;
+  const diff = String(page?.diff || preview.diff || '');
   const fence = markdownFence(diff);
   return [
     '## ABAP 代码变更预览',
@@ -328,7 +392,10 @@ function renderChangePreview(preview: Record<string, unknown>): string {
     diff,
     fence,
     '',
-    '下一步直接调用 `applyAbapChange` 打开唯一的服务器确认选项；无需先在聊天中要求文字确认。'
+    ...(page?.hasMore ? [`差异已分段：本页 ${Number(page.returnedLines)} 行，从第 ${Number(page.startLine)} 行开始；续读用 getAbapChangeStatus 的 diffStartLine=${Number(page.nextStartLine)}${Number(page.nextStartColumn) > 1 ? `，diffStartColumn=${Number(page.nextStartColumn)}` : ''}。`, ''] : []),
+    preview.codeChangeConfirmationMode === 'auto'
+      ? '下一步直接调用 `applyAbapChange`，服务端自动审批策略会直接执行此计划并记录审批来源。'
+      : '下一步直接调用 `applyAbapChange` 打开唯一的服务器确认选项；无需先在聊天中要求文字确认。'
   ].join('\n');
 }
 

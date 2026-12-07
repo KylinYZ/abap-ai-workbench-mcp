@@ -35,6 +35,7 @@ export interface AuditEvent {
   compensationSucceeded?: boolean;
   unlockSucceeded?: boolean;
   confirmationMode?: string;
+  confirmationSource?: string;
   activationOutcome?: string;
   activationInactiveCount?: number;
   debugOperationPlanId?: string;
@@ -49,6 +50,8 @@ export interface AuditEvent {
   operationPlanId?: string;
   advancedOperationKind?: string;
   inputHash?: string;
+  inputKind?: string;
+  inputBytes?: number;
   driftHash?: string;
   recoveryHash?: string;
   verificationHash?: string;

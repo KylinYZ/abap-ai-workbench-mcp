@@ -62,7 +62,7 @@ export class FocusedTaskHandlers {
       action,
       delegatedTool: delegatedTool.name,
       result,
-      nextStep: nextStep(action)
+      nextStep: nextStep(action, result)
     });
   }
 
@@ -97,7 +97,7 @@ export class FocusedTaskHandlers {
       { action: 'table', purpose: 'Describe a classic Dictionary table', params: { tableName: 'T000' } },
       { action: 'dump', purpose: 'Read bounded ST22 summaries', params: { from: '2026-01-01T00:00:00+08:00', to: '2026-01-01T01:00:00+08:00' } },
       { action: 'diagnose', purpose: 'Start with system checks, or use from/to for dumps', params: {} },
-      { action: 'edit', purpose: 'Preview a complete source change; apply remains confirmation-bound', params: { objectType: 'PROGRAM', objectName: 'ZEXAMPLE', newSource: 'REPORT zexample.', transportRequest: 'DEVK900001' } },
+      { action: 'edit', purpose: 'Preview a source change from a UTF-8 workspace file, inline source, or an exact replacement', params: { objectType: 'PROGRAM', objectName: 'ZEXAMPLE', newSourcePath: 'D:/SAP/workspace/zexample.prog.abap', transportRequest: 'DEVK900001' } },
       { action: 'create', purpose: 'Preview creation of one or more ABAP objects', params: { objects: [{ objectType: 'PROGRAM', objectName: 'ZEXAMPLE', source: 'REPORT zexample.' }], transportRequest: 'DEVK900001' } },
       { action: 'check', purpose: 'Run an ABAP syntax check', params: { code: 'WRITE / \'hello\'.' } },
       { action: 'test', purpose: 'Read the existing unit-test evaluation', params: {} },
@@ -148,7 +148,10 @@ function unwrapResult(value: unknown): unknown {
   return value;
 }
 
-function nextStep(action: FocusedAction): string {
+function nextStep(action: FocusedAction, result: unknown): string {
+  if (action === 'edit' && isRecord(result) && result.codeChangeConfirmationMode === 'auto') {
+    return 'Review the preview diff. applyAbapChange executes this plan without a confirmation dialog.';
+  }
   if (action === 'edit') return 'Review the preview diff, then use the dedicated apply tool with its server-generated plan ID when ready.';
   if (action === 'create') return 'Review the object graph, then use the dedicated apply tool with its server-generated creation plan ID when ready.';
   if (action === 'quality') return 'Review the frozen check scope, then use the quality apply tool after native confirmation.';

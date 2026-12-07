@@ -153,24 +153,17 @@ export async function transportInfo(
     method: "POST",
     headers
   })
-  // return parsePackageResponse(response.body)
-  // tslint:disable-next-line: prefer-const
-  let { REQUESTS, LOCKS, MESSAGES, ...header } = parse(response.body)[
+  const { REQUESTS, LOCKS, MESSAGES, ...header } = parse(response.body)[
     "asx:abap"
   ]["asx:values"].DATA
-  if (MESSAGES) {
-    MESSAGES = xmlArray(MESSAGES, "CTS_MESSAGE").map((m: any) => {
-      // tslint:disable-next-line: prefer-const
-      let { VARIABLES, ...rest } = m
-      VARIABLES =
-        (VARIABLES && xmlArray(m, "VARIABLES", "CTS_VARIABLE")).map(
-          (v: any) => v.VARIABLE
-        ) || []
-      return { VARIABLES, ...rest }
-    })
-    MESSAGES.filter((m: any) => m.SEVERITY.match(/[EAX]/)).some((e: any) => {
-      throw adtException(e.TEXT)
-    })
+  const messages = xmlArray<NonNullable<TransportInfo['MESSAGES']>[number]>(MESSAGES, "CTS_MESSAGE")
+  for (const message of messages) {
+    if (!message || typeof message.SEVERITY !== 'string' || !message.SEVERITY.trim()) {
+      throw adtException('CTS preflight returned a message without severity')
+    }
+    if (/[EAX]/.test(message.SEVERITY.trim().toUpperCase())) {
+      throw adtException(String(message.TEXT || 'CTS preflight rejected the request'))
+    }
   }
   const TRANSPORTS = extractTransports(REQUESTS)
   return { ...header, LOCKS: extractLocks(LOCKS), TRANSPORTS }
