@@ -3,6 +3,14 @@
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-07
+
+- One MCP connection supports multiple SAP systems and clients through a private TOML configuration. Target selection, worker sessions, plans and confirmation state remain isolated.
+- The default `focused`/`developer` profile advertises 18 DEV tools, with `sapDebug` for debugger operations, `sap(action=develop)` for quality, activation, repository creation and transport tasks, and `sapAdvanced` for on-demand reads. Compact tool listing skips the live BASIS probe, and multi-system listing reuses catalogue definitions for equivalent targets.
+- Single-system setup starts with four connection values. ADT and RFC use `ZH` by default, the tool profile defaults to `focused`, and omitted host/Client allowlists use the configured target. Explicit legacy allowlists still apply. Set `SAP_MCP_CONFIRMATION_MODE=native` on DEV deployments that require human approval. Otherwise the server approval policy defaults to `auto` on DEV.
+- Multi-system workers now use each system's selected tool profile. APC bridge tools use the same resolved credential as ADT and RFC. Stateful writes are serialized, and reads use that same execution gate when the stateless read session is disabled. `healthcheck` reports local state and cached BASIS capabilities.
+- Improved CDS dependency reads, spool/job and RAP compatibility, input validation and stateful debugger stack/variable reads. Focused debugger listener waits are bounded and isolated from the primary session. Actual breakpoint-hit acceptance remains pending.
+
 ## [0.11.1] - 2026-12-07
 - DEV source previews accept `newSourcePath` from any local directory readable by the MCP process. Pass the absolute path of the selected UTF-8 file. Existing `SAP_MCP_SOURCE_ROOTS` settings are ignored.
 - The ED1 verification guide covers upgrading an existing global npm installation and restarting ZCode with its existing connection settings.

@@ -14,7 +14,7 @@ tags: [SAP, ED1, 验收]
 
 # ED1 现场验证手册
 
-目标为 ED1 DEV、client `200`、`SAP_BASIS 751 SP2`、`S4CORE 101`。验收 12 月 7 日修复时，使用包含该批修复的构建，或相应发布包。现有 `0.11.1` 发布包用于核对升级基线。现场热补丁的历史结果及本轮修复边界见 [低版本兼容记录](S4低版本适配规划.md#2026-12-07-ed1-兼容修复)。
+目标为 ED1 DEV、client `200`、`SAP_BASIS 751 SP2`、`S4CORE 101`。验收 12 月 7 日修复时使用 `0.12.0`。`0.11.1` 用于复现升级前的基线。现场热补丁的历史结果及本轮修复边界见 [低版本兼容记录](S4低版本适配规划.md#2026-12-07-ed1-兼容修复)。
 
 测试用例中的名称和路径均为示例，请替换为已获准的专用对象、传输请求和本地文件。现场业务程序仅用于参考源码规模。
 
@@ -45,11 +45,21 @@ Write-Output "abap-ai-workbench-mcp@$ed1InstalledVersion"
 
 用待验收构建或发布包启动原有 ED1 条目并打开新会话。记录包版本及构建来源。调用 `healthcheck` 核对会话标识、`configuredTarget` 中的客户端、profile 和角色。若有重启前的计划 ID，查询应返回 `PLAN_NOT_FOUND`。用 SAP 系统状态核对 SID 和 SP，用只读 `runQuery` 复核组件版本。
 
+使用带精简 `focused` 目录的源码构建执行本手册时，为 ED1 选择 `development-workbench`，以加载定向激活、仓库导入和传输等验收工具。[切换方式](使用指南.md#日常操作)
+
 ```abap
 SELECT component, release FROM cvers WHERE component IN ( 'SAP_BASIS', 'S4CORE' )
 ```
 
 **通过标准**为 ED1、client `200`、BASIS `751`、S4CORE `101`、SP2 与当前操作授权一致。组件或环境不符时停止写入验收。
+
+### 多系统入口的附加验收
+
+本手册的 `0.11.1` 基线沿用单系统入口。升级 `0.12.0` 后可按使用指南配置多系统连接。 [多系统配置与迁移](使用指南.md#多系统连接)
+
+在私有 `sap-mcp.toml` 的 `[systems.ed1]` 填 ED1 的连接与凭据，Client 写 `"200"`，角色写 `"DEV"`。多个已授权目标可以放在同一个文件。启动后先用 `listSapSystems` 核对 `ed1 / 200`，再调用 `healthcheck` 和 `sapDoctor`，两次都传 `{"system":"ed1"}`。核对 ADT 已连通，随后只读确认 SID 和组件版本。
+
+以下现场步骤走多系统入口时，所有目标调用均在顶层加 `"system":"ed1"`，包括预览、应用、状态查询和独立读回。验证当前构建的 DEV 默认审批时，在 `[systems.ed1]` 省略 `confirmation_mode`，并核对 `healthcheck` 的 `confirmationMode=auto`。ED1 的多系统连通和执行结果仍由现场记录。
 
 ## 2. 已有请求和大源码应用（P1、P4、P5、P8）
 
@@ -91,23 +101,21 @@ SELECT component, release FROM cvers WHERE component IN ( 'SAP_BASIS', 'S4CORE' 
 
 先用 `previewRepositoryObjectImport` 检查最小 abapGit PROG 样本。保留原问题 ZIP 的输入形式、大小或 SHA-256、是否含 `.prog.abap`、目标包模式、首个失败阶段和脱敏诊断。对可传输的已有对象更新，核对任务证据和源码基线。需要实际应用时另用获准的专用对象和请求，并独立复查活动源码和 CTS 登记。该步骤用于判定原 `-32603` 是否来自 CTS 或其他阶段。
 
+ZIP 内部条目路径使用正斜杠 `/`，例如 `src/zed1_mcp_test.prog.abap`。Windows `Compress-Archive` 可能生成 `src\zed1_mcp_test.prog.abap`，使预览将对象名识别为 `SRC\ZED1_MCP_TEST`。遇到此报错时先核对条目分隔符，再用能保留 `/` 的 ZIP 工具重新打包并预览。
+
 客户端等待超时后，先查原计划状态。遇到 `OUTCOME_UNKNOWN`、`REQUIRES_INSPECTION`，或重启后状态不可查时，先从 ADT 独立检查活动及非激活版本、对象锁和 CTS 登记。确认当前状态并决定恢复方式后才生成新计划。P6 已有透明表追加字段暂缓。
 
 ## 5. 现场记录
+
+下表状态对应包含 12 月 7 日修复的构建。对较高版本 DEV，复查标准包读取、数据元素与 CDS 创建、源码搜索和定向激活，并记录目标 `SAP_BASIS`、关键步骤和独立读回结果。
 
 | 用例 | 结果（通过、失败或未执行） | 应附证据 |
 |---|---|---|
 | ED1 身份和新版会话 | 待执行 | 版本、SID、client、BASIS SP、profile、审批模式来源 |
 | 已有请求与大源码完整链路 | 待执行 | CTS 通道、任务、阶段耗时、活动源码哈希和 `CURRENT_USER_TASK_PROVEN`。另用已释放请求验证拒绝预览 |
-ZIP 内部条目路径使用正斜杠 `/`，例如 `src/zed1_mcp_test.prog.abap`。Windows `Compress-Archive` 可能生成 `src\zed1_mcp_test.prog.abap`，使预览将对象名识别为 `SRC\ZED1_MCP_TEST`。遇到此报错时先核对条目分隔符，再用能保留 `/` 的 ZIP 工具重新打包并预览。
-
 | 独立新建请求预检 | 待执行 | 阶段、后端错误分类或预览结果 |
 | P7 定向激活 | 待执行 | 取含空占位节点的列表和无 `parentUri` 的根程序，记录非激活引用、确认结果、`inactive-feed-clear` 和活动源码读回 |
 | PROG ZIP 回归 | 待执行 | 输入摘要、首个失败阶段或预览结果 |
-
-下表状态对应包含 12 月 7 日修复的构建。对较高版本 DEV，复查标准包读取、数据元素与 CDS 创建、源码搜索和定向激活，并记录目标 `SAP_BASIS`、关键步骤和独立读回结果。
-
-提交现场记录前移除鉴权头、Cookie、凭据、私有地址、源码正文和本地绝对路径。保留脱敏后可关联的对象标识与阶段信息。
 | ZCode 原生确认 | 待执行 | 激活、质检、Debug 表单显示确认和取消选项。分别记录确认推进、取消后执行未派发的结果 |
 | ED1 作业、Spool 和应用日志 | 待执行 | 用默认参数执行 `listJobs`，在至少有 50 个作业时核对返回条数、最新作业及步骤。用 `listSpoolRequests`、`readApplicationLog` 核对明细 |
 | ED1 DDLS 搜索 | 待执行 | 分别用 `grepObjects` 搜一个 DDLS，用 `grepPackage` 搜同包 DDLS，核对 DDL 正文中的实际命中和跳过明细 |
@@ -119,3 +127,5 @@ ZIP 内部条目路径使用正斜杠 `/`，例如 `src/zed1_mcp_test.prog.abap`
 | ED1 DDIC/CDS 激活 | 待执行 | 核对合法根对象的激活及独立读回。用内容不完整的专用测试对象观察 HTTP 200 携带的 ADT 错误检查清单，记录脱敏错误和 `UNKNOWN_OUTCOME`。批量激活可能部分成功，先逐对象复查活动状态再决定恢复方式 |
 
 包预检及数据元素与 CDS 的 7.51 协议细节见 [低版本兼容记录](S4低版本适配规划.md#2026-12-07-ed1-兼容修复)。核对建表或结构能力时，`currentTargetReleaseState=NOT_VERIFIED_ON_RELEASE` 表示当前版本待验证。SE11 的现场结果应单独记录。
+
+提交现场记录前移除鉴权头、Cookie、凭据、私有地址、源码正文和本地绝对路径。保留脱敏后可关联的对象标识与阶段信息。

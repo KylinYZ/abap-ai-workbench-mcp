@@ -1,92 +1,26 @@
-[简体中文](README.zh-CN.md) | [中文 usage guide](docs/使用指南.md) | [Agent setup prompt](docs/agent-setup-prompt.md)
+[简体中文](README.zh-CN.md) | [Usage guide (中文)](docs/使用指南.md) | [Agent setup](docs/agent-setup-prompt.md)
 
 # ABAP AI Workbench MCP
 
-`abap-ai-workbench-mcp` is an AI-native ABAP workbench for SAP teams: developers first, then business consultants and operations. The default `focused` entry exposes the practical daily surface first; the complete low-level ADT surface stays available through `expert`. The ADT client is embedded under `src/adt/`, so the runtime does not depend on the external `abap-adt-api` package.
-
-> **Provenance**: this repository is a secondary-development (fork-based) version of [`mario-andreschak/mcp-abap-abap-adt-api`](https://github.com/mario-andreschak/mcp-abap-abap-adt-api) and serves as the ongoing maintenance and improvement version. The upstream author remains credited under the MIT license (see [`LICENSE`](LICENSE)); the upstream remote is kept for reference.
-
-## Current release
-
-- Version `0.11.1` accepts user-selected UTF-8 source files from any local directory readable by the MCP process. See [`CHANGELOG.md`](CHANGELOG.md).
-- Repository: [`KylinYZ/abap-ai-workbench-mcp`](https://github.com/KylinYZ/abap-ai-workbench-mcp) — the maintenance repo; the previous repo `KylinYZ/mcp-abap-adt` is no longer updated.
-- Role entry points: `focused`/`developer` (188 tools), `business` (18), `operations` (58), `expert` (220). Older profiles (`safe`, `development`, `diagnostic-readonly`, `legacy-full`) remain supported; see [`docs/产品定位.md`](docs/产品定位.md).
-- Repository creation catalog: 31 kinds — `REAL_DEV_VERIFIED=28`, `CONTROLLED_IMPLEMENTED=1`, `AUTOMATION_VERIFIED=2`. The checked-in manifest is the authority: [`docs/evidence/repository-creation-maturity-evidence.json`](docs/evidence/repository-creation-maturity-evidence.json).
-- Automation baseline (2026-10-16): 199 Jest suites, 2244 tests.
-
-## Install
-
-### Install the release package
-
-Use the pinned npm release. For a local installation package, download the `.tgz` and SHA-256 checksum from [GitHub Release v0.11.1](https://github.com/KylinYZ/abap-ai-workbench-mcp/releases/tag/v0.11.1).
-
-```bash
-npx -y abap-ai-workbench-mcp@0.11.1
-```
-
-Example MCP configuration:
-
-```json
-{
-  "mcpServers": {
-    "abap-ai-workbench-mcp": {
-      "command": "npx",
-      "args": ["-y", "abap-ai-workbench-mcp@0.11.1"],
-      "env": { "SAP_MCP_ENV_FILE": "C:\\path\\to\\sap-dev.env" }
-    }
-  }
-}
-```
-
-### Source
-
-Requires Node.js 22.14+ (Node 18/20 are EOL and unsupported since 0.7.0; on Windows switch via nvm-windows using the repo `.nvmrc`).
-
-```bash
-npm install
-npm run build
-node dist/index.js
-```
-
-Use an absolute `dist/index.js` path in an MCP client when testing unpublished changes. Keep credentials outside the repository; `.env.example` lists supported fields.
-
-## Roles and safety
-
-`focused`/`developer` is the developer workbench; `business`, `operations`, and `expert` are the read-only business, read-only operations, and full compatibility surfaces. QAS, PRD, missing, and unknown system roles stay local/read-only regardless of profile.
-
-All remote mutations use a server-generated preview plan, one native confirmation, and a single apply. Caller-supplied confirmation flags, URLs, XML/JSON payloads, media types, and lock handles are not accepted. An uncertain remote result is terminal: inspect SAP state and create a new plan; never replay the old plan.
+An ABAP workbench for SAP developers, consultants, and operations teams. Use MCP to find objects, read source and dictionary definitions, diagnose runtime issues, and preview and apply controlled changes in DEV.
 
 ## Quick start
 
-Call `sapDoctor` first, then `sap` with `action=help`. Use `action=read` for source, `action=search` for object discovery, `action=diagnose` for system/runtime triage, and `action=edit`/`action=create` for guarded previews.
+1. Use Node.js 22.14+ and an SAP account with ADT access.
+2. Put the SAP URL, three-digit client, username, password, and actual system role in a private `.env` file.
+3. Configure your MCP client to run `npx -y abap-ai-workbench-mcp@0.12.0` and set `SAP_MCP_ENV_FILE` to the absolute path of that file. See the [Codex and ZCode examples](docs/使用指南.md#客户端配置).
+4. Restart the client, run `sapDoctor` to check ADT connectivity, then try `sap` with `action=help` or `action=search`.
 
-Source changes: `inspectAbapObject` → `previewAbapChange` (with an existing unreleased transport) → review the returned diff → `applyAbapChange` with only the returned `changePlanId` → `getAbapChangeStatus` for syntax, activation, hash, and unlock results. Repository objects use the five `list/describe/preview/apply/status` tools; cleanup is a separate destructive workflow, only exposed in explicitly scoped DEV validation (per-kind evidence under [`docs/evidence/`](docs/evidence/)).
+The default tool profile is `focused`. Use `business` for dictionary and data work or `operations` for runtime diagnostics. The system role governs execution permissions. QAS and PRD allow local and read-only operations. [Profiles and roles](docs/使用指南.md#工具集与系统角色)
 
-## Configuration
+## Versions
 
-Copy `.env.example` to a private environment file and set at least `SAP_URL`, `SAP_USER`, `SAP_PASSWORD`, `SAP_CLIENT`, `SAP_MCP_TOOL_PROFILE`, and `SAP_MCP_SYSTEM_ROLE`. On older S/4HANA releases (BASIS 7.50/7.51) the server negotiates capabilities automatically; set `SAP_MCP_BASIS_RELEASE` only if the probe fails. Keep `SAP_MCP_MAX_CONCURRENT_TOOLS=1` unless a separately verified deployment requires another value.
+- `0.12.0` defaults to automatic approval for DEV operations that use the server approval policy. To require manual confirmation, set `SAP_MCP_CONFIRMATION_MODE=native`. [GitHub Release](https://github.com/KylinYZ/abap-ai-workbench-mcp/releases/tag/v0.12.0)
+- The default focused profile loads 18 DEV tools. Use `sapDebug` for debugging, `sap` with `action=develop` for quality checks, activation and transport tasks, and `sapAdvanced` for additional reads. [Configuration differences](docs/使用指南.md#版本与配置差异)
+- To connect multiple SAP systems or clients through one MCP entry, point `SAP_MCP_CONFIG_FILE` at a private TOML file. [Multi-system setup](docs/使用指南.md#多系统连接)
 
-## Documentation map
+[Migration guide](docs/npm线上版本迁移指南.md) · [ED1 verification](docs/ED1验证手册.md) · [Changelog](CHANGELOG.md)
 
-- [`docs/使用指南.md`](docs/使用指南.md): Chinese installation, configuration, tool catalog, safe operations, troubleshooting, and verification boundaries.
-- [`docs/agent-setup-prompt.md`](docs/agent-setup-prompt.md): copy-paste prompt that lets any AI agent install and configure this MCP server automatically.
-- [`docs/evidence/repository-validation-campaign-matrix.md`](docs/evidence/repository-validation-campaign-matrix.md): current 31-kind status.
-- [`docs/evidence/repository-creation-productionization-handoff.md`](docs/evidence/repository-creation-productionization-handoff.md): concise handoff and next actions.
-- [`PROGRESS.md`](PROGRESS.md): current progress summary.
-- [`BLOCKED.md`](BLOCKED.md): active blockers and historical issue index.
-- [`CHANGELOG.md`](CHANGELOG.md): release history.
+## Attribution and license
 
-## Development
-
-```bash
-npm test -- --runInBand
-npm run build
-npm run check:repository-creation-coverage
-git diff --check
-```
-
-Real SAP smoke scripts require explicit authorization and a dedicated DEV environment file. Automated tests and local builds do not prove deployment or live SAP behavior.
-
-## License
-
-MIT. The embedded upstream client remains attributed in [`third-party/abap-adt-api/LICENSE`](third-party/abap-adt-api/LICENSE).
+This project is based on `mario-andreschak/mcp-abap-abap-adt-api` and embeds the ADT client in `src/adt/`. It is released under the MIT license with attribution to the upstream authors. [Upstream](https://github.com/mario-andreschak/mcp-abap-abap-adt-api) · [Project license](LICENSE) · [Embedded client license](third-party/abap-adt-api/LICENSE)

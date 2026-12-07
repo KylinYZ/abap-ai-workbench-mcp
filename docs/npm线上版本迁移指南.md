@@ -1,6 +1,6 @@
-# 迁移到 `0.11.1`
+# 迁移到 `0.12.0`
 
-目标版本为 `0.11.1`。保留现有连接配置。DEV 未显式设置 `SAP_MCP_CONFIRMATION_MODE` 时，源码应用默认 auto。需要继续手工审批时，在原私有环境文件中显式设为 `native`。[GitHub Release](https://github.com/KylinYZ/abap-ai-workbench-mcp/releases/tag/v0.11.1)
+目标版本为 `0.12.0`。保留现有连接配置。DEV 未显式设置 `SAP_MCP_CONFIRMATION_MODE` 时，采用服务端审批策略的受控操作默认 auto。需要继续手工审批时，在原私有环境文件中显式设为 `native`。[GitHub Release](https://github.com/KylinYZ/abap-ai-workbench-mcp/releases/tag/v0.12.0)
 
 ## 迁移原则
 
@@ -9,7 +9,7 @@
 3. 验证新版本前保留旧本地安装，不执行 SAP 写入、调试控制、质量检查或发布。
 4. 不在命令输出、聊天或截图中暴露环境文件、密码或令牌。
 
-新安装推荐使用角色入口：`focused`/`developer`（等价于 `development-workbench`）、`business`、`operations`、`expert`。旧 profile 名称继续兼容；角色入口的完整说明见 [`产品定位`](产品定位.md)。迁移线上包时只替换启动命令，不改变这些环境变量。
+新安装推荐使用角色入口 `focused`/`developer`、`business`、`operations`、`expert`。需要完整独立开发工具目录的旧脚本可沿用 `development-workbench`。旧 profile 名称继续兼容。角色入口的完整说明见 [`产品定位`](产品定位.md)。
 
 ## 配置替换
 
@@ -22,7 +22,7 @@ Codex TOML：
 enabled = true
 startup_timeout_sec = 120
 command = 'C:\Program Files\nodejs\npx.cmd'
-args = ['-y', 'abap-ai-workbench-mcp@0.11.1']
+args = ['-y', 'abap-ai-workbench-mcp@0.12.0']
 
 [mcp_servers.sap-dev.env]
 SAP_MCP_ENV_FILE = 'D:\sap-mcp-config\sap-dev.env'
@@ -35,14 +35,14 @@ JSON/JSONC：
   "mcpServers": {
     "sap-dev": {
       "command": "npx",
-      "args": ["-y", "abap-ai-workbench-mcp@0.11.1"],
+      "args": ["-y", "abap-ai-workbench-mcp@0.12.0"],
       "env": { "SAP_MCP_ENV_FILE": "D:\\sap-mcp-config\\sap-dev.env" }
     }
   }
 }
 ```
 
-多环境或多 Profile 别名逐个替换启动参数，不要合并进程，也不要把 QAS/PRD 改成 DEV。
+多环境或多 Profile 别名可逐个替换启动参数，也可按[多系统连接](使用指南.md#多系统连接)迁移到一个 MCP 入口。保留实际环境角色。
 
 使用本地 `.tgz` 时，在 `args` 中用下载文件的绝对路径替换包名和版本。ED1 已安装全局包的工作站按 [ED1 验证手册](ED1验证手册.md) 原位升级。
 
@@ -59,11 +59,11 @@ where.exe npx
 需要访问 npm 时验证目标包：
 
 ```powershell
-npm view abap-ai-workbench-mcp@0.11.1 version
-npm view abap-ai-workbench-mcp@0.11.1 bin
+npm view abap-ai-workbench-mcp@0.12.0 version
+npm view abap-ai-workbench-mcp@0.12.0 bin
 ```
 
-预期版本为 `0.11.1`，bin 为 `abap-ai-workbench-mcp`。若解析失败，可使用同版 `.tgz` 并保留旧配置备份。
+预期版本为 `0.12.0`，bin 为 `abap-ai-workbench-mcp`。若解析失败，可使用同版 `.tgz` 并保留旧配置备份。
 
 修改后完整退出并重启 MCP 客户端，然后按顺序确认：进程启动、工具列表加载、Profile 工具数、`healthcheck` 身份（如可用）和一次最小只读调用。
 
@@ -71,9 +71,10 @@ npm view abap-ai-workbench-mcp@0.11.1 bin
 
 | Profile | 工具数 |
 | --- | ---: |
+| `focused`（DEV） | 18 |
 | `safe` | 7 |
 | `development` | 211 |
-| `diagnostic-readonly` | 150 |
+| `diagnostic-readonly` | 149 |
 | `legacy-full` | 220 |
 | `development-workbench` | 188 |
 | `business-readonly` | 18 |
