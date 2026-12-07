@@ -1,0 +1,11 @@
+# Invalid fixture: a system declaration must identify its own URL.
+
+[defaults]
+language = "EN"
+tool_profile = "focused"
+
+[systems.broken]
+client = "200"
+user = "SMOKE_BROKEN"
+role = "DEV"
+password = "broken-smoke-password"

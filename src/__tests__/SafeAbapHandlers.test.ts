@@ -341,7 +341,7 @@ describe('SafeAbapHandlers', () => {
   });
 
   it('locks the documented development and diagnostic-readonly tool counts', () => {
-    expect(READ_ONLY_LEGACY_TOOL_COUNT).toBe(92);
+    expect(READ_ONLY_LEGACY_TOOL_COUNT).toBe(91);
     const safeTools = Array.from({ length: 7 }, (_, index) => ({
       name: index === 0 ? 'inspectAbapObject' : `safe-${index}`,
       description: 'safe',
@@ -385,6 +385,6 @@ describe('SafeAbapHandlers', () => {
     }));
 
     expect(selectProfileTools('development', safeTools, legacyTools, runtimeTools, safeDebugTools)).toHaveLength(109);
-    expect(selectProfileTools('diagnostic-readonly', safeTools, legacyTools, runtimeTools, safeDebugTools)).toHaveLength(95);
+    expect(selectProfileTools('diagnostic-readonly', safeTools, legacyTools, runtimeTools, safeDebugTools)).toHaveLength(94);
   });
 });

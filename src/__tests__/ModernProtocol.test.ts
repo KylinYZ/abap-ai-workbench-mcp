@@ -66,8 +66,9 @@ describe('modern protocol (2026-07-28) surface', () => {
 
   it('serves tools/list on a modern connection with 2026 wire characteristics', async () => {
     const server = configureServer();
+    const probe = jest.spyOn(server as any, 'probeBasisRelease');
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    // 窃听服务器出站 wire：2026 特征字段（ttlMs/cacheScope）由 era 编码层补齐；
+    // 读取服务器出站 wire：2026 特征字段（ttlMs/cacheScope）由 era 编码层补齐；
     // modern era 需经 serveStdio 的 era 决策层（transport 选项挂 InMemoryTransport）
     const outbound: JSONRPCMessage[] = [];
     (serverTransport as any).send = (() => {
@@ -89,8 +90,8 @@ describe('modern protocol (2026-07-28) surface', () => {
     await client.connect(clientTransport);
     try {
       const listed = await client.listTools();
-      // focused（development-workbench）profile 的运行时数量基线
-      expect(listed.tools.length).toBe(188);
+      expect(listed.tools.length).toBe(18);
+      expect(probe).not.toHaveBeenCalled();
       const listResultOnWire = outbound.find(m => {
         const candidate = m as { result?: { tools?: unknown[] } };
         return 'result' in m && Array.isArray(candidate.result?.tools);
@@ -112,7 +113,7 @@ describe('modern protocol (2026-07-28) surface', () => {
     await client.connect(clientTransport);
     try {
       const listed = await client.listTools();
-      expect(listed.tools.length).toBe(188);
+      expect(listed.tools.length).toBe(18);
       // legacy era 结果不携带 2026 专属字段（era 编码按连接分流）
       expect(listed).not.toHaveProperty('ttlMs');
     } finally {

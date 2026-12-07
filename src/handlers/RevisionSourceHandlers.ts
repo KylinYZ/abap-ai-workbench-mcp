@@ -221,7 +221,8 @@ export class RevisionSourceHandlers {
       // 版本未找到等 API 层语义错误对调用方有排查价值，按 InvalidParams 透出；
       // 其余底层异常脱敏为 InternalError，不外泄远端细节。
       const message = error instanceof Error ? error.message : String(error);
-      if (/not found|is not a repository name|objectType must be|is required/.test(message)) {
+      if (/not found|is not a repository name|objectType must be|is required/.test(message)
+        || /no unique (?:CLAS|INTF|FUNC|PROG) object named [A-Z0-9_/]+ was found by quick search/.test(message)) {
         throw new McpError(ErrorCode.InvalidParams, message);
       }
       throw new McpError(ErrorCode.InternalError, `${toolName} failed.`);

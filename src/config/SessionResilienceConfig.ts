@@ -15,8 +15,7 @@ export function sessionResilienceConfigFromEnvironment(
     // 读域会话开关：read-only 类工具统一走 stateless 克隆会话（读域），
     // 与写域（主实例，按需 stateful）结构性隔离——读并发永远不会打在
     // stateful 会话上。分级读槽（SAP_MCP_MAX_READ_CONCURRENT_TOOLS>1）
-    // 的安全性依赖本开关，因此默认开启；兼容旧行为可显式设 false
-    //（此时读域退回主实例，读槽并发安全性由调用方自行保证）。
+    // 的安全性依赖本开关。关闭时读写复用主实例和同一个串行门。
     statelessReads: booleanValue(environment, 'SAP_MCP_STATELESS_READS', true),
     requireExternalCredential: booleanValue(environment, 'SAP_MCP_REQUIRE_EXTERNAL_CREDENTIAL', false)
   };

@@ -15,3 +15,4 @@ package-lock.json
 sap_dev.env*
 *.env
 !*.env.example
+sap-mcp.toml

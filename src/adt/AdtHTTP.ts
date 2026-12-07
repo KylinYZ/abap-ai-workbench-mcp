@@ -65,6 +65,7 @@ export interface ClientOptions {
   signal?: AbortSignal
   auth?: BasicCredentials
   keepAlive?: boolean
+  restrictToConfiguredTarget?: boolean
   sessionEventCallback?: (event: SessionEvent) => void
 }
 
@@ -222,7 +223,7 @@ export class AdtHTTP {
       [CSRF_TOKEN_HEADER]: FETCH_CSRF_TOKEN
     }
     this.httpclient = isString(baseURLOrClient)
-      ? new AxiosHttpClient(baseURLOrClient, config)
+      ? new AxiosHttpClient(baseURLOrClient, config, client)
       : baseURLOrClient
     this.debugCallback = config?.debugCallback
     this.sessionEventCallback = config?.sessionEventCallback

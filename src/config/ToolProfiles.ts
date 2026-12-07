@@ -12,7 +12,7 @@ export const READ_ONLY_LEGACY_TOOL_NAMES = new Set([
   'fixProposals', 'fragmentMappings', 'abapDocumentation',
   'getObjectSource', 'inactiveObjects', 'objectRegistrationInfo', 'validateNewObject', 'nodeContents', 'mainPrograms',
   'featureDetails', 'collectionFeatureDetails', 'findCollectionByUrl', 'loadTypes', 'adtDiscovery',
-  'adtCoreDiscovery', 'adtCompatibiliyGraph', 'unitTestEvaluation', 'unitTestOccurrenceMarkers',
+  'adtCoreDiscovery', 'adtCompatibiliyGraph', 'unitTestOccurrenceMarkers',
   'prettyPrinterSetting', 'prettyPrinter', 'gitRepos', 'gitExternalRepoInfo', 'checkRepo', 'remoteRepoInfo',
   'ddicElement', 'ddicRepositoryAccess', 'annotationDefinitions', 'packageSearchHelp', 'bindingDetails',
   'tableContents', 'runQuery', 'feeds', 'dumps', 'debuggerListeners', 'debuggerStackTrace',
@@ -27,6 +27,19 @@ export const READ_ONLY_LEGACY_TOOL_NAMES = new Set([
 ]);
 
 export const READ_ONLY_LEGACY_TOOL_COUNT = READ_ONLY_LEGACY_TOOL_NAMES.size;
+
+export function usesCompactToolCatalog(value?: string): boolean {
+  const profile = (value || 'focused').trim().toLowerCase();
+  return profile === 'focused' || profile === 'developer';
+}
+
+export const FOCUSED_VISIBLE_TOOL_NAMES = new Set([
+  'sap', 'sapDoctor', 'healthcheck',
+  'searchObject', 'inspectAbapObject', 'getObjectSource', 'describeClassicTable',
+  'readRuntimeDumps', 'syntaxCheckCode', 'transportInfo',
+  'previewAbapChange', 'applyAbapChange', 'getAbapChangeStatus',
+  'previewAbapObjectCreation', 'applyAbapObjectCreation', 'getAbapObjectCreationStatus'
+]);
 
 export const DEVELOPMENT_WORKBENCH_TOOL_NAMES = new Set([
   'sap', 'sapDoctor',
@@ -243,7 +256,7 @@ export function selectProfileTools(
     ...activationTools,
     ...transportCreationTools,
     ...cdsTools,
-    ...readOnlyLegacyTools(legacyTools)
+    ...legacyTools.filter(tool => tool.name === 'unitTestEvaluation' || isReadOnlyLegacyTool(tool.name))
   ];
   else if (profile === 'diagnostic-readonly') {
     // CDS 依赖分析属只读诊断能力，诊断入口同样收录（QAS/PRD 也可见）

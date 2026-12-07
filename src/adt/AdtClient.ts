@@ -2070,8 +2070,8 @@ export class ADTClient {
     return rapGenGenerate(this.h, genId, refObjectUri, transport, content)
   }
 
-  public rapGenIsAvailable(genId?: RapGeneratorId): Promise<boolean> {
-    return rapGenIsAvailable(this.h, genId)
+  public rapGenIsAvailable(genId?: RapGeneratorId, options?: { checkRegistry: boolean }): Promise<boolean> {
+    return rapGenIsAvailable(this.h, genId, options)
   }
 
   public rapGenPublishService(

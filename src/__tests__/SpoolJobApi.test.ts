@@ -187,7 +187,7 @@ describe('listJobs (VSP jobs.go Jobs port)', () => {
       tbtco: []
     });
     const result = await listJobs(runner, { program: 'zprog' });
-    expect(sqlAt(runner, 0)).toContain("SELECT jobname, jobcount FROM tbtcp WHERE progname = 'ZPROG' ORDER BY sdldate DESCENDING, sdltime DESCENDING");
+    expect(sqlAt(runner, 0)).toContain("SELECT jobname, jobcount FROM tbtcp\nWHERE progname = 'ZPROG'\nORDER BY sdldate DESCENDING, sdltime DESCENDING");
     expect(sqlAt(runner, 1)).toContain("( jobname = 'NIGHTJOB' AND jobcount = '20260917' )");
     expect(result.jobs).toEqual([]);
   });
@@ -223,6 +223,26 @@ describe('listJobs (VSP jobs.go Jobs port)', () => {
     expect(sql).toContain("status IN ( 'F', 'R', 'Z' )");
   });
 
+  it('keeps long job queries within ADT line limits and combines decoded SAP dates with local job times', async () => {
+    const date = new Date('2026-09-17T00:00:00.000Z');
+    const runner = jest.fn(async (sql: string) => {
+      if (sql.split('\n').some(line => line.length > 255)) throw new Error('Unknown column name "JOB".');
+      if (sql.includes('FROM tbtco')) return [
+        { ...TBCO_ROW, JOBNAME: 'JOB_A', SDLDATE: date, RELDATE: new Date(NaN), STRTDATE: date, ENDDATE: date },
+        { ...TBCO_ROW, JOBNAME: 'JOB_B', SDLDATE: date, STRTDATE: date, STRTTIME: '080000', ENDDATE: '00000000' }
+      ];
+      return [{ JOBNAME: 'JOB_A', JOBCOUNT: TBCO_ROW.JOBCOUNT, STEPCOUNT: 1 }];
+    });
+    const result = await listJobs(runner, { from: '2026-09-17', to: '2026-09-17', status: 'F', limit: 2 });
+    expect(runner).toHaveBeenCalledTimes(2);
+    expect(result.jobs.map(job => job.name)).toEqual(['JOB_B', 'JOB_A']);
+    expect(result.jobs[0].ended).toBeUndefined();
+    expect(result.jobs[1]).toMatchObject({ scheduled: '2026-09-17T07:00:00',
+      started: '2026-09-17T07:00:05', ended: '2026-09-17T07:01:00', durationSeconds: 55,
+      steps: [expect.objectContaining({ step: 1 })] });
+    expect(result.jobs[1].released).toBeUndefined();
+  });
+
   it('rejects control characters and malformed dates before any query', async () => {
     const runner = runnerRouter({});
     // 名字类输入先过仓库名白名单（换行不在白名单内）
@@ -252,7 +272,7 @@ describe('SAP_BASIS 7.51 SQL compatibility', () => {
     expect(calls.slice(1).map(call => call.limit)).toEqual([80, 80, 20]);
     for (const call of calls.slice(1)) {
       expect((call.sql.match(/jobname = /g) ?? []).length).toBeLessThanOrEqual(4);
-      expect(call.sql).not.toMatch(/[\r\n]/);
+      expect(call.sql.split('\n').every(line => line.length <= 255)).toBe(true);
       expect(call.sql).not.toContain('WHERE ( (');
     }
     expect(result.jobs).toHaveLength(9);
@@ -290,10 +310,19 @@ describe('SAP_BASIS 7.51 SQL compatibility', () => {
     expect(runner).toHaveBeenCalledTimes(1);
   });
 
-  it('does not retry unrelated SQL syntax errors', async () => {
+  it('tries the single-line form once when a legacy parser rejects multiline SQL', async () => {
+    const runner = jest.fn().mockRejectedValueOnce(new Error('"OR" is not allowed here. "." is expected.'))
+      .mockResolvedValueOnce([]);
+    await expect(listJobs(runner, {})).resolves.toMatchObject({ jobs: [] });
+    expect(runner).toHaveBeenCalledTimes(2);
+    expect(runner.mock.calls[0][0]).toContain('\n');
+    expect(runner.mock.calls[1][0]).toBe(runner.mock.calls[0][0].replace(/\n/g, ' '));
+  });
+
+  it('propagates SQL syntax errors that are also present in the single-line form', async () => {
     const runner = jest.fn().mockRejectedValue(new Error('SQL syntax error in WHERE'));
     await expect(listJobs(runner, {})).rejects.toMatchObject({ diagnostic: { category: 'SQL_SYNTAX' } });
-    expect(runner).toHaveBeenCalledTimes(1);
+    expect(runner).toHaveBeenCalledTimes(2);
   });
 
   it('preserves capped scheduled program preselection, deduplicates keys, merges all main batches before the global limit', async () => {
@@ -307,7 +336,7 @@ describe('SAP_BASIS 7.51 SQL compatibility', () => {
         STRTTIME: `0${Number(count) + 1}0000` })).reverse().slice(0, limit);
     };
     const result = await listJobs(runner, { program: 'zprog', status: 'F', limit: 2 });
-    expect(calls[0]).toEqual({ sql: "SELECT jobname, jobcount FROM tbtcp WHERE progname = 'ZPROG' ORDER BY sdldate DESCENDING, sdltime DESCENDING", limit: 8 });
+    expect(calls[0]).toEqual({ sql: "SELECT jobname, jobcount FROM tbtcp\nWHERE progname = 'ZPROG'\nORDER BY sdldate DESCENDING, sdltime DESCENDING", limit: 8 });
     expect(calls.filter(call => call.sql.includes('FROM tbtco'))).toHaveLength(2);
     for (const call of calls.filter(call => call.sql.includes('FROM tbtco'))) {
       expect((call.sql.match(/jobname = /g) ?? []).length).toBeLessThanOrEqual(4);
@@ -316,7 +345,7 @@ describe('SAP_BASIS 7.51 SQL compatibility', () => {
     }
     expect(result.jobs.map(job => job.name)).toEqual(['JOB_6', 'JOB_5']);
     expect(result.notes.join(' ')).toContain('Program preselection reached limit * 4');
-    expect(calls.every(call => !/[\r\n]/.test(call.sql))).toBe(true);
+    expect(calls.every(call => call.sql.split('\n').every(line => line.length <= 255))).toBe(true);
   });
 
   it('reports potentially truncated steps without issuing additional pages', async () => {

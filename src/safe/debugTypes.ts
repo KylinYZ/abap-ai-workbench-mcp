@@ -244,7 +244,8 @@ export interface SafeDebugClient {
     ideId: string,
     user?: string,
     checkConflict?: boolean,
-    isNotifiedOnConflict?: boolean
+    isNotifiedOnConflict?: boolean,
+    options?: { timeout?: number; signal?: AbortSignal }
   ): Promise<unknown>;
   debuggerDeleteListener(debuggingMode: DebuggingMode, terminalId: string, ideId: string, user?: string): Promise<void>;
   debuggerSetBreakpoints(

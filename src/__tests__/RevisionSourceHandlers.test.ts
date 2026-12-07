@@ -97,6 +97,16 @@ describe('RevisionSourceHandlers dispatch and validation', () => {
       });
   });
 
+  it('reports when quick search cannot resolve the requested repository object', async () => {
+    const client = clientMock();
+    const message = 'getRevisionSource: no unique CLAS object named Z_MISSING was found by quick search.';
+    (client.getRevisionSource as jest.Mock).mockRejectedValueOnce(new Error(message));
+    const handlers = new RevisionSourceHandlers(client);
+
+    await expect(handlers.handle('getRevisionSource', { objectType: 'CLAS', objectName: 'Z_MISSING' }))
+      .rejects.toMatchObject({ code: ErrorCode.InvalidParams, message: expect.stringContaining(message) });
+  });
+
   it('dispatches compareSourceObjects with normalized inputs and rejects missing fields', async () => {
     const client = clientMock();
     const handlers = new RevisionSourceHandlers(client);

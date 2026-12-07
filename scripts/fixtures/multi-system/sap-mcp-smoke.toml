@@ -1,0 +1,36 @@
+# Multi-system MCP E2E smoke fixture. The mock ADT HTTP server in
+# scripts/mcp-multi-system-smoke.mjs listens on 127.0.0.1:38171.
+
+[defaults]
+tool_profile = "development-workbench"
+log_level = "warn"
+allowed_namespaces = ["Z", "Y"]
+basis_release = 751
+
+[systems.ed1]
+url = "http://127.0.0.1:38171"
+client = "200"
+user = "SMOKE_ED1"
+role = "DEV"
+password = "ed1-smoke-password"
+basis_release = 751
+
+[systems.qas]
+url = "http://127.0.0.1:38171"
+client = "300"
+user = "SMOKE_QAS"
+role = "QAS"
+password_env = "SAP_MCP_SMOKE_QAS_PASSWORD"
+allowed_clients = ["300"]
+tool_profile = "diagnostic-readonly"
+basis_release = 757
+
+[systems.bad]
+url = "http://127.0.0.1:38171"
+client = "310"
+user = "SMOKE_BAD"
+role = "DEV"
+password = "bad-wrong-password"
+allowed_hosts = ["127.0.0.1"]
+allowed_clients = ["310"]
+basis_release = 751

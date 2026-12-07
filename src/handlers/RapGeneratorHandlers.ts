@@ -25,7 +25,7 @@ export class RapGeneratorHandlers extends BaseHandler {
       readOnlyRawTool('rapGenGetUiConfig', 'Read the RAP generator UI configuration.', generatorPackageSchema()),
       readOnlyRawTool('rapGenValidateContent', 'Validate bounded RAP generator content without generating objects.', generatorContentSchema()),
       readOnlyRawTool('rapGenPreview', 'Preview the bounded set of RAP objects that would be generated; no objects are created.', generatorContentSchema()),
-      readOnlyRawTool('rapGenIsAvailable', 'Check whether a RAP generator endpoint is available.', {
+      readOnlyRawTool('rapGenIsAvailable', 'Check whether SAP advertises the selected RAP generator. This does not validate generation permissions or a target object.', {
         type: 'object',
         properties: { genId: { ...generatorProperties.genId, optional: true } }
       }),
@@ -60,7 +60,10 @@ export class RapGeneratorHandlers extends BaseHandler {
       case 'rapGenPreview':
         return this.executeClientCall('RAP generation preview', () => this.readDomain.rapGenPreview(args.genId, args.refObjectUri, args.content));
       case 'rapGenIsAvailable':
-        return this.executeClientCall('RAP availability check', () => this.readDomain.rapGenIsAvailable(args.genId));
+        if (args.genId !== undefined && args.genId !== 'uiservice' && args.genId !== 'webapiservice') {
+          throw new McpError(ErrorCode.InvalidParams, 'genId must be uiservice or webapiservice.');
+        }
+        return this.executeClientCall('RAP availability check', () => this.readDomain.rapGenIsAvailable(args.genId, { checkRegistry: true }));
       case 'rapGenGenerate':
         return this.executeClientCall('RAP generation', () => this.adtclient.rapGenGenerate(args.genId, args.refObjectUri, args.transport, args.content));
       case 'rapGenPublishService':

@@ -86,12 +86,16 @@ export class AuditLogger {
   private directoryInitialization?: Promise<void>;
   private writeTail: Promise<void> = Promise.resolve();
 
-  constructor(auditDirectory: string) {
+  constructor(auditDirectory: string, private readonly sapSystem?: string) {
     this.filePath = path.join(path.resolve(auditDirectory), 'abap-change-audit.jsonl');
   }
 
   append(event: AuditEvent): Promise<void> {
-    const record = sanitizeRecord({ ...event, timestamp: event.timestamp || new Date().toISOString() });
+    const record = sanitizeRecord({
+      ...event,
+      ...(this.sapSystem ? { sapSystem: this.sapSystem } : {}),
+      timestamp: event.timestamp || new Date().toISOString()
+    });
     const write = this.writeTail.then(() => this.writeRecord(record));
     this.writeTail = write.catch(() => undefined);
     return write;

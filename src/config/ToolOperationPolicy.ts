@@ -166,7 +166,7 @@ const LOCAL_TOOL_NAMES = new Set([
 ]);
 
 const READ_ONLY_TOOL_NAMES = new Set([
-  'sap', 'sapDoctor',
+  'sap', 'sapDoctor', 'sapAdvanced',
   'transportInfo', 'hasTransportConfig', 'transportConfigurations', 'getTransportConfiguration',
   'userTransports', 'transportsByConfig', 'systemUsers', 'transportReference',
   'objectStructure', 'searchObject', 'findObjectPath', 'objectTypes', 'classIncludes', 'classComponents',
@@ -179,7 +179,7 @@ const READ_ONLY_TOOL_NAMES = new Set([
   'getReportVariants',
   'validateNewObject', 'getObjectSource', 'nodeContents', 'mainPrograms', 'featureDetails', 'collectionFeatureDetails',
   'findCollectionByUrl', 'loadTypes', 'adtDiscovery', 'adtCoreDiscovery', 'adtCompatibiliyGraph',
-  'unitTestEvaluation', 'unitTestOccurrenceMarkers', 'prettyPrinterSetting', 'prettyPrinter',
+  'unitTestOccurrenceMarkers', 'prettyPrinterSetting', 'prettyPrinter',
   'gitRepos', 'gitExternalRepoInfo', 'checkRepo', 'remoteRepoInfo', 'ddicElement',
   'ddicRepositoryAccess', 'annotationDefinitions', 'packageSearchHelp', 'bindingDetails',
   'tableContents', 'runQuery', 'feeds', 'dumps', 'debuggerListeners', 'debuggerStackTrace',
@@ -300,6 +300,7 @@ const SOURCE_MUTATION_TOOL_NAMES = new Set([
 ]);
 
 const DEBUG_CONTROL_TOOL_NAMES = new Set([
+  'sapDebug',
   'debuggerListen', 'debuggerDeleteListener', 'debuggerSetBreakpoints', 'debuggerDeleteBreakpoints',
   'debuggerAttach', 'debuggerSaveSettings', 'debuggerStep', 'debuggerGoToStack',
   'debuggerSetVariableValue', 'applyDebugOperation', 'authorizeDebugSession',
@@ -309,7 +310,7 @@ const DEBUG_CONTROL_TOOL_NAMES = new Set([
 const OTHER_MUTATION_TOOL_NAMES = new Set([
   'login', 'logout', 'dropSession', 'createTransport', 'setTransportsConfig',
   'createTransportsConfig', 'transportDelete', 'transportRelease', 'transportSetOwner',
-  'transportAddUser', 'lock', 'unLock', 'reentranceTicket', 'runClass', 'unitTestRun',
+  'transportAddUser', 'lock', 'unLock', 'reentranceTicket', 'runClass', 'unitTestRun', 'unitTestEvaluation',
   // 受控 ABAP 执行（devtools.execute-abap）：临时程序包装 + ABAP Unit 单次运行，
   // 与 runClass/unitTestRun 同级执行行为（自建 $TMP 临时程序创建/激活/删除 +
   // 用户代码执行，非只读；QAS/PRD 拒绝，写槽串行）
@@ -399,7 +400,7 @@ export const CONTROLLED_WRITE_CHAIN_READONLY_TOOLS = new Set<string>([
   // 受控描述修改链的 preview（crud.set-description，确认层自持写槽同面）
   'previewDescriptionChange',
   // 调试受控链的 preview（执行体绑定写域调试会话）
-  'previewDebugOperation', 'previewDebugVariableChange',
+  'previewDebugOperation', 'previewDebugVariableChange', 'debuggerStackTrace', 'debuggerVariables', 'debuggerChildVariables',
   // 质量检查链的 preview（runQualityCheck 同链，已在豁免清单）
   'previewQualityCheck',
   // 各受控链的 preview（apply/status 同集合，status 为本地读取挂哪侧都安全）

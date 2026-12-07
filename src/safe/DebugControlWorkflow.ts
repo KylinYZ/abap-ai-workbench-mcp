@@ -19,6 +19,7 @@ import {
 import { SafeAbapError, errorMessage } from './errors.js';
 import { SafetyPolicy } from './SafetyPolicy.js';
 import { DebugListenerRequestError } from '../adt/api/debugger.js';
+import { isAdtError } from '../adt/AdtException.js';
 import { backendDiagnostic } from './PreviewDiagnostics.js';
 import type {
   DebugAttachContext,
@@ -66,7 +67,8 @@ export class DebugControlWorkflow {
     private readonly policy: SafetyPolicy,
     private readonly plans: DebugOperationPlanStore,
     private readonly authorizations: DebugSessionAuthorizationStore,
-    private readonly audit: DebugAuditSink
+    private readonly audit: DebugAuditSink,
+    private readonly listenerClient?: Pick<SafeDebugClient, 'debuggerListen' | 'debuggerListeners'>
   ) {}
 
   async previewOperation(input: { operation: unknown }): Promise<Record<string, unknown>> {
@@ -206,16 +208,22 @@ export class DebugControlWorkflow {
       } else {
         stepResult = await this.client.debuggerStep(command.command);
       }
-      const stack = await this.client.debuggerStackTrace(true);
-      const authorizationRevoked = this.revokeIfDebuggeeChanged(targetUser, input.authorizationId, stepResult);
+      let stack: Awaited<ReturnType<SafeDebugClient['debuggerStackTrace']>> | undefined;
+      try {
+        stack = await this.client.debuggerStackTrace(true);
+      } catch (error) {
+        if (command.command !== 'stepContinue' || !stepResult || !isAdtError(error)
+          || error.properties['com.sap.adt.communicationFramework.subType'] !== 'noSessionAttached') throw error;
+      }
+      const authorizationRevoked = this.revokeIfDebuggeeChanged(targetUser, input.authorizationId, stepResult, !stack);
       await this.audit.append({
         ...this.baseAudit('DEBUG_COMMAND_EXECUTED', true, targetUser),
         debuggeeId: attachContext.debuggeeId,
         debugAuthHash: hashIdentifier(input.authorizationId),
         debugOperationKind: command.command,
-        resultSummary: `stackFrames=${stack.stack.length};authorizationRevoked=${authorizationRevoked}`
+        resultSummary: `stackFrames=${stack?.stack.length ?? 0};authorizationRevoked=${authorizationRevoked}`
       });
-      return { status: 'success', command, stepResult, stack, authorizationRevoked };
+      return { status: 'success', command, stepResult, stack, authorizationRevoked, ...(stack ? {} : { paused: false }) };
     } catch (error) {
       if (!isUncertainRemoteError(error)) throw error;
       const recoveryState = await this.safeStackRead();
@@ -310,6 +318,18 @@ export class DebugControlWorkflow {
   private async executeOperation(operation: DebugOperation): Promise<unknown> {
     switch (operation.kind) {
       case 'CREATE_LISTENER':
+        if (this.listenerClient) {
+          const result = await this.listenerClient.debuggerListen(
+            operation.listener.debuggingMode,
+            operation.listener.terminalId,
+            operation.listener.ideId,
+            operation.listener.targetUser,
+            true,
+            true,
+            { timeout: 120_000 }
+          );
+          return result ?? { status: 'ended_without_debuggee' };
+        }
         return this.client.debuggerListen(
           operation.listener.debuggingMode,
           operation.listener.terminalId,
@@ -534,26 +554,27 @@ export class DebugControlWorkflow {
     return session;
   }
 
-  private revokeIfDebuggeeChanged(targetUser: string, authorizationId: string, result?: DebugStep): boolean {
-    if (!result?.isDebuggeeChanged) return false;
-    this.authorizations.revoke(authorizationId, 'DEBUGGEE_CHANGED');
+  private revokeIfDebuggeeChanged(targetUser: string, authorizationId: string, result?: DebugStep, detached = false): boolean {
+    if (!detached && !result?.isDebuggeeChanged) return false;
+    this.authorizations.revoke(authorizationId, detached ? 'DEBUGGEE_RESUMED' : 'DEBUGGEE_CHANGED');
     this.attachContexts.delete(targetUser);
     return true;
   }
 
   private async readRecoveryState(operation: DebugOperation): Promise<Record<string, unknown>> {
     if ('listener' in operation) {
+      const isolatedListen = operation.kind === 'CREATE_LISTENER' && this.listenerClient;
       try {
-        const listenerState = await this.client.debuggerListeners(
+        const listenerState = await (isolatedListen || this.client).debuggerListeners(
           operation.listener.debuggingMode,
           operation.listener.terminalId,
           operation.listener.ideId,
           operation.listener.targetUser,
           false
         );
-        return { listenerState, stack: await this.safeStackRead() };
+        return isolatedListen ? { listenerState } : { listenerState, stack: await this.safeStackRead() };
       } catch (error) {
-        return { listenerStateError: errorMessage(error), stack: await this.safeStackRead() };
+        return isolatedListen ? { listenerStateError: errorMessage(error) } : { listenerStateError: errorMessage(error), stack: await this.safeStackRead() };
       }
     }
     return { stack: await this.safeStackRead() };

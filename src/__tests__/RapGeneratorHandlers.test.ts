@@ -47,7 +47,7 @@ describe('RapGeneratorHandlers', () => {
     expect(client.rapGenValidateContent).toHaveBeenCalledWith('uiservice', '/ref', content);
     expect(client.rapGenPreview).toHaveBeenCalledWith('uiservice', '/ref', content);
     expect(client.rapGenGenerate).toHaveBeenCalledWith('uiservice', '/ref', 'DEVK900001', content);
-    expect(client.rapGenIsAvailable).toHaveBeenCalledWith('uiservice');
+    expect(client.rapGenIsAvailable).toHaveBeenCalledWith('uiservice', { checkRegistry: true });
     expect(client.rapGenPublishService).toHaveBeenCalledWith('ZUI_DEMO');
     for (const call of Object.values(client)) expect(call).toHaveBeenCalledTimes(1);
   });

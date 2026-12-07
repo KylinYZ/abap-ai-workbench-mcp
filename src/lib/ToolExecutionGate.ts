@@ -1,4 +1,5 @@
 import { McpError } from './McpErrorCompat.js';
+import { AsyncResource } from 'node:async_hooks';
 
 interface QueuedOperation<T> {
   operation: () => Promise<T>;
@@ -18,7 +19,7 @@ export class ToolExecutionGate {
       return Promise.reject(new McpError(429, 'Tool execution queue is full. Retry after current SAP operations finish.'));
     }
     return new Promise<T>((resolve, reject) => {
-      this.queue.push({ operation, resolve, reject } as QueuedOperation<unknown>);
+      this.queue.push({ operation: AsyncResource.bind(operation), resolve, reject } as QueuedOperation<unknown>);
     });
   }
 

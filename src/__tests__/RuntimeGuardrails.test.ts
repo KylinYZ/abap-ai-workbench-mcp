@@ -25,7 +25,7 @@ describe('RuntimeGuardrails', () => {
   it.each([
     ['SAP_MCP_ADT_TIMEOUT_MS', '5000', 5_000],
     ['SAP_MCP_ADT_TIMEOUT_MS', '600000', 600_000],
-    ['SAP_MCP_MAX_CONCURRENT_TOOLS', '8', 8],
+    ['SAP_MCP_MAX_CONCURRENT_TOOLS', '1', 1],
     ['SAP_MCP_MAX_READ_CONCURRENT_TOOLS', '8', 8],
     ['SAP_MCP_MAX_READ_CONCURRENT_TOOLS', '1', 1],
     ['SAP_MCP_MAX_QUEUED_TOOLS', '0', 0],
@@ -34,6 +34,11 @@ describe('RuntimeGuardrails', () => {
   ])('accepts %s=%s', (name, value, expected) => {
     const parsed = RuntimeGuardrails.fromEnvironment({ [name]: value });
     expect(Object.values(parsed)).toContain(expected);
+  });
+
+  it('rejects parallel writes on the stateful session', () => {
+    expect(() => RuntimeGuardrails.fromEnvironment({ SAP_MCP_MAX_CONCURRENT_TOOLS: '2' }))
+      .toThrow('SAP_MCP_MAX_CONCURRENT_TOOLS');
   });
 
   it.each(['abc', '1.5', 'Infinity', '0', '-1'])('rejects invalid integer %s', value => {

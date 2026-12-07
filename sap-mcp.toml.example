@@ -1,0 +1,19 @@
+# Copy to a private sap-mcp.toml and point SAP_MCP_CONFIG_FILE at its absolute path.
+[defaults]
+allowed_namespaces = ["Z", "Y"]
+
+[systems.dev200]
+url = "https://dev.example.internal:44300"
+client = "200"
+user = "DEV_USER_200"
+role = "DEV"
+password = "replace-with-client-200-password"
+audit_path = 'C:\sap-mcp-audit\dev200'
+
+[systems.dev300]
+url = "https://dev.example.internal:44300"
+client = "300"
+user = "DEV_USER_300"
+role = "DEV"
+password_env = "SAP_DEV300_PASSWORD"
+audit_path = 'C:\sap-mcp-audit\dev300'

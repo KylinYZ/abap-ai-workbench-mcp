@@ -1,4 +1,5 @@
 import { AbapAdtServer } from '../index';
+import { createGitBridgeTarget } from '../handlers/GitBridgeHandlers';
 import {
   CONTROLLED_ADVANCED_MUTATION_TOOL_NAMES,
   RAW_ADVANCED_MUTATION_TOOL_NAMES,
@@ -7,7 +8,7 @@ import {
 
 const originalEnvironment = { ...process.env };
 
-function configureServer(role: string, profile: string): AbapAdtServer {
+function configureServer(role: string, profile: string, overrides: NodeJS.ProcessEnv = {}): AbapAdtServer {
   Object.assign(process.env, {
     SAP_URL: 'https://dev.example.test',
     SAP_USER: 'TEST_USER',
@@ -18,7 +19,8 @@ function configureServer(role: string, profile: string): AbapAdtServer {
     SAP_MCP_TOOL_PROFILE: profile,
     SAP_MCP_ALLOWED_HOSTS: 'dev.example.test',
     SAP_MCP_ALLOWED_CLIENTS: '100',
-    SAP_MCP_ALLOWED_NAMESPACES: 'Z,Y'
+    SAP_MCP_ALLOWED_NAMESPACES: 'Z,Y',
+    ...overrides
   });
   return new AbapAdtServer();
 }
@@ -32,8 +34,8 @@ describe('tool catalog integrity and raw advanced role policy', () => {
     ['safe', 7],
     // development 211：208 + 受控释放三件套（2026-10-21 受控释放边界）
     ['development', 211],
-    // diagnostic-readonly 150：只读诊断入口（不含受控导入写链）
-    ['diagnostic-readonly', 150],
+    // diagnostic-readonly 149：不公开会实际执行 ABAP Unit 的工具
+    ['diagnostic-readonly', 149],
     // legacy-full 220：专家完整面（不含受控导入链——同克隆/重命名链不进 legacy）
     ['legacy-full', 220],
     // development-workbench 188：185 + 受控释放三件套（workbench 显式名单）
@@ -48,11 +50,166 @@ describe('tool catalog integrity and raw advanced role policy', () => {
     expect(new Set(catalog.map(tool => tool.name))).toHaveProperty('size', expected);
   });
 
-  it('maps the developer-first focused entry point to the workbench catalog', () => {
+  it('keeps a compact default and explicit full workbench tools for existing scripts', () => {
     const focused = configureServer('DEV', 'focused');
     const workbench = configureServer('DEV', 'development-workbench');
-    expect((focused as any).toolCatalog.map((tool: { name: string }) => tool.name))
-      .toEqual((workbench as any).toolCatalog.map((tool: { name: string }) => tool.name));
+    const compact = focused.getConfiguredToolCatalog();
+    expect(compact).toHaveLength(18);
+    expect(Buffer.byteLength(JSON.stringify(compact))).toBeLessThan(15_000);
+    expect(compact.map(tool => tool.name)).toEqual(expect.arrayContaining(['sapAdvanced', 'sapDebug']));
+    expect(compact.map(tool => tool.name)).not.toContain('previewRepositoryObjectCreation');
+    expect(workbench.getConfiguredToolCatalog(757)).toHaveLength(188);
+    expect(workbench.getConfiguredToolCatalog(757).map(tool => tool.name)).toContain('previewRepositoryObjectCreation');
+  });
+
+  it('discovers daily development chains without loading their individual schemas at startup', async () => {
+    const server = configureServer('DEV', 'focused') as any;
+    const results = await server.dispatchTool('sap', { action: 'develop', params: { action: 'search' } });
+    expect(results.tools.map((tool: { name: string }) => tool.name)).toEqual(expect.arrayContaining([
+      'runQualityCheck', 'applyRepositoryObjectCreation', 'applyObjectActivation', 'applyTransportCreation', 'applyTransportRelease'
+    ]));
+    const dispatch = jest.spyOn(server.safeQualityHandlers, 'handle').mockResolvedValue({ status: 'ok' });
+    await expect(server.dispatchTool('sap', { action: 'develop', params: {
+      action: 'call', tool: 'runQualityCheck', params: { qualityPlanId: 'plan-1' }
+    } })).resolves.toEqual({ status: 'ok' });
+    expect(dispatch).toHaveBeenCalledWith('runQualityCheck', { qualityPlanId: 'plan-1' });
+  });
+
+  it('routes focused debugging through the attached stateful client and rejects raw controls', async () => {
+    const server = configureServer('DEV', 'focused') as any;
+    const debug = (tool: string, params: Record<string, unknown> = {}) =>
+      server.dispatchTool('sapDebug', { action: 'call', tool, params });
+    const variables = jest.spyOn(server.adtClient, 'debuggerVariables').mockResolvedValue([{ NAME: 'LV_TEST', VALUE: '1' }]);
+    expect(JSON.stringify(await debug('debuggerVariables', { parents: ['@ROOT'] }))).toContain('LV_TEST');
+    expect(variables).toHaveBeenCalledWith(['@ROOT']);
+    expect(server.gateSelector('debuggerVariables')).toBe(server.gateSelector('debuggerStackTrace'));
+    await expect(debug('debuggerStep')).rejects.toThrow('unavailable');
+    await expect(server.dispatchTool('debuggerVariables', { parents: ['@ROOT'] })).rejects.toThrow('unavailable');
+
+    const qas = configureServer('QAS', 'focused') as any;
+    expect(qas.getConfiguredToolCatalog().map((tool: { name: string }) => tool.name)).not.toContain('sapDebug');
+    await expect(qas.dispatchTool('sapDebug', { action: 'search' })).rejects.toThrow('permit only local and read-only operations');
+    await expect(qas.dispatchTool('sap', { action: 'develop', params: { action: 'search' } })).rejects.toThrow('requires focused on a DEV target');
+  });
+
+  it('waits for a focused breakpoint hit without occupying the attached session gate', async () => {
+    const previousAuditPath = process.env.SAP_MCP_AUDIT_PATH;
+    const server = configureServer('DEV', 'focused', { SAP_MCP_AUDIT_PATH: 'test-audit' }) as any;
+    if (previousAuditPath === undefined) delete process.env.SAP_MCP_AUDIT_PATH;
+    else process.env.SAP_MCP_AUDIT_PATH = previousAuditPath;
+    const workflow = server.safeDebugHandlers.workflow;
+    jest.spyOn(workflow.audit, 'append').mockResolvedValue(undefined);
+    let markListening!: () => void;
+    let endListener!: () => void;
+    const listenerStarted = new Promise<void>(resolve => { markListening = resolve; });
+    const listenerResult = new Promise<void>(resolve => { endListener = resolve; });
+    const listen = jest.spyOn(workflow.listenerClient, 'debuggerListen').mockImplementation(() => {
+      markListening();
+      return listenerResult;
+    });
+    const stack = jest.spyOn(server.adtClient, 'debuggerStackTrace').mockResolvedValue({ stack: [] });
+    const debug = (tool: string, params: Record<string, unknown> = {}) =>
+      server.dispatchTool('sapDebug', { action: 'call', tool, params });
+    const preview = await debug('previewDebugOperation', { operation: {
+      kind: 'CREATE_LISTENER', debuggingMode: 'user', terminalId: 'test-terminal', ideId: 'test-ide', targetUser: 'TEST_USER'
+    } });
+    const apply = debug('applyDebugOperation', { debugOperationPlanId: preview.structuredContent.plan.debugOperationPlanId });
+    try {
+      await listenerStarted;
+      await debug('debuggerStackTrace', { semanticURIs: true });
+      expect(stack).toHaveBeenCalledWith(true);
+      expect(listen).toHaveBeenCalledWith('user', 'test-terminal', 'test-ide', 'TEST_USER', true, true, { timeout: 120_000 });
+    } finally {
+      endListener();
+      await expect(apply).resolves.toMatchObject({ result: { status: 'ended_without_debuggee' } });
+    }
+  });
+
+  it('treats the focused test action as DEV execution and leaves it out of read-only catalogs', async () => {
+    const readonly = configureServer('DEV', 'diagnostic-readonly');
+    const qas = configureServer('QAS', 'focused') as any;
+    expect(readonly.getConfiguredToolCatalog().map(tool => tool.name)).not.toContain('unitTestEvaluation');
+    await expect(qas.dispatchTool('sap', { action: 'test', params: { clas: 'ZCL_TEST' } }))
+      .rejects.toThrow('permit only local and read-only operations');
+  });
+
+  it('keeps hidden writes, old BASIS reads, and unsafe arguments out of advanced dispatch', async () => {
+    const server = configureServer('DEV', 'developer') as any;
+    jest.spyOn(server, 'resolveBasisRelease').mockResolvedValue(751);
+    await expect(server.dispatchTool('applyTransportCreation', {})).rejects.toThrow('unavailable');
+    await expect(server.dispatchTool('sapAdvanced', { action: 'read', tool: 'previewTransportCreation' })).rejects.toThrow('unavailable');
+    await expect(server.dispatchTool('sapAdvanced', { action: 'describe', tool: 'rapGenIsAvailable' })).rejects.toThrow('unavailable');
+    await expect(server.dispatchTool('sapAdvanced', { action: 'read', tool: 'runQuery', params: { sqlQuery: 'DELETE FROM T000' } })).rejects.toThrow(/read-only|SELECT/i);
+  });
+
+  it('routes search, source inspection, change preview and plan status through the compact entry', async () => {
+    const previousAuditPath = process.env.SAP_MCP_AUDIT_PATH;
+    const server = configureServer('DEV', 'focused', { SAP_MCP_AUDIT_PATH: 'test-audit' }) as any;
+    if (previousAuditPath === undefined) delete process.env.SAP_MCP_AUDIT_PATH;
+    else process.env.SAP_MCP_AUDIT_PATH = previousAuditPath;
+    const workflow = server.safeAbapHandlers.workflow;
+    jest.spyOn(server.objectHandlers.readDomain, 'searchObject').mockResolvedValue([{ name: 'ZTEST' }]);
+    jest.spyOn(workflow.resolver, 'resolve').mockResolvedValue({
+      objectType: 'PROGRAM', objectName: 'ZTEST', packageName: 'ZPKG',
+      sourceUrl: '/sap/bc/adt/programs/programs/ztest/source/main',
+      activationUrl: '/sap/bc/adt/programs/programs/ztest'
+    });
+    jest.spyOn(workflow.client, 'getObjectSource').mockResolvedValue('REPORT ztest.');
+    jest.spyOn(workflow.client, 'transportInfo').mockResolvedValue({ DEVCLASS: 'ZPKG', TRANSPORTS: [{ TRKORR: 'DEVK900001' }] });
+    jest.spyOn(workflow.client, 'transportDetails').mockResolvedValue({ 'tm:status': 'D' });
+    jest.spyOn(workflow.client, 'syntaxCheck').mockResolvedValue([]);
+    jest.spyOn(workflow.audit, 'append').mockResolvedValue(undefined);
+    const write = jest.spyOn(workflow.client, 'setObjectSource').mockRejectedValue(new Error('Unexpected write'));
+
+    const call = (name: string, args: Record<string, unknown>) => server.executeToolRequest({ name, arguments: args });
+    const object = { objectType: 'PROGRAM', objectName: 'ZTEST' };
+    const search = await call('sap', { action: 'search', params: { query: 'ZTEST' } });
+    expect(JSON.stringify(search)).toContain('ZTEST');
+    const read = await call('sap', { action: 'read', params: object });
+    expect(read.structuredContent.result.result.source).toBe('REPORT ztest.');
+    const preview = await call('sap', { action: 'edit', params: {
+      ...object, transportRequest: 'DEVK900001', newSource: 'REPORT ztest.\nWRITE / 1.'
+    } });
+    const plan = preview.structuredContent.result.result.plan;
+    expect(plan.status).toBe('PREVIEWED');
+    const status = await call('getAbapChangeStatus', { changePlanId: plan.changePlanId });
+    expect(JSON.parse(status.content[0].text).plan).toMatchObject({ changePlanId: plan.changePlanId, status: 'PREVIEWED' });
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('uses the resolved credential for the APC bridge', () => {
+    const target = createGitBridgeTarget('https://example.test', '100', 'TEST_USER', 'fixture-secret');
+    expect(target.authorization).toBe(`Basic ${Buffer.from('TEST_USER:fixture-secret').toString('base64')}`);
+  });
+
+  it('serializes reads and writes when the separate read session is disabled', () => {
+    const previous = process.env.SAP_MCP_STATELESS_READS;
+    process.env.SAP_MCP_STATELESS_READS = 'false';
+    try {
+      const server = configureServer('DEV', 'focused') as any;
+      expect(server.gateSelector('previewAbapChange')).toBeDefined();
+      expect(server.gateSelector('getObjectSource')).toBe(server.gateSelector('previewAbapChange'));
+    } finally {
+      if (previous === undefined) delete process.env.SAP_MCP_STATELESS_READS;
+      else process.env.SAP_MCP_STATELESS_READS = previous;
+    }
+  });
+
+  it('keeps healthcheck local and shares an in-flight BASIS probe', async () => {
+    const previous = process.env.SAP_MCP_BASIS_RELEASE;
+    delete process.env.SAP_MCP_BASIS_RELEASE;
+    try {
+      const server = configureServer('DEV', 'focused') as any;
+      const probe = jest.spyOn(server, 'probeBasisRelease').mockResolvedValue(751);
+      await expect(server.dispatchTool('healthcheck', {})).resolves.toMatchObject({ sapRelease: { source: 'unresolved' } });
+      expect(probe).not.toHaveBeenCalled();
+      await expect(Promise.all([server.resolveBasisRelease(), server.resolveBasisRelease()])).resolves.toEqual([751, 751]);
+      expect(probe).toHaveBeenCalledTimes(1);
+      await expect(server.dispatchTool('healthcheck', {})).resolves.toMatchObject({ sapRelease: { basisRelease: 751 } });
+    } finally {
+      if (previous === undefined) delete process.env.SAP_MCP_BASIS_RELEASE;
+      else process.env.SAP_MCP_BASIS_RELEASE = previous;
+    }
   });
 
   it.each([

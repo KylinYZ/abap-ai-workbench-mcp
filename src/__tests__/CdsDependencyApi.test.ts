@@ -1,5 +1,6 @@
 import { getCdsDependencies, getCdsImpactAnalysis, getCdsElementInfo, createCdsAnalysisClient } from '../adt/CdsDependencyApi.js';
 import type { AdtHTTP } from '../adt/AdtHTTP.js';
+import { adtException } from '../adt/AdtException.js';
 
 /**
  * CdsDependencyApi 只读契约测试（mock HTTP 层，绝不连接真实 SAP）。
@@ -206,23 +207,47 @@ describe('CdsDependencyApi getCdsElementInfo (read-only element metadata)', () =
     const result = await getCdsElementInfo(client, { objectName: 'ZC_NONE' });
 
     expect(result.elements).toEqual([]);
+    expect(result.note).toContain('did not return a column list');
   });
 
-  it('falls back to the legacy ddlSource representation when v2 is not acceptable', async () => {
-    // 真机 DEV 场景：系统未注册 ddlsources.v2 类型（406 语义），v2 请求失败后
-    // 应回退老 Accept 类型重试；老表示无元素清单，结果应为空 + note 降级说明。
+  it('uses metadata-only CDS preview when the legacy DDL response has no fields', async () => {
     const request = jest
       .fn()
-      .mockRejectedValueOnce(new Error('The message content is not acceptable. Accepted content types: application/vnd.sap.adt.ddlSource+xml'))
-      .mockResolvedValueOnce({ body: '<ddlSource name="ZC_OLD"/>', status: 200, headers: {} });
+      .mockRejectedValueOnce(adtException('The message content is not acceptable.', 406))
+      .mockResolvedValueOnce({ body: '<ddlSource name="ZC_OLD"/>' })
+      .mockResolvedValueOnce({ body: `
+<p:tableData xmlns:p="http://www.sap.com/adt/dataPreview">
+  <p:totalRows>0</p:totalRows>
+  <p:name>ZOLD_SQL</p:name>
+  <p:cdsEntityName>ZC_OLD_ENTITY</p:cdsEntityName>
+  <p:columns><p:metadata p:name="COMPANYCODE" p:camelCaseName="CompanyCode" p:type="C" p:colType="CHAR" p:description="公司代码" p:keyAttribute="true"/><p:dataSet/></p:columns>
+  <p:columns><p:metadata p:name="CURRENCY" p:type="C" p:colType="CUKY" p:keyAttribute="false"/><p:dataSet/></p:columns>
+</p:tableData>` });
     const client = { request } as unknown as AdtHTTP;
     const result = await getCdsElementInfo(client, { objectName: 'ZC_OLD' });
 
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(3);
     expect(String(request.mock.calls[0][1].headers.Accept)).toContain('ddlsources.v2');
     expect(String(request.mock.calls[1][1].headers.Accept)).toContain('adt.ddlSource+xml');
-    expect(result.elements).toEqual([]);
-    expect(result.note).toMatch(/v2/);
+    expect(request).toHaveBeenNthCalledWith(3, '/sap/bc/adt/datapreview/cds/ZC_OLD/metadata', {
+      method: 'GET', headers: { Accept: 'application/vnd.sap.adt.datapreview.table.v1+xml' }
+    });
+    expect(result).toMatchObject({ objectName: 'ZC_OLD', viewName: 'ZC_OLD_ENTITY', elements: [
+      { name: 'CompanyCode', type: 'CHAR', description: '公司代码', semantics: 'key' },
+      { name: 'CURRENCY', type: 'CUKY' }
+    ] });
+    expect(result.note).toContain('annotations are unavailable');
+  });
+
+  it.each([404, 403])('handles metadata HTTP %i without confusing access errors with an unavailable endpoint', async status => {
+    const failure = adtException('Metadata request failed', status);
+    const request = jest.fn().mockResolvedValueOnce({ body: '<ddlSource name="ZC_OLD"/>' }).mockRejectedValueOnce(failure);
+    const result = getCdsElementInfo({ request } as unknown as AdtHTTP, { objectName: 'ZC_OLD' });
+    if (status === 404) {
+      await expect(result).resolves.toMatchObject({ elements: [], note: expect.stringContaining('endpoint is unavailable') });
+    } else {
+      await expect(result).rejects.toBe(failure);
+    }
   });
 
   it('propagates upstream HTTP errors unchanged', async () => {

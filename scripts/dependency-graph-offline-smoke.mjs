@@ -9,7 +9,8 @@ Object.assign(env, {
   SAP_URL: 'https://offline-graph.invalid', SAP_USER: 'offline', SAP_PASSWORD: 'not-a-credential',
   SAP_CLIENT: '100', SAP_LANGUAGE: 'EN', SAP_MCP_SYSTEM_ROLE: 'DEV',
   SAP_MCP_TOOL_PROFILE: 'focused', SAP_MCP_ALLOWED_HOSTS: 'offline-graph.invalid',
-  SAP_MCP_ALLOWED_CLIENTS: '100', SAP_MCP_ALLOWED_NAMESPACES: 'Z,Y', SAP_MCP_LOG_LEVEL: 'error'
+  SAP_MCP_ALLOWED_CLIENTS: '100', SAP_MCP_ALLOWED_NAMESPACES: 'Z,Y', SAP_MCP_LOG_LEVEL: 'error',
+  SAP_MCP_BASIS_RELEASE: '757'
 });
 const planId = 'offline-graph-restart-fixture';
 const bootstrap = seed => `
@@ -45,7 +46,8 @@ const bootstrap = seed => `
       diffSummary: { addedLines: 0, removedLines: 0, unchangedPrefixLines: 0, unchangedSuffixLines: 0 },
       syntaxMessages: [] });
   }
-  server.run().catch(error => { console.error(error); process.exit(1); });
+  const { serveStdio } = require('@modelcontextprotocol/server/stdio');
+  serveStdio(() => server);
 `;
 const payload = response => {
   const text = response.content?.find(item => item.type === 'text')?.text;
@@ -70,33 +72,39 @@ for (const seed of [true, false]) {
     assert.ok(transport.pid, 'Fresh MCP subprocess must have a PID');
     pids.push(transport.pid);
     const listed = await client.listTools();
-    const tool = listed.tools.find(tool => tool.name === 'analyzeDependencyGraph');
-    assert.ok(tool, 'focused catalog contains offline graph tool');
-    assert.equal(tool.annotations.openWorldHint, false);
+    assert.ok(!listed.tools.some(tool => tool.name === 'analyzeDependencyGraph'));
+    assert.ok(listed.tools.some(tool => tool.name === 'sapAdvanced'));
+    const useAdvanced = argumentsValue => client.callTool({ name: 'sapAdvanced', arguments: argumentsValue });
+    const found = payload(await useAdvanced({ action: 'search', query: 'analyzeDependencyGraph' }));
+    assert.equal(found.tools[0].name, 'analyzeDependencyGraph');
+    const described = payload(await useAdvanced({ action: 'describe', tool: 'analyzeDependencyGraph' }));
+    assert.equal(described.tool.annotations.openWorldHint, false);
+    assert.ok(described.tool.inputSchema.properties.graph);
+    const readAdvanced = (tool, params) => useAdvanced({ action: 'read', tool, params });
     const health = payload(await client.callTool({ name: 'healthcheck', arguments: {} }));
     assert.equal(health.sapConnectionVerified, false);
     assert.equal(health.session.state, 'disconnected');
     assert.equal(health.session.generation, 0);
-    const response = payload(await client.callTool({ name: 'analyzeDependencyGraph', arguments: {
+    const response = payload(await readAdvanced('analyzeDependencyGraph', {
       operation: 'impact', graph, root: 'CLAS:A'
-    } }));
+    }));
     assert.equal(response.result.scope, 'caller-supplied-snapshot');
     assert.deepEqual(response.result.analysis.entries.map(entry => [entry.id, entry.depth]), [['CLAS:B', 1], ['CLAS:C', 2]]);
-    const built = payload(await client.callTool({ name: 'buildLoadDependencyGraph', arguments: {
+    const built = payload(await readAdvanced('buildLoadDependencyGraph', {
       objectType: 'CLAS', objectName: 'A', maxDepth: 3
-    } }));
+    }));
     assert.equal(built.result.collection.queryCount, 3);
     assert.equal(built.result.collection.status, 'complete-within-reader-scope');
     assert.equal(built.result.systemWideComplete, false);
     assert.deepEqual(built.result.impact.entries.map(entry => [entry.id, entry.depth]), [['CLAS:B', 1], ['CLAS:C', 2]]);
-    const scope = payload(await client.callTool({ name: 'getTransportScope', arguments: { transports: ['DEVK900001'] } }));
+    const scope = payload(await readAdvanced('getTransportScope', { transports: ['DEVK900001'] }));
     assert.equal(scope.result.collection.status, 'complete-within-r3tr-reader-scope');
     assert.equal(scope.result.collection.queryCount, 3);
     assert.deepEqual(scope.result.boundaryScope.objectIds, ['CLAS:B']);
-    const boundaries = payload(await client.callTool({ name: 'analyzeDependencyGraph', arguments: {
+    const boundaries = payload(await readAdvanced('analyzeDependencyGraph', {
       operation: 'boundaries', graph: built.result.graph,
       boundaryScope: scope.result.boundaryScope
-    } }));
+    }));
     assert.equal(boundaries.result.analysis.summary.totalDependencies, 1);
     assert.equal(boundaries.result.analysis.summary.standardCandidates, 1);
     assert.equal(boundaries.result.analysis.transportMembershipVerified, false);

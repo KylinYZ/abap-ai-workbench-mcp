@@ -1,8 +1,36 @@
 import {
+  ADTClient,
+  AdtErrorException,
   parseRapGenValidation,
   parseRapGenObjectRefs,
   rapGenBuildQs
 } from "../adt/index.js"
+
+test.each([
+  ["uiservice", "ui-service"],
+  ["webapiservice", "webapi-service"]
+] as const)("RAP availability uses the registered SAP ID for %s", async (genId, id) => {
+  const client = new ADTClient("https://dev.example.test", "DEVUSER", "example")
+  const request = jest.spyOn(client.httpClient, "request").mockResolvedValue({
+    body: `<atom:feed xmlns:atom="http://www.w3.org/2005/Atom"><atom:entry><atom:id>${id}</atom:id></atom:entry></atom:feed>`
+  } as Awaited<ReturnType<typeof client.httpClient.request>>)
+
+  await expect(client.rapGenIsAvailable(genId, { checkRegistry: true })).resolves.toBe(true)
+  expect(request).toHaveBeenCalledWith("/sap/bc/adt/repository/generators", {
+    method: "GET", qs: { id }, headers: { Accept: "application/atom+xml;type=feed" }
+  })
+  expect(request).toHaveBeenCalledTimes(1)
+})
+
+test("RAP availability falls back to the original endpoint when the registry is unavailable", async () => {
+  const client = new ADTClient("https://dev.example.test", "DEVUSER", "example")
+  const request = jest.spyOn(client.httpClient, "request")
+    .mockRejectedValueOnce(AdtErrorException.create(404, {}, "NotFound", "Missing registry"))
+    .mockResolvedValueOnce({ body: "" } as Awaited<ReturnType<typeof client.httpClient.request>>)
+
+  await expect(client.rapGenIsAvailable(undefined, { checkRegistry: true })).resolves.toBe(true)
+  expect(request).toHaveBeenNthCalledWith(2, "/sap/bc/adt/businessservices/generators/uiservice/validation?checks=PACKAGE")
+})
 
 test("rapGenBuildQs: builds query string from params", () => {
   const q = rapGenBuildQs({

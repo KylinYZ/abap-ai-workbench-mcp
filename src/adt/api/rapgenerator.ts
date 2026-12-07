@@ -1,5 +1,6 @@
 import { AdtHTTP } from "../AdtHTTP"
-import { isHttpError } from ".."
+import { isAdtError, isHttpError } from "../AdtException"
+import { fullParse, xmlArray, xmlNode } from "../utilities"
 import { decode } from "html-entities"
 
 // ── Types ─────────────────────────────────────────────────────────────
@@ -87,6 +88,11 @@ export type RapGeneratorId = "uiservice" | "webapiservice"
 // ── Constants ─────────────────────────────────────────────────────────
 
 const BASE = "/sap/bc/adt/businessservices/generators"
+const GENERATOR_REGISTRY = "/sap/bc/adt/repository/generators"
+const REGISTERED_IDS: Record<RapGeneratorId, string> = {
+  uiservice: "ui-service",
+  webapiservice: "webapi-service"
+}
 
 const CT_CONTENT =
   "application/vnd.sap.adt.repository.generator.content.v1+json"
@@ -284,7 +290,16 @@ export async function rapGenGenerate(
 /** Check whether RAP Generator endpoints are available on this system. */
 export async function rapGenIsAvailable(
   h: AdtHTTP,
-  genId: RapGeneratorId = "uiservice"
+  genId: RapGeneratorId = "uiservice",
+  options?: { checkRegistry: boolean }
+): Promise<boolean> {
+  if (options?.checkRegistry && await rapGenIsRegistered(h, genId)) return true
+  return rapGenLegacyAvailability(h, genId)
+}
+
+async function rapGenLegacyAvailability(
+  h: AdtHTTP,
+  genId: RapGeneratorId
 ): Promise<boolean> {
   try {
     const q = rapGenBuildQs({
@@ -302,6 +317,29 @@ export async function rapGenIsAvailable(
     }
     return false
   }
+}
+
+/** Detect registered generators without a reference object or a generation request. */
+async function rapGenIsRegistered(
+  h: AdtHTTP,
+  genId: RapGeneratorId
+): Promise<boolean> {
+  const id = REGISTERED_IDS[genId]
+  try {
+    const response = await h.request(GENERATOR_REGISTRY, {
+      method: "GET",
+      qs: { id },
+      headers: { Accept: "application/atom+xml;type=feed" }
+    })
+    const feed = fullParse(response.body)
+    if (xmlArray(feed, "atom:feed", "atom:entry").some(entry => xmlNode(entry, "atom:id") === id)) {
+      return true
+    }
+  } catch (error: unknown) {
+    const status = isAdtError(error) ? error.err : isHttpError(error) ? error.status : undefined
+    if (status !== 404 && status !== 501) throw error
+  }
+  return false
 }
 
 /** Publish a service binding (make it available for consumption). */

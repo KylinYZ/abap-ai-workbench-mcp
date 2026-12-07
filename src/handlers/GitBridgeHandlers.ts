@@ -15,15 +15,15 @@ import { serializeJsonText } from '../lib/jsonResponse';
 
 const GIT_BRIDGE_TOOL_NAMES = new Set(['gitTypes', 'gitExport']);
 
-/** 从进程环境推导桥接目标（与 ADT 同主机同凭据；路径为 APC 服务节点）。 */
-export function gitBridgeTargetFromEnv(env: NodeJS.ProcessEnv, sapUrl: string, sapClient: string): GitBridgeTarget {
+/** APC 桥与 ADT 使用同一连接目标和已解析的凭据。 */
+export function createGitBridgeTarget(sapUrl: string, sapClient: string, user: string, password: string): GitBridgeTarget {
   const parsed = new URL(sapUrl);
   const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
   return {
     host: parsed.hostname,
     port: Number(port),
     path: `/sap/bc/apc/sap/zadt_vsp?sap-client=${sapClient}`,
-    authorization: 'Basic ' + Buffer.from(`${env.SAP_USER}:${env.SAP_PASSWORD ?? ''}`).toString('base64'),
+    authorization: 'Basic ' + Buffer.from(`${user}:${password}`).toString('base64'),
     timeoutMs: 300000
   };
 }

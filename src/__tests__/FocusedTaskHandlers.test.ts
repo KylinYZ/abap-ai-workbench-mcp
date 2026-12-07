@@ -9,7 +9,10 @@ describe('FocusedTaskHandlers', () => {
     expect(callTool).not.toHaveBeenCalled();
     expect((result as any).structuredContent.result.actions).toEqual(expect.arrayContaining([
       expect.objectContaining({ action: 'read' }),
-      expect.objectContaining({ action: 'diagnose' })
+      expect.objectContaining({ action: 'diagnose' }),
+      expect.objectContaining({ action: 'check', params: expect.objectContaining({ url: expect.any(String), mainUrl: expect.any(String) }) }),
+      expect.objectContaining({ action: 'transport', params: { objSourceUrl: expect.stringContaining('/source/main') } }),
+      expect.objectContaining({ action: 'test', params: { clas: 'ZCL_EXAMPLE' } })
     ]));
   });
 
@@ -20,7 +23,7 @@ describe('FocusedTaskHandlers', () => {
     ['edit', 'previewAbapChange', { objectType: 'PROGRAM', objectName: 'ZTEST', newSource: 'REPORT ztest.' }],
     ['create', 'previewAbapObjectCreation', { objects: [{ objectType: 'PROGRAM', objectName: 'ZTEST' }] }],
     ['debug', 'debuggerStackTrace', {}],
-    ['transport', 'transportInfo', { objectUrl: '/sap/bc/adt/oo/classes/zcl_test' }]
+    ['transport', 'transportInfo', { objSourceUrl: '/sap/bc/adt/oo/classes/zcl_test' }]
   ])('delegates %s to %s', async (action, delegatedTool, params) => {
     const delegatedResult = delegatedTool === 'previewAbapChange'
       ? { structuredContent: { status: 'preview', plan: { changePlanId: 'plan-1' }, diff: 'diff' } }
@@ -33,6 +36,14 @@ describe('FocusedTaskHandlers', () => {
     if (delegatedTool === 'previewAbapChange') {
       expect((result as any).structuredContent.result.result.plan.changePlanId).toBe('plan-1');
     }
+  });
+
+  it('accepts the old transport help parameter when the canonical one is absent', async () => {
+    const callTool = jest.fn().mockResolvedValue({ structuredContent: { result: {} } });
+    const handlers = new FocusedTaskHandlers(callTool, () => ({}));
+    const objectUrl = '/sap/bc/adt/oo/classes/zcl_test';
+    await handlers.handle('sap', { action: 'transport', params: { objectUrl, operation: 'M' } });
+    expect(callTool).toHaveBeenCalledWith('transportInfo', { objSourceUrl: objectUrl, operation: 'M' });
   });
 
   it('runs a bounded doctor check and reports the next step', async () => {

@@ -2,6 +2,7 @@ import { McpError, ErrorCode } from "../lib/McpErrorCompat.js";
 import { BaseHandler } from './BaseHandler.js';
 import type { ToolDefinition } from '../types/tools.js';
 import { DebuggingMode, DebuggerScope, DebugBreakpoint, DebugSettings } from '../adt/index.js';
+import { isAdtError } from '../adt/AdtException.js';
 import { serializeJsonText } from '../lib/jsonResponse';
 
 export class DebugHandlers extends BaseHandler {
@@ -578,7 +579,7 @@ export class DebugHandlers extends BaseHandler {
     async handleDebuggerStackTrace(args: any): Promise<any> {
         const startTime = performance.now();
         try {
-            const result = await this.readDomain.debuggerStackTrace(args.semanticURIs);
+            const result = await this.adtclient.debuggerStackTrace(args.semanticURIs);
             this.trackRequest(startTime, true);
             return {
                 content: [
@@ -593,6 +594,9 @@ export class DebugHandlers extends BaseHandler {
             };
         } catch (error: any) {
             this.trackRequest(startTime, false);
+            if (isAdtError(error) && error.properties['com.sap.adt.communicationFramework.subType'] === 'noSessionAttached') {
+                throw new McpError(ErrorCode.InvalidRequest, 'No paused debug session is attached to the current SAP ADT session. Attach and pause the debuggee before reading the stack.');
+            }
             throw new McpError(
                 ErrorCode.InternalError,
                 `Failed to get stack trace: ${error.message || 'Unknown error'}`
@@ -603,7 +607,7 @@ export class DebugHandlers extends BaseHandler {
     async handleDebuggerVariables(args: any): Promise<any> {
         const startTime = performance.now();
         try {
-            const result = await this.readDomain.debuggerVariables(args.parents);
+            const result = await this.adtclient.debuggerVariables(args.parents);
             this.trackRequest(startTime, true);
             return {
                 content: [
@@ -628,7 +632,7 @@ export class DebugHandlers extends BaseHandler {
     async handleDebuggerChildVariables(args: any): Promise<any> {
         const startTime = performance.now();
         try {
-            const result = await this.readDomain.debuggerChildVariables(args.parent);
+            const result = await this.adtclient.debuggerChildVariables(args.parent);
             this.trackRequest(startTime, true);
             return {
                 content: [

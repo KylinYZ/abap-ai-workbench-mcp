@@ -81,7 +81,10 @@ function decodeState(raw: unknown): MrtrWireState | undefined {
 
 /** 规范化调用绑定摘要：toolName + 排序后的参数（重试请求必须逐字节一致） */
 export function mrtrCallBinding(toolName: string, args: Record<string, unknown>): string {
-  const canonical = JSON.stringify([toolName, args], Object.keys(args).sort());
+  const canonical = JSON.stringify([toolName, args], (_key, value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+  });
   return createHash('sha256').update(canonical).digest('base64url').slice(0, 24);
 }
 

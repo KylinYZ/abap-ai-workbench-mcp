@@ -1,4 +1,5 @@
 import type { AdtHTTP } from './AdtHTTP'
+import { isAdtError, isHttpError } from './AdtException'
 import { fullParse, xmlArray, xmlNodeAttr, xmlRoot } from './utilities'
 
 /**
@@ -123,9 +124,7 @@ export interface CdsElementInfoResult {
   /** 元素（字段）清单；无元素时为空数组而非 undefined。 */
   elements: CdsElementInfo[]
   /**
-   * 降级说明（可选）：目标系统不支持 v2 结构化端点（仅回退到老版
-   * ddlSource 表示，其中不含元素清单）时，说明原因，避免调用方把
-   * 空清单误读为“该 CDS 没有字段”。
+   * 兼容读取的来源及元数据限制，避免把缺失的注解或字段误当成不存在。
    */
   note?: string
 }
@@ -395,36 +394,60 @@ export async function getCdsElementInfo(
 ): Promise<CdsElementInfoResult> {
   const objectName = normalizeCdsObjectName(input?.objectName, 'getCdsElementInfo')
 
-  // v2 结构化端点优先（含 content>element 元数据）；部分 ADT 系统版本未注册
-  // v2 类型，只接受老版 ddlSource 表示（真机 DEV 系统实测：返回 406 语义的
-  // “message content is not acceptable”，且 VSP 上游同样只发 v2、在此类系统
-  // 不可用）。此处对“内容不可接受”回退到老类型重试一次：老表示无元素清单，
-  // 解析后返回空 elements 并附 note，保证工具在老系统可用且结果不被误读。
+  // Keep the DDL source read first so the fallback only describes an existing DDLS object.
   let body: string
-  let degraded = false
   try {
     body = await requestCdsElementInfo(h, objectName, 'application/vnd.sap.adt.ddic.ddlsources.v2+xml')
   } catch (v2Error) {
-    const v2Message = v2Error instanceof Error ? v2Error.message : String(v2Error)
-    if (!/not acceptable/i.test(v2Message)) {
-      // 非“内容不可接受”的上游错误（403/网络等）原样传播，不包装、不吞掉
-      throw v2Error
-    }
+    if (cdsHttpStatus(v2Error) !== 406) throw v2Error
     body = await requestCdsElementInfo(h, objectName, 'application/vnd.sap.adt.ddlSource+xml')
-    degraded = true
   }
 
+  const parsed = parseCdsElementInfo(body, objectName)
+  if (parsed.elements.length > 0) return parsed
+
+  // ADT discovery advertises this metadata-only resource separately from data preview.
+  let metadata: string
   try {
-    const parsed = parseCdsElementInfo(body, objectName)
-    if (degraded && parsed.elements.length === 0) {
-      parsed.note = 'Target system does not expose the structured ddlsources.v2 representation; element list is unavailable (legacy ddlSource representation carries metadata only).'
-    }
-    return parsed
+    const response = await h.request(`/sap/bc/adt/datapreview/cds/${encodeURIComponent(objectName)}/metadata`, {
+      method: 'GET',
+      headers: { Accept: 'application/vnd.sap.adt.datapreview.table.v1+xml' }
+    })
+    metadata = response.body
   } catch (error) {
-    throw new Error(
-      `CDS element info failed: ${error instanceof Error ? error.message : String(error)}`
-    )
+    if (![404, 405, 406, 501].includes(cdsHttpStatus(error) ?? 0)) throw error
+    return { ...parsed, note: 'The DDL source has no structured fields and the CDS metadata endpoint is unavailable.' }
   }
+
+  const table = parseAdtXmlLenient(metadata)?.tableData
+  const elements: CdsElementInfo[] = []
+  for (const column of xmlArray<{ metadata?: unknown }>(table, 'columns')) {
+    const attr = xmlNodeAttr(column.metadata)
+    const name = attr?.camelCaseName || attr?.name
+    if (!name) continue
+    const type = attr.colType || attr.type
+    elements.push({
+      name: String(name),
+      ...(type ? { type: String(type) } : {}),
+      ...(attr.description ? { description: String(attr.description) } : {}),
+      ...(attr.keyAttribute === true || attr.keyAttribute === 'true' ? { semantics: 'key' } : {})
+    })
+  }
+  if (elements.length === 0) {
+    return { ...parsed, note: 'The DDL source and CDS metadata endpoint did not return a column list.' }
+  }
+  return {
+    ...parsed,
+    viewName: typeof table.cdsEntityName === 'string' && table.cdsEntityName ? table.cdsEntityName : parsed.viewName,
+    elements,
+    note: 'Fields are from ADT CDS column metadata. CDS annotations are unavailable from this endpoint.'
+  }
+}
+
+function cdsHttpStatus(error: unknown): number | undefined {
+  if (isAdtError(error)) return error.err
+  if (isHttpError(error)) return error.status
+  return undefined
 }
 
 /** 以指定 Accept 类型请求 DDL 源表示（v2 结构化或老版元数据）。 */
@@ -454,21 +477,22 @@ function parseCdsElementInfo(body: string, objectName: string): CdsElementInfoRe
   const fieldNodes = elementNodes.length === 0 ? xmlArray<any>(ddlSource, 'field') : []
   const nodes = elementNodes.length > 0 ? elementNodes : fieldNodes
 
-  const elements: CdsElementInfo[] = nodes.map(node => {
+  const elements: CdsElementInfo[] = nodes.flatMap(node => {
     const attr = xmlNodeAttr(node)
+    if (!attr?.name) return []
     // 注解子节点收敛为名值对象；无注解时保持字段缺省（精简输出）
     const annotations: Record<string, string> = {}
     for (const annotation of xmlArray<any>(node, 'annotation')) {
       const annoAttr = xmlNodeAttr(annotation)
       if (annoAttr?.name) annotations[String(annoAttr.name)] = String(annoAttr.value ?? '')
     }
-    return {
-      name: String(attr?.name || ''),
+    return [{
+      name: String(attr.name),
       ...(attr?.type ? { type: String(attr.type) } : {}),
       ...(attr?.description ? { description: String(attr.description) } : {}),
       ...(attr?.semantics ? { semantics: String(attr.semantics) } : {}),
       ...(Object.keys(annotations).length > 0 ? { annotations } : {})
-    }
+    }]
   })
 
   return {

@@ -273,10 +273,8 @@ function normalizeLimit(value: unknown): number {
 }
 
 /**
- * 带排序回退的查询执行（专用 DEV 实测的端点缺陷）：
- * datapreview 对 tbtco 的 WHERE + ORDER BY 组合确定性报错（"DES" is not
- * allowed here——解析器在 WHERE 之后丢弃了 ORDER BY 段的残段），而对 tsp01
- * 同型查询正常。保留原排序，仅在可识别的排序语法拒绝后兼容重试。
+ * 后台作业查询按 SQL 子句和条件分行，避免 ADT 截断长单行。
+ * 旧版端点仍可能拒绝排序语法，保留原有的兼容重试。
  */
 async function runWithOrderFallback(
   runQuery: SpoolJobQueryRunner,
@@ -287,15 +285,25 @@ async function runWithOrderFallback(
   notes: string[],
   stage = 'jobs-main'
 ): Promise<readonly SpoolJobRow[]> {
-  const withOrder = baseSql + (where ? ` WHERE ${where}` : '') + (orderBy ? ` ORDER BY ${orderBy}` : '')
+  const separator = stage.startsWith('jobs-') ? '\n' : ' '
+  const withoutOrder = baseSql + (where ? `${separator}WHERE ${where}` : '')
+  const withOrder = withoutOrder + (orderBy ? `${separator}ORDER BY ${orderBy}` : '')
+  const query = async (sql: string) => {
+    try {
+      return await runDatapreviewStage(runQuery, sql, limit, stage)
+    } catch (error) {
+      if (!sql.includes('\n') || !(error instanceof DatapreviewQueryError) || error.diagnostic.category !== 'SQL_SYNTAX') throw error
+      // Some older ADT releases reject multiline Open SQL.
+      return runDatapreviewStage(runQuery, sql.replace(/\n/g, ' '), limit, stage)
+    }
+  }
   try {
-    return await runDatapreviewStage(runQuery, withOrder, limit, stage)
+    return await query(withOrder)
   } catch (firstError) {
     if (!(firstError instanceof DatapreviewQueryError) || firstError.diagnostic.category !== 'ORDER_SYNTAX' || !orderBy) throw firstError
     if (stage === 'jobs-main') {
       try {
-        const rows = await runDatapreviewStage(runQuery, baseSql + (where ? ` WHERE ${where}` : '')
-          + ' ORDER BY strtdate DESCENDING, strttime DESCENDING', limit, stage)
+        const rows = await query(withoutOrder + `${separator}ORDER BY strtdate DESCENDING, strttime DESCENDING`)
         if (rows.length >= limit) {
           notes.push('Compatibility ordering uses start date/time only. At LIMIT, equally started jobs may be omitted before scheduled-time/name ties are sorted client-side; selection across that tie is degraded.')
         }
@@ -304,8 +312,7 @@ async function runWithOrderFallback(
         if (!(error instanceof DatapreviewQueryError) || error.diagnostic.category !== 'ORDER_SYNTAX') throw error
       }
     }
-    const withoutOrder = baseSql + (where ? ` WHERE ${where}` : '')
-    const rows = await runDatapreviewStage(runQuery, withoutOrder, limit, stage)
+    const rows = await query(withoutOrder)
     if (rows.length >= limit) {
       notes.push('ORDER BY was rejected; rows were sorted client-side over fetched rows. At LIMIT, latest matching selection is not guaranteed.')
     }
@@ -323,9 +330,14 @@ function parseSpoolStamp(raw: string): string | undefined {
 }
 
 /** SAP 日期 + 时间列 → ISO 字符串（VSP parseSAPStamp，jobs.go）。 */
-function parseSapStamp(dateRaw: string, timeRaw: string): string | undefined {
-  const date = parseSpoolStamp(`${dateRaw.trim()}${(timeRaw.trim() + '000000').slice(0, 6)}`)
-  return date
+function parseSapStamp(dateRaw: unknown, timeRaw: string): string | undefined {
+  // Data preview decodes DATS to a UTC Date. Keep the SAP calendar date without a local timezone conversion.
+  if (dateRaw instanceof Date && !Number.isFinite(dateRaw.getTime())) return undefined
+  const date = dateRaw instanceof Date
+    ? dateRaw.toISOString().slice(0, 10).replace(/-/g, '')
+    : String(dateRaw ?? '').trim()
+  if (!/^\d{8}$/.test(date) || date === '00000000') return undefined
+  return parseSpoolStamp(`${date}${(timeRaw.trim() + '000000').slice(0, 6)}`)
 }
 
 /* ==========================================================================
@@ -637,7 +649,7 @@ async function boundedJobSteps(runQuery: SpoolJobQueryRunner, jobs: readonly Job
     const batch = jobs.slice(offset, offset + JOB_KEY_BATCH_SIZE)
     const keys = batch.map(job => ({ JOBNAME: job.name, JOBCOUNT: job.count }))
     const pageSize = batch.length * 20
-    const rows = await runWithOrderFallback(runQuery, select, keys.map(jobKeyPredicate).join(' OR '),
+    const rows = await runWithOrderFallback(runQuery, select, keys.map(jobKeyPredicate).join('\nOR '),
       'jobname, jobcount, stepcount', pageSize, notes, 'jobs-steps')
     collected.push(...rows)
     if (rows.length >= pageSize) notes.push('Step enrichment reached the per-batch row budget (20 rows per selected job); steps may be truncated within that batch.')
@@ -703,16 +715,16 @@ export async function listJobs(runQuery: SpoolJobQueryRunner, input: JobFilterIn
   if (programKeys) {
     for (let offset = 0; offset < programKeys.length; offset += JOB_KEY_BATCH_SIZE) {
       const keys = programKeys.slice(offset, offset + JOB_KEY_BATCH_SIZE).map(jobKeyPredicate)
-      const where = keys.map(key => [...terms, key].join(' AND ')).join(' OR ')
+      const where = keys.map(key => [...terms, key].join('\nAND ')).join('\nOR ')
       rows.push(...await runWithOrderFallback(runQuery, mainSql, where, orderBy, limit, notes))
     }
   } else {
-    rows.push(...await runWithOrderFallback(runQuery, mainSql, terms.join(' AND '), orderBy, limit, notes))
+    rows.push(...await runWithOrderFallback(runQuery, mainSql, terms.join('\nAND '), orderBy, limit, notes))
   }
 
   const jobs: Job[] = (rows ?? []).map(row => {
-    const started = parseSapStamp(cell(row, 'STRTDATE'), cell(row, 'STRTTIME'))
-    const ended = parseSapStamp(cell(row, 'ENDDATE'), cell(row, 'ENDTIME'))
+    const started = parseSapStamp(row.STRTDATE, cell(row, 'STRTTIME'))
+    const ended = parseSapStamp(row.ENDDATE, cell(row, 'ENDTIME'))
     const status = cell(row, 'STATUS')
     const job: Job = {
       name: cell(row, 'JOBNAME'),
@@ -721,8 +733,8 @@ export async function listJobs(runQuery: SpoolJobQueryRunner, input: JobFilterIn
       user: cell(row, 'SDLUNAME'),
       jobClass: cell(row, 'JOBCLASS'),
       periodic: cell(row, 'PERIODIC') === 'X',
-      scheduled: parseSapStamp(cell(row, 'SDLDATE'), cell(row, 'SDLTIME')),
-      released: parseSapStamp(cell(row, 'RELDATE'), cell(row, 'RELTIME')),
+      scheduled: parseSapStamp(row.SDLDATE, cell(row, 'SDLTIME')),
+      released: parseSapStamp(row.RELDATE, cell(row, 'RELTIME')),
       started,
       ended
     }

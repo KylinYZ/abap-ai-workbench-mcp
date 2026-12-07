@@ -26,6 +26,15 @@ describe('CodeAnalysisHandlers source cache integration', () => {
     expect(client.syntaxCheck).not.toHaveBeenCalled();
   });
 
+  it('rejects syntax checks without the ADT source URI before calling SAP', async () => {
+    const client = { syntaxCheck: jest.fn() };
+    const handlers = new CodeAnalysisHandlers(client as unknown as ADTClient);
+
+    await expect(handlers.handleSyntaxCheckCode({ code: 'REPORT ztest.' }))
+      .rejects.toMatchObject({ code: -32602, message: expect.stringContaining('source URI (url)') });
+    expect(client.syntaxCheck).not.toHaveBeenCalled();
+  });
+
   it('maps type hierarchy and enhancement reads to their exact ADT calls', async () => {
     const client = {
       typeHierarchy: jest.fn().mockResolvedValue({ types: [] }),

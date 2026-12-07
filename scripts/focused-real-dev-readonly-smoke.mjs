@@ -50,7 +50,7 @@ try {
   await client.connect(transport);
   const tools = await client.listTools();
   const names = new Set(tools.tools.map(tool => tool.name));
-  assert(names.size >= 90 && names.has('sap') && names.has('sapDoctor'), `focused catalog is available (${names.size} tools, validation extras accepted)`);
+  assert(names.has('sap') && names.has('sapDoctor') && names.has('sapAdvanced'), `compact focused catalog is available (${names.size} tools)`);
 
   const doctor = await call('sapDoctor', {});
   const doctorResult = doctor.result || {};

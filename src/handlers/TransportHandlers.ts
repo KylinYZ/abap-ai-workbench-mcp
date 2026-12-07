@@ -306,6 +306,9 @@ export class TransportHandlers extends BaseHandler {
     }
 
     async handleTransportInfo(args: any): Promise<any> {
+        if (typeof args?.objSourceUrl !== 'string' || !args.objSourceUrl.trim()) {
+            throw new McpError(ErrorCode.InvalidParams, 'transportInfo requires the ADT object source URI (objSourceUrl).');
+        }
         const startTime = performance.now();
         try {
             const transportInfo = await this.readDomain.transportInfo(

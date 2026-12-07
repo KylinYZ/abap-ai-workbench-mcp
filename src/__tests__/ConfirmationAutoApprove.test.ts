@@ -93,8 +93,8 @@ describe('Confirmation auto-approve (SAP_MCP_CONFIRMATION_MODE=auto)', () => {
   });
 
   it.each([
-    ['DEV', undefined, 'native', 'auto', 'dev-default'],
-    ['DEV', '', 'native', 'auto', 'dev-default'],
+    ['DEV', undefined, 'auto', 'auto', 'dev-default'],
+    ['DEV', '', 'auto', 'auto', 'dev-default'],
     ['DEV', 'native', 'native', 'native', 'configured'],
     ['DEV', 'auto', 'auto', 'auto', 'configured'],
     ['QAS', undefined, 'native', 'native', 'global-default'],

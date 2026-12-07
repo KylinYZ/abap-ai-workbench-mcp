@@ -2,7 +2,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const childEnvironment = Object.fromEntries(
-  Object.entries(process.env).filter(([key, value]) => key !== 'SAP_MCP_ENV_FILE' && typeof value === 'string')
+  Object.entries(process.env).filter(([key, value]) => !key.startsWith('SAP_') && !key.startsWith('RFC_') && typeof value === 'string')
 );
 Object.assign(childEnvironment, {
   SAP_URL: 'https://focused-smoke.invalid:44300',
@@ -35,13 +35,15 @@ try {
   const text = helpResponse.content?.find(item => item.type === 'text')?.text || '';
   const payload = JSON.parse(text);
   const actions = payload?.result?.actions || [];
-  // focused=development-workbench 基线 162（0.8.4 基线 154 + getWhereUsedConfig
-  // + TransportCreation/Cleanup 各三工具 + getUsageExamples）；与 ToolCatalogIntegrity.test.ts 对齐
-  const passed = names.length === 162
+  const passed = names.length === 18
     && names.includes('sap')
     && names.includes('sapDoctor')
+    && names.includes('sapAdvanced')
+    && names.includes('sapDebug')
+    && !names.includes('previewRepositoryObjectCreation')
     && actions.some(action => action.action === 'read')
-    && actions.some(action => action.action === 'diagnose');
+    && actions.some(action => action.action === 'diagnose')
+    && actions.some(action => action.action === 'develop');
   process.stdout.write(`${passed ? 'PASS' : 'FAIL'} focused MCP entrypoint: tools=${names.length}, sap=${names.includes('sap')}, sapDoctor=${names.includes('sapDoctor')}, helpActions=${actions.length}\n`);
   if (!passed) process.exitCode = 1;
 } finally {

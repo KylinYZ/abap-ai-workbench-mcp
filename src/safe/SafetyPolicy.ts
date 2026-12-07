@@ -61,28 +61,19 @@ export class SafetyPolicy {
     this.client = String(options.sapClient || '').trim();
     this.sapUser = normalizeSapUser(options.sapUser);
     this.systemRole = String(options.systemRole || '').trim().toUpperCase();
-    this.allowedHosts = csvSet(options.allowedHosts, value => value.toLowerCase());
-    this.allowedClients = csvSet(options.allowedClients);
+    this.allowedHosts = csvSet(options.allowedHosts ?? this.systemHost, value => value.toLowerCase());
+    this.allowedClients = csvSet(options.allowedClients ?? this.client);
     this.allowedNamespaces = [...csvSet(options.allowedNamespaces, value => value.toUpperCase())]
       .sort((left, right) => right.length - left.length);
     this.planTtlMs = parseTtl(options.planTtlSeconds);
     this.auditPath = options.auditPath?.trim() || undefined;
     this.toolProfile = parseToolProfile(options.toolProfile);
     this.allowTextConfirmation = parseBooleanFlag(options.allowTextConfirmation);
-    // 二次确认模式：auto 表示部署者显式授权 AI 全权执行受控写入（跳过人工确认），
-    // 属服务器部署级授权锚点；工具调用方永远无法通过参数自行跳过确认。
-    this.confirmationMode = parseConfirmationMode(options.confirmationMode);
+    this.confirmationMode = parseConfirmationMode(options.confirmationMode, this.systemRole);
     this.confirmationAutoApprove = this.confirmationMode === 'auto';
-    if (options.confirmationMode) {
-      this.codeChangeConfirmationSource = 'configured';
-      this.codeChangeConfirmationMode = this.confirmationMode;
-    } else if (this.systemRole === 'DEV') {
-      this.codeChangeConfirmationSource = 'dev-default';
-      this.codeChangeConfirmationMode = 'auto';
-    } else {
-      this.codeChangeConfirmationSource = 'global-default';
-      this.codeChangeConfirmationMode = this.confirmationMode;
-    }
+    this.codeChangeConfirmationMode = this.confirmationMode;
+    this.codeChangeConfirmationSource = options.confirmationMode ? 'configured'
+      : this.systemRole === 'DEV' ? 'dev-default' : 'global-default';
     const configuredDebugUsers = csvSet(options.allowedDebugUsers, normalizeSapUser);
     this.allowedDebugUsers = configuredDebugUsers.size > 0
       ? configuredDebugUsers
@@ -254,12 +245,14 @@ export class SafetyPolicy {
 
 /**
  * 解析 SAP_MCP_CONFIRMATION_MODE（严格枚举，fail-closed）：
- * 未配置默认 native 保持现状；非法值启动即抛错并点名变量。
+ * DEV 未配置时默认 auto。其他角色保留 native，避免目标环境识别缺失时自动执行写操作。
+ * 非法值启动即抛错并点名变量。
  */
-export function parseConfirmationMode(value?: string): ConfirmationPolicyMode {
-  const normalized = String(value || 'native').trim().toLowerCase();
+export function parseConfirmationMode(value?: string, systemRole?: string): ConfirmationPolicyMode {
+  const fallback = String(systemRole || '').trim().toUpperCase() === 'DEV' ? 'auto' : 'native';
+  const normalized = String(value || fallback).trim().toLowerCase();
   if (normalized === 'native' || normalized === 'auto') return normalized;
-  throw new Error(`Unsupported SAP_MCP_CONFIRMATION_MODE '${normalized}'. Use native (default, requires manual confirmation) or auto (skip manual confirmation, DEV only).`);
+  throw new Error(`Unsupported SAP_MCP_CONFIRMATION_MODE '${normalized}'. Use native (manual confirmation) or auto (DEV only).`);
 }
 
 export function parseToolProfile(value?: string): ToolProfile {

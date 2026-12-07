@@ -74,14 +74,30 @@ export class AxiosHttpClient implements HttpClient {
   private axios: Axios
   constructor(
     private baseURL: string,
-    private config?: ClientOptions
+    private config?: ClientOptions,
+    private sapClient?: string
   ) {
     const conf = toAxiosConfig({ ...config })
-    this.axios = axios.create({ ...conf, baseURL })
+    this.axios = axios.create({ ...conf, baseURL, ...(config?.restrictToConfiguredTarget && { maxRedirects: 0 }) })
   }
   async request(options: HttpClientOptions): Promise<HttpClientResponse> {
     try {
       const config = toAxiosConfig(options)
+      if (this.config?.restrictToConfiguredTarget) {
+        const target = new URL(config.url ?? '', this.baseURL)
+        if (target.origin !== new URL(this.baseURL).origin || target.username || target.password) {
+          throw new Error('ADT request does not match the configured SAP system origin')
+        }
+        const clients = [...target.searchParams].filter(([key]) => key.toLowerCase() === 'sap-client')
+        const queryClient = Object.entries(options.qs ?? {}).filter(([key]) => key.toLowerCase() === 'sap-client')
+        if ([...clients, ...queryClient].some(([, client]) => client !== this.sapClient)) {
+          throw new Error('ADT request does not match the configured SAP client')
+        }
+        config.url = target.href
+        if (!target.searchParams.has('sap-client')) {
+          config.params = { ...config.params, 'sap-client': this.sapClient }
+        }
+      }
       const raw = await this.axios.request(config)
       return axiosRespToHttp(raw)
     } catch (error) {

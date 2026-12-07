@@ -24,6 +24,18 @@ describe('SafetyPolicy', () => {
     expect(policy.allowTextConfirmation).toBe(false);
   });
 
+  it('derives host and client boundaries from the configured target by default', () => {
+    const policy = new SafetyPolicy({ ...validOptions, allowedHosts: undefined, allowedClients: undefined });
+    expect(() => policy.assertReadAllowed('z_test_program')).not.toThrow();
+    expect(policy.allowedHosts).toEqual(new Set(['dev.example.com']));
+    expect(policy.allowedClients).toEqual(new Set(['100']));
+  });
+
+  it('preserves an explicit empty legacy allow-list', () => {
+    const policy = new SafetyPolicy({ ...validOptions, allowedHosts: '' });
+    expect(() => policy.assertMutationAllowed('Z_TEST_PROGRAM')).toThrow('SAP_MCP_ALLOWED_HOSTS');
+  });
+
   it('enables text confirmation fallback only for an explicit true value', () => {
     expect(new SafetyPolicy({ ...validOptions, allowTextConfirmation: 'true' }).allowTextConfirmation).toBe(true);
     expect(new SafetyPolicy({ ...validOptions, allowTextConfirmation: 'false' }).allowTextConfirmation).toBe(false);
@@ -166,11 +178,12 @@ describe('SafetyPolicy', () => {
   });
 
   describe('confirmation mode (SAP_MCP_CONFIRMATION_MODE)', () => {
-    it('defaults to native confirmation and never auto-approves', () => {
+    it('defaults to auto confirmation for DEV', () => {
       const policy = new SafetyPolicy(validOptions);
-      expect(policy.confirmationMode).toBe('native');
-      expect(policy.confirmationAutoApprove).toBe(false);
-      expect(parseConfirmationMode()).toBe('native');
+      expect(policy.confirmationMode).toBe('auto');
+      expect(policy.confirmationAutoApprove).toBe(true);
+      expect(parseConfirmationMode(undefined, 'DEV')).toBe('auto');
+      expect(parseConfirmationMode(undefined, 'QAS')).toBe('native');
       expect(parseConfirmationMode('native')).toBe('native');
     });
 

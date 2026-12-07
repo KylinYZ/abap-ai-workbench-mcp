@@ -296,6 +296,9 @@ export class CodeAnalysisHandlers extends BaseHandler {
         }
     }
     async handleSyntaxCheckCode(args: any): Promise<any> {
+        if (typeof args?.url !== 'string' || !args.url.trim()) {
+            throw new McpError(ErrorCode.InvalidParams, 'syntaxCheckCode requires the ADT source URI (url). For ABAP source, also pass the main object URI (mainUrl).');
+        }
         // Reuse the source cached by getObjectSource/setObjectSource for this
         // URL when the caller does not pass it explicitly (issue #2). Resolved
         // before the try so a missing-source error keeps its InvalidParams code.
