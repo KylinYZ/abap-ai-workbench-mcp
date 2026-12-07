@@ -89,14 +89,25 @@ export class DebugConfirmation {
   }
 
   private async elicit(params: ElicitRequestFormParams, timeoutMs: number): Promise<ElicitResult> {
+    // MRTR returns or throws ConfirmationRequiredError immediately. This deadline
+    // only bounds ports that actually wait for input, before any work is dispatched.
+    // The port cannot cancel transport I/O, but late replies cannot start work.
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      return await this.options.elicitInput(params, timeoutMs);
+      return await Promise.race([
+        this.options.elicitInput(params, timeoutMs),
+        new Promise<ElicitResult>(resolve => {
+          timer = setTimeout(() => resolve({ action: 'cancel' }), timeoutMs);
+        })
+      ]);
     } catch (error) {
       if (error instanceof ConfirmationRequiredError) throw error;
       if (error instanceof McpError && error.code === ErrorCode.RequestTimeout) {
         return { action: 'cancel' };
       }
       throw new SafeAbapError('POLICY_DENIED', 'confirmation', `The client confirmation dialog failed: ${errorMessage(error)}`);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
   }
 
@@ -133,10 +144,8 @@ function confirmationSchema(applyTitle: string): ElicitRequestFormParams['reques
       decision: {
         type: 'string',
         title: '请选择操作',
-        oneOf: [
-          { const: 'apply', title: applyTitle },
-          { const: 'cancel', title: '取消' }
-        ]
+        description: `选择 apply ${applyTitle}，或选择 cancel 取消。`,
+        enum: ['apply', 'cancel']
       }
     },
     required: ['decision']

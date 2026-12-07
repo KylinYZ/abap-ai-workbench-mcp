@@ -100,10 +100,8 @@ function confirmationForm(plan: ObjectActivationPlanView): ElicitRequestFormPara
         decision: {
           type: 'string',
           title: '请选择操作',
-          oneOf: [
-            { const: 'activate', title: '激活一次此计划中的未激活对象' },
-            { const: 'cancel', title: '取消' }
-          ]
+          description: '选择 activate 激活一次此计划中的未激活对象，或选择 cancel 取消。',
+          enum: ['activate', 'cancel']
         }
       },
       required: ['decision']

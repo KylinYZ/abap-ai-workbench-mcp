@@ -81,10 +81,8 @@ function confirmationForm(plan: QualityCheckPlanView): ElicitRequestFormParams {
         decision: {
           type: 'string',
           title: '请选择操作',
-          oneOf: [
-            { const: 'run', title: '执行一次此质量检查计划' },
-            { const: 'cancel', title: '取消' }
-          ]
+          description: '选择 run 执行一次此质量检查计划，或选择 cancel 取消。',
+          enum: ['run', 'cancel']
         }
       },
       required: ['decision']
