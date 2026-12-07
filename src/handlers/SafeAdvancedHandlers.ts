@@ -6,9 +6,10 @@ import {
 } from '../safe/AdvancedOperationConfirmation.js';
 import type { AdvancedOperationPreviewResult } from '../safe/advancedTypes.js';
 import type { ToolDefinition, ToolSchemaProperty } from '../types/tools.js';
+import type { TableAppendPrecheckResult } from '../safe/adapters/DatabaseTableAppendPrecheck.js';
 
 export interface SafeAdvancedWorkflowPort extends AdvancedOperationStatusReader {
-  previewDdicPropertyChange(args: Record<string, unknown>): Promise<AdvancedOperationPreviewResult>;
+  previewDdicPropertyChange(args: Record<string, unknown>): Promise<AdvancedOperationPreviewResult | TableAppendPrecheckResult>;
   previewPackageChange(args: Record<string, unknown>): Promise<AdvancedOperationPreviewResult>;
   previewRapOperation(args: Record<string, unknown>): Promise<AdvancedOperationPreviewResult>;
 }
@@ -40,7 +41,7 @@ export class SafeAdvancedHandlers {
     return [
       safeTool(
         'previewDdicPropertyChange',
-        'Preview one bounded DEV domain, data element, or text element change without locking or writing SAP.',
+        'Preview one bounded DEV domain, data element, or text element change. APPEND_DATABASE_TABLE_FIELDS returns read-only precheck evidence and unsupported until an existing-table write contract is verified.',
         ddicPreviewSchema(),
         true,
         false
@@ -102,7 +103,23 @@ export class SafeAdvancedHandlers {
     }
   }
 
-  private renderPreview(preview: AdvancedOperationPreviewResult): Record<string, unknown> {
+  private renderPreview(preview: AdvancedOperationPreviewResult | TableAppendPrecheckResult): Record<string, unknown> {
+    if (preview.status === 'unsupported') {
+      const blocked: TableAppendPrecheckResult = {
+        status: 'unsupported', operationKind: 'APPEND_DATABASE_TABLE_FIELDS',
+        executable: false, blocked: true, confirmationRequired: false,
+        target: preview.target, requestedFields: preview.requestedFields, evidence: preview.evidence,
+        blockers: preview.blockers, requiredEvidence: preview.requiredEvidence, nextStep: preview.nextStep
+      };
+      return {
+        content: [{ type: 'text', text: [
+          `Table append ${preview.target.objectName} is unsupported.`,
+          ...preview.blockers.map(issue => `${issue.stage} / ${issue.code} — ${issue.message}`),
+          preview.nextStep
+        ].join('\n') }],
+        structuredContent: blocked
+      };
+    }
     const plan = preview.plan;
     const safePreview: AdvancedOperationPreviewResult = {
       status: 'preview',
@@ -170,12 +187,30 @@ function ddicPreviewSchema(): ToolDefinition['inputSchema'] {
         type: 'object',
         additionalProperties: false,
         properties: {
-          kind: { type: 'string', enum: ['SET_DOMAIN_PROPERTIES', 'SET_DATA_ELEMENT_PROPERTIES', 'SET_TEXT_ELEMENTS'] },
+          kind: { type: 'string', enum: ['SET_DOMAIN_PROPERTIES', 'SET_DATA_ELEMENT_PROPERTIES', 'SET_TEXT_ELEMENTS', 'APPEND_DATABASE_TABLE_FIELDS'] },
           objectName: { type: 'string', minLength: 1, maxLength: 255 },
           objectType: { type: 'string', enum: ['PROGRAM', 'CLASS', 'FUNCTION_GROUP'], optional: true },
           transportRequest: { type: 'string', minLength: 10, maxLength: 10 },
           properties: ddicPropertiesSchema(),
           metaData: ddicMetadataSchema(),
+          fields: {
+            type: 'array', minItems: 1, maxItems: 50, optional: true,
+            description: 'Read-only existing-table append precheck. Existing-table write and data-preservation acceptance evidence is required before apply can be enabled.',
+            items: {
+              type: 'object', additionalProperties: false,
+              properties: {
+                name: { type: 'string', minLength: 1, maxLength: 30 },
+                type: { type: 'string', minLength: 1, maxLength: 64 },
+                length: { type: 'number', minimum: 0, maximum: 100000, optional: true },
+                decimals: { type: 'number', minimum: 0, maximum: 100, optional: true },
+                key: { type: 'boolean', description: 'Only false is supported.', optional: true },
+                notNull: { type: 'boolean', description: 'Only false is supported pending initial-value semantics verification.', optional: true },
+                description: { type: 'string', maxLength: 120, optional: true },
+                referenceField: { type: 'string', minLength: 1, maxLength: 30, optional: true }
+              },
+              required: ['name', 'type']
+            }
+          },
           category: { type: 'string', enum: ['symbols', 'selections', 'headings'], optional: true },
           elements: {
             type: 'array', maxItems: 500, optional: true,

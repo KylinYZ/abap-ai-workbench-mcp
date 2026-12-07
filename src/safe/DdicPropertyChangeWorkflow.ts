@@ -35,12 +35,13 @@ import {
 } from './advancedWorkflowTools.js';
 import { SafeAbapError, errorMessage } from './errors.js';
 import { normalizeObjectName, SafetyPolicy } from './SafetyPolicy.js';
+import { DatabaseTableAppendPrecheck, type TableAppendReadClient, type TableAppendPrecheckResult } from './adapters/DatabaseTableAppendPrecheck.js';
 
 type DdicPayload = Extract<AdvancedOperationPayload, {
   kind: 'SET_DOMAIN_PROPERTIES' | 'SET_DATA_ELEMENT_PROPERTIES' | 'SET_TEXT_ELEMENTS';
 }>;
 
-interface DdicWorkflowClient extends AdvancedTransportClient {
+interface DdicWorkflowClient extends AdvancedTransportClient, TableAppendReadClient {
   searchObject(query: string, objType?: string, max?: number): Promise<SearchResult[]>;
   getDomainProperties(url: string, version?: 'active' | 'inactive' | 'workingArea'): Promise<{ metaData: DomainMetaData; properties: DomainProperties }>;
   setDomainProperties(url: string, properties: DomainProperties, metaData: DomainMetaData, lockHandle: string, transport?: string): Promise<void>;
@@ -69,7 +70,10 @@ export class DdicPropertyChangeWorkflow {
     private readonly audit: AdvancedAuditSink
   ) {}
 
-  async preview(args: Record<string, unknown>): Promise<AdvancedOperationPreviewResult> {
+  async preview(args: Record<string, unknown>): Promise<AdvancedOperationPreviewResult | TableAppendPrecheckResult> {
+    if ((args.operation as Record<string, unknown> | undefined)?.kind === 'APPEND_DATABASE_TABLE_FIELDS') {
+      return new DatabaseTableAppendPrecheck(this.client, this.policy).precheck(args);
+    }
     const operation = parseOperation(args);
     const objectName = normalizeObjectName(String(operation.objectName || ''));
     assertAdvancedMutationAllowed(this.policy, objectName);

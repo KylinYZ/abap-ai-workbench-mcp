@@ -69,6 +69,7 @@ describe('DdicPropertyChangeWorkflow', () => {
   it('previews without locking or writing and applies one confirmed setter', async () => {
     const test = harness();
     const preview = await test.workflow.preview(test.previewInput);
+    if (preview.status !== 'preview') throw new Error('Expected an executable DDIC preview.');
     expect(preview.plan).toMatchObject({ operationKind: 'SET_DOMAIN_PROPERTIES', status: 'PREVIEWED', rollbackSupported: true });
     expect(preview.plan.inputSummary.changedFields).toEqual(expect.arrayContaining(['metaData.description', 'properties.outputInformation.lowercase']));
     expect(test.client.lock).not.toHaveBeenCalled();
