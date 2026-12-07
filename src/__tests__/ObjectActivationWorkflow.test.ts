@@ -13,10 +13,12 @@ import { ObjectActivationPlanStore } from '../safe/ObjectActivationPlanStore';
 import { ObjectActivationWorkflow } from '../safe/ObjectActivationWorkflow';
 import type { InactiveObjectRecord } from '../adt/index.js';
 import type { ObjectActivationPreviewResult, PreviewObjectActivationInput } from '../safe/objectActivationTypes.js';
-import { inactiveObjects } from '../adt/api/activate';
+import { inactiveObjects, InactiveObjectFeedDecodeError } from '../adt/api/activate';
+import { SafeAbapError } from '../safe/errors';
 import type { AdtHTTP } from '../adt/AdtHTTP';
 import { syntheticInactiveObjectsXml } from './fixtures/inactiveObjects';
 import { SafeActivationHandlers } from '../handlers/SafeActivationHandlers';
+import { parseOfflineActivation } from './fixtures/activation';
 
 /**
  * preview 并收窄类型：只有 status='preview' 才返回 plan 视图，
@@ -343,6 +345,80 @@ describe('ObjectActivationWorkflow', () => {
     expect(test.client.activate).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['<broken>private-source', 'INVALID_XML'],
+    ['<foreign>private-source</foreign>', 'INVALID_FEED_SCHEMA'],
+    [syntheticInactiveObjectsXml.replace('<ioc:inactiveObjects ', '<ioc:inactiveObjects truncated="true" '), 'INCOMPLETE_FEED']
+  ])('returns real decode diagnostics through the preview entry (%#)', async (body, category) => {
+    const http = { request: jest.fn().mockResolvedValue({ body }) };
+    const test = setup({ inactiveObjects: jest.fn(() => inactiveObjects(http as unknown as AdtHTTP)) });
+    const failure = await test.workflow.preview({}).catch(error => error);
+    expect(failure).toBeInstanceOf(SafeAbapError);
+    expect(failure.toResponse()).toMatchObject({ error: {
+      code: 'VALIDATION_FAILED', stage: 'PREVIEW', details: { diagnostic: {
+        stage: 'PREVIEW', operation: 'decodeInactiveObjects', category,
+        endpoint: '/sap/bc/adt/activation/inactiveobjects'
+      } }
+    } });
+    expect(JSON.stringify(failure.toResponse())).not.toContain('private-source');
+    expect(test.client.activate).not.toHaveBeenCalled();
+    expect(() => test.workflow.status('activation-1')).toThrow();
+  });
+
+  it('bounds and sanitizes feed read diagnostics while preserving status and safe backend codes', async () => {
+    const error = Object.assign(new Error('password=secret ' + 'private-source'.repeat(5000)), {
+      response: { status: 403, body: 'cookie=secret', data: { message: 'Authorization: secret' } }, code: 'arbitrary-secret'
+    });
+    const test = setup({ inactiveObjects: jest.fn().mockRejectedValue(error) });
+    const failure = await test.workflow.preview({}).catch(error => error);
+    expect(failure.details).toEqual({ diagnostic: {
+      stage: 'PREVIEW', operation: 'readInactiveObjects', endpoint: '/sap/bc/adt/activation/inactiveobjects',
+      category: 'AUTHORIZATION_DENIED', httpStatus: 403
+    } });
+    expect(JSON.stringify(failure.toResponse()).length).toBeLessThan(1500);
+    expect(JSON.stringify(failure.toResponse())).not.toMatch(/secret|private-source/);
+  });
+
+  it.each(['read', 'decode'])('reports DRIFT_CHECK for a %s failure before dispatch', async kind => {
+    const test = setup();
+    await expectPreview(test.workflow, { objectNames: ['ZCL_ALPHA'] });
+    const failure = kind === 'decode'
+      ? new InactiveObjectFeedDecodeError('INVALID_XML', 'Malformed XML')
+      : Object.assign(new Error('timeout secret'), { code: 'ETIMEDOUT' });
+    test.client.inactiveObjects.mockRejectedValue(failure);
+    await expect(test.workflow.apply('activation-1')).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED', stage: 'DRIFT_CHECK', details: { diagnostic: {
+        stage: 'DRIFT_CHECK', category: kind === 'decode' ? 'INVALID_XML' : 'TIMEOUT',
+        endpoint: '/sap/bc/adt/activation/inactiveobjects'
+      } }
+    });
+    expect(test.client.activate).not.toHaveBeenCalled();
+    expect(test.workflow.status('activation-1')).toMatchObject({ status: 'FAILED', primaryError: { stage: 'DRIFT_CHECK' } });
+  });
+
+  it('preserves an underlying SafeAbapError during feed reads', async () => {
+    const failure = new SafeAbapError('POLICY_DENIED', 'read-policy', 'Read denied.');
+    const test = setup({ inactiveObjects: jest.fn().mockRejectedValue(failure) });
+    await expect(test.workflow.preview({})).rejects.toBe(failure);
+  });
+
+  it.each(['read', 'decode', 'safe'])('keeps post-write %s failures unknown and exposes only workflow diagnostics', async kind => {
+    const test = setup({ activate: jest.fn().mockResolvedValue(activationSuccess) });
+    await expectPreview(test.workflow, { objectNames: ['ZCL_ALPHA'] });
+    test.client.inactiveObjects.mockResolvedValueOnce(inactiveRecords());
+    const failure = kind === 'decode' ? new InactiveObjectFeedDecodeError('INVALID_FEED_SCHEMA', 'Invalid schema')
+      : kind === 'safe' ? new SafeAbapError('VALIDATION_FAILED', 'VERIFY', 'Failure', { secret: 'private-source', diagnostic: { secret: 'private-source' } })
+        : Object.assign(new Error('private-source'), { code: 'ECONNRESET' });
+    test.client.inactiveObjects.mockRejectedValue(failure);
+    const result = await test.workflow.apply('activation-1').catch(error => error);
+    expect(result).toMatchObject({ code: 'UNKNOWN_OUTCOME', stage: 'VERIFY', details: { plan: { status: 'UNKNOWN_OUTCOME' } } });
+    if (kind === 'safe') expect(result.details).not.toHaveProperty('diagnostic');
+    else expect(result.details.diagnostic).toMatchObject({ stage: 'VERIFY', category: kind === 'decode' ? 'INVALID_FEED_SCHEMA' : 'CONNECTION_INTERRUPTED' });
+    expect(JSON.stringify(result.toResponse())).not.toContain('private-source');
+    await expect(test.workflow.apply('activation-1')).rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
+    expect(test.client.activate).toHaveBeenCalledTimes(1);
+  });
+
   it('consumes the plan before asynchronous drift checks so concurrent apply cannot dispatch twice', async () => {
     const test = setup();
     await expectPreview(test.workflow, { objectNames: ['ZCL_ALPHA'] });
@@ -415,6 +491,39 @@ describe('ObjectActivationWorkflow', () => {
     expect(status).toMatchObject({ structuredContent: { plan: { status: 'SUCCEEDED' } } });
   });
 
+  it('previews and verifies typed current-user objects from placeholder XML through the handler', async () => {
+    const body = syntheticInactiveObjectsXml
+      .replace(/(<\/ioc:object>)(?!\s*<ioc:transport)/g, '$1<ioc:transport/>')
+      .replace('<ioc:entry>\n    <ioc:transport', '<ioc:entry><ioc:object/>\n    <ioc:transport');
+    const http = { request: jest.fn().mockResolvedValue({ body }) };
+    const test = setup({
+      inactiveObjects: jest.fn(() => inactiveObjects(http as unknown as AdtHTTP)),
+      activate: jest.fn().mockImplementation(async () => {
+        http.request.mockResolvedValue({ body: '<ioc:inactiveObjects xmlns:ioc="http://www.sap.com/adt/activation/inactiveobjects"/>' });
+        return activationSuccess;
+      })
+    });
+    test.clock.now = Date.now();
+    const handlers = new SafeActivationHandlers(test.workflow, {
+      supportsFormElicitation: () => true,
+      elicitInput: jest.fn().mockResolvedValue({ action: 'accept', content: { decision: 'activate' } }),
+      applyConfirmed: (id, mode) => test.workflow.apply(id, mode)
+    });
+    const transport = await handlers.handle('previewObjectActivation', { objectNames: ['S4HK900009'] });
+    expect(transport).toMatchObject({ structuredContent: {
+      status: 'no_inactive_objects', diagnostics: { excludedObjects: [expect.objectContaining({ recordKind: 'transport', reasons: [{ code: 'TRANSPORT_ONLY', message: expect.any(String) }] })] }
+    } });
+    const preview = await handlers.handle('previewObjectActivation', { objectNames: ['ZPROG_OK'], objectType: 'PROG/P' });
+    expect(preview).toMatchObject({ structuredContent: { status: 'preview', plan: { objects: [expect.objectContaining({ objectName: 'ZPROG_OK', objectType: 'PROG/P' })] } } });
+    await expect(handlers.handle('applyObjectActivation', { activationPlanId: 'activation-1' }))
+      .resolves.toMatchObject({ plan: { status: 'SUCCEEDED', result: { verification: 'inactive-feed-clear' } } });
+    expect(test.client.activate).toHaveBeenCalledTimes(1);
+    expect(test.client.activate).toHaveBeenCalledWith([{
+      'adtcore:name': 'ZPROG_OK', 'adtcore:type': 'PROG/P',
+      'adtcore:uri': '/sap/bc/adt/programs/programs/zprog_ok', 'adtcore:parentUri': '/sap/bc/adt/packages/zpkg'
+    }], true);
+  });
+
   it('returns no_inactive_objects without creating a plan when nothing is inactive', async () => {
     const test = setup({ inactiveObjects: jest.fn().mockResolvedValue([]) });
     const result = await test.workflow.preview({});
@@ -439,14 +548,10 @@ describe('ObjectActivationWorkflow', () => {
     expect(result.status).toBe('no_inactive_objects');
     expect(result.diagnostics).toMatchObject({
       rawRecordCount: 8, matchingRecordCount: 8, candidateCount: 0,
-      excludedCount: 6, notFoundObjectNames: ['ZPROG_MISSING'], truncated: false
+      excludedCount: 5, notFoundObjectNames: ['ZPROG_MISSING'], truncated: false
     });
     const excluded = result.diagnostics!.excludedObjects;
     expect(excluded).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        objectName: 'ZPROG_NO_PARENT',
-        reasons: [{ code: 'MISSING_TYPED_REFERENCE', message: expect.stringContaining('adtcore:parentUri') }]
-      }),
       expect.objectContaining({ objectName: 'ZPROG_DELETED', reasons: [{ code: 'DELETED', message: expect.any(String) }] }),
       expect.objectContaining({ objectName: 'ZPROG_FOREIGN', reasons: [{ code: 'OWNER_MISMATCH', message: expect.any(String) }] }),
       expect.objectContaining({ objectName: 'ZPROG_NO_OWNER', reasons: [{ code: 'OWNER_UNKNOWN', message: expect.any(String) }] }),
@@ -460,16 +565,16 @@ describe('ObjectActivationWorkflow', () => {
   });
 
   it('explains an excluded target without claiming it was absent or creating a plan', async () => {
-    const record = inactiveRecords()[0];
-    delete (record.object as Partial<NonNullable<InactiveObjectRecord['object']>>)['adtcore:parentUri'];
-    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue([record]) });
+    const records = classTree();
+    delete (records[1].object as Partial<NonNullable<InactiveObjectRecord['object']>>)['adtcore:parentUri'];
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue(records) });
     const result = await test.workflow.preview({ objectNames: ['ZCL_ALPHA'] });
     expect(result).toMatchObject({
       status: 'no_inactive_objects', confirmationRequired: false,
       diagnostics: {
-        matchingRecordCount: 1, candidateCount: 0, excludedCount: 1, notFoundObjectNames: [],
+        matchingRecordCount: 4, candidateCount: 0, excludedCount: 1, notFoundObjectNames: [],
         excludedObjects: [{
-          objectName: 'ZCL_ALPHA',
+          objectName: 'ZCL_ALPHA_DEFINITIONS',
           reasons: [{ code: 'MISSING_TYPED_REFERENCE', message: expect.stringContaining('parentUri') }]
         }]
       }
@@ -488,6 +593,110 @@ describe('ObjectActivationWorkflow', () => {
         excludedObjects: [], notFoundObjectNames: ['ZCL_ALPHA_INCLUDE']
       }
     });
+  });
+
+  it('allows a positively verified exact root without parentUri and preserves supplied child references', async () => {
+    const records = classTree();
+    delete (records[0].object as Partial<NonNullable<InactiveObjectRecord['object']>>)['adtcore:parentUri'];
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue(records) });
+    const result = await expectPreview(test.workflow, { objectNames: ['ZCL_ALPHA'], objectType: 'CLAS/OC' });
+    expect(result.plan.objects).toHaveLength(4);
+    await test.workflow.apply('activation-1');
+    const submitted = test.client.activate.mock.calls[0][0];
+    expect(submitted[0]).toEqual({
+      'adtcore:uri': '/sap/bc/adt/oo/classes/zcl_alpha',
+      'adtcore:type': 'CLAS/OC',
+      'adtcore:name': 'ZCL_ALPHA',
+      'adtcore:parentUri': ''
+    });
+    expect(submitted[1]['adtcore:parentUri']).toBeDefined();
+  });
+
+  it.each([
+    ['PROG/P', '/sap/bc/adt/programs/programs/zroot'],
+    ['CLAS/OC', '/sap/bc/adt/oo/classes/zroot'],
+    ['INTF/OI', '/sap/bc/adt/oo/interfaces/zroot'],
+    ['DTEL/DE', '/sap/bc/adt/ddic/dataelements/zroot'],
+    ['DDLS/DF', '/sap/bc/adt/ddic/ddl/sources/zroot']
+  ])('accepts an exact canonical %s root without a parent through preview and apply', async (objectType, uri) => {
+    const record = inactiveRecords()[0];
+    Object.assign(record.object!, { 'adtcore:name': 'ZROOT', 'adtcore:type': objectType, 'adtcore:uri': uri });
+    delete (record.object as Partial<NonNullable<InactiveObjectRecord['object']>>)['adtcore:parentUri'];
+    const searchObject = jest.fn().mockResolvedValue([record.object]);
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue([record]), searchObject });
+    const result = await expectPreview(test.workflow, { objectNames: ['ZROOT'], objectType });
+    expect(result.plan.objects).toEqual([expect.objectContaining({ objectName: 'ZROOT', parentUri: '' })]);
+    await expect(test.workflow.apply('activation-1')).resolves.toMatchObject({
+      plan: { status: 'SUCCEEDED', result: { verification: 'inactive-feed-clear' } }
+    });
+  });
+
+  it.each([
+    ['CLAS/OC', '/sap/bc/adt/oo/classes/zroot/methods/run'],
+    ['CLAS/OC', '/sap/bc/adt/oo/classes/zother'],
+    ['CLAS/OC', '/sap/bc/adt/programs/programs/zroot'],
+    ['FUGR/F', '/sap/bc/adt/functions/groups/zroot'],
+    ['DTEL/DE', '/sap/bc/adt/ddic/dataelements/zother'],
+    ['DTEL/DE', '/sap/bc/adt/ddic/ddl/sources/zroot'],
+    ['DTEL/DE', '/sap/bc/adt/ddic/dataelements/zroot/source/main'],
+    ['DDLS/DF', '/sap/bc/adt/ddic/dataelements/zroot'],
+    ['DDLS/DF', '/sap/bc/adt/ddic/ddl/sources/zroot/source/main']
+  ])('requires parent proof for a noncanonical or unsupported root %s %s', async (objectType, uri) => {
+    const record = inactiveRecords()[0];
+    Object.assign(record.object!, { 'adtcore:name': 'ZROOT', 'adtcore:type': objectType, 'adtcore:uri': uri });
+    delete (record.object as Partial<NonNullable<InactiveObjectRecord['object']>>)['adtcore:parentUri'];
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue([record]), searchObject: jest.fn().mockResolvedValue([record.object]) });
+    await expect(test.workflow.preview({ objectNames: ['ZROOT'], objectType })).resolves.toMatchObject({
+      status: 'no_inactive_objects', diagnostics: { targetIssues: [{ code: 'INCOMPLETE_OBJECT_TREE' }] }
+    });
+    expect(test.client.activate).not.toHaveBeenCalled();
+  });
+
+  it('keeps an unrelated same-name canonical root outside the explicitly typed target scope', async () => {
+    const root = inactiveRecords()[0];
+    delete (root.object as Partial<NonNullable<InactiveObjectRecord['object']>>)['adtcore:parentUri'];
+    const unrelated: InactiveObjectRecord = { object: {
+      ...root.object!, 'adtcore:type': 'PROG/P', 'adtcore:uri': '/sap/bc/adt/programs/programs/zcl_alpha'
+    } };
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue([root, unrelated]) });
+    const result = await expectPreview(test.workflow, { objectNames: ['ZCL_ALPHA'], objectType: 'CLAS/OC' });
+    expect(result.plan.objects).toHaveLength(1);
+    expect(result.plan.objects[0].objectType).toBe('CLAS/OC');
+    test.client.inactiveObjects.mockResolvedValue([root, { object: { ...unrelated.object!, user: 'OTHERUSER' } }]);
+    await expect(test.workflow.apply('activation-1')).resolves.toMatchObject({ plan: { status: 'SUCCEEDED' } });
+  });
+
+  it('rejects a newly orphaned descendant during drift checking before activation', async () => {
+    const records = classTree();
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue(records) });
+    await expectPreview(test.workflow, { objectNames: ['ZCL_ALPHA'] });
+    delete (records[1].object as Partial<NonNullable<InactiveObjectRecord['object']>>)['adtcore:parentUri'];
+    await expect(test.workflow.apply('activation-1')).rejects.toMatchObject({ code: 'STATE_DRIFT', stage: 'DRIFT_CHECK' });
+    expect(test.client.activate).not.toHaveBeenCalled();
+  });
+
+  it('keeps parentless roots ineligible for unfiltered activation', async () => {
+    const record = inactiveRecords()[0];
+    delete (record.object as Partial<NonNullable<InactiveObjectRecord['object']>>)['adtcore:parentUri'];
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue([record]) });
+    await expect(test.workflow.preview({})).resolves.toMatchObject({ status: 'no_inactive_objects' });
+  });
+
+  it.each([
+    { objectType: undefined, uri: '/sap/bc/adt/oo/classes/zcl_alpha/other', issue: 'INCOMPLETE_OBJECT_TREE' },
+    { objectType: 'CLAS/OC', uri: '/sap/bc/adt/oo/classes/zcl_alpha_test', issue: 'AMBIGUOUS_TARGET' }
+  ])('refuses a probable child without parent edge %#', async ({ objectType, uri, issue }) => {
+    const records = classTree();
+    const missing: InactiveObjectRecord = { object: { ...records[0].object!, 'adtcore:uri': uri } };
+    delete (missing.object as Partial<NonNullable<InactiveObjectRecord['object']>>)['adtcore:parentUri'];
+    if (objectType === undefined) delete (missing.object as Partial<NonNullable<InactiveObjectRecord['object']>>)['adtcore:type'];
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue([...records, missing]) });
+    const result = await test.workflow.preview({ objectNames: ['ZCL_ALPHA'], objectType });
+    expect(result).toMatchObject({
+      status: 'no_inactive_objects',
+      diagnostics: { targetIssues: [{ code: issue }] }
+    });
+    expect(test.client.activate).not.toHaveBeenCalled();
   });
 
   it('never activates foreign, unattributed, deleted, or disallowed objects in an unfiltered preview', async () => {
@@ -590,6 +799,83 @@ describe('ObjectActivationWorkflow', () => {
       primaryError: { code: 'UNKNOWN_OUTCOME', stage: 'EXECUTE' }
     });
     expect(test.auditEvents.map(event => event.eventType)).toContain('OBJECT_ACTIVATION_UNKNOWN');
+  });
+
+  it.each([
+    ['DTEL/DE', '/sap/bc/adt/ddic/dataelements/zroot'],
+    ['DDLS/DF', '/sap/bc/adt/ddic/ddl/sources/zroot']
+  ])('preserves the supplied parent and exact search type for modern %s roots', async (objectType, uri) => {
+    const record = inactiveRecords()[0];
+    Object.assign(record.object!, { 'adtcore:name': 'ZROOT', 'adtcore:type': objectType, 'adtcore:uri': uri });
+    const searchObject = jest.fn().mockResolvedValue([record.object]);
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue([record]), searchObject });
+    await expectPreview(test.workflow, { objectNames: ['ZROOT'], objectType });
+    expect(searchObject).toHaveBeenCalledWith('ZROOT', objectType, 100);
+    await test.workflow.apply('activation-1');
+    expect(test.client.activate).toHaveBeenCalledWith([expect.objectContaining({
+      'adtcore:type': objectType, 'adtcore:parentUri': record.object!['adtcore:parentUri']
+    })], true);
+  });
+
+  it('retains parsed mixed checklist failures in both apply and status without replay', async () => {
+    const test = setup({ activate: jest.fn(() => parseOfflineActivation()) });
+    await test.workflow.preview({});
+    const failure = await test.workflow.apply('activation-1').catch(error => error);
+    expect(failure).toMatchObject({ code: 'UNKNOWN_OUTCOME', details: {
+      diagnostic: { category: 'BACKEND_VALIDATION_FAILED' }, plan: { status: 'UNKNOWN_OUTCOME', result: {
+        messageCount: 3, messages: [
+          { objDescr: 'ZINCOMPLETE', type: 'E', line: 12, shortText: '未定义域或数据类型' },
+          expect.objectContaining({ type: 'S' }), expect.objectContaining({ type: 'W' })
+        ]
+      } }
+    } });
+    expect(failure.message).toContain('未定义域或数据类型');
+    expect(JSON.stringify(failure.toResponse())).not.toContain('https://backend.test');
+    expect(test.workflow.status('activation-1').result).toEqual(failure.details.plan.result);
+    await expect(test.workflow.apply('activation-1')).rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
+    expect(test.client.activate).toHaveBeenCalledTimes(1);
+    expect(test.store.getForContext('activation-1', (test.workflow as any).status('activation-1'))).toBeDefined();
+  });
+
+  it.each([
+    ['<html><body>private-source</body></html>', 'ACTIVATION_RESPONSE_INVALID'],
+    ['<broken>private-source', 'ACTIVATION_RESPONSE_INVALID']
+  ])('distinguishes a received invalid body from a transport failure (%#)', async (body, category) => {
+    const test = setup({ activate: jest.fn(() => parseOfflineActivation(body)) });
+    await test.workflow.preview({});
+    const failure = await test.workflow.apply('activation-1').catch(error => error);
+    expect(failure).toMatchObject({ code: 'UNKNOWN_OUTCOME', details: {
+      diagnostic: { category, phase: 'RESPONSE_RECEIVED' }, plan: { status: 'UNKNOWN_OUTCOME' }
+    } });
+    expect(JSON.stringify(failure.toResponse())).not.toContain('private-source');
+    await expect(test.workflow.apply('activation-1')).rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
+  });
+
+  it('exposes bounded sanitized checklist diagnostics for HTTP 200 validation failures', async () => {
+    const messages = [
+      { objDescr: 'ZE_TEST', type: 'S', line: 0, shortText: 'Object activated' },
+      { objDescr: 'ZE_TEST', type: 'E', line: 12, shortText: 'Domain is undefined authorization=secret https://backend.test/link' },
+      { objDescr: 'ZV_TEST', type: 'W', line: 3, shortText: 'Warning' }
+    ];
+    const test = setup({ activate: jest.fn().mockResolvedValue({ success: false, messages, inactive: [] }) });
+    await test.workflow.preview({});
+    const failure = await test.workflow.apply('activation-1').catch(error => error);
+    const serialized = JSON.stringify(failure.toResponse());
+    expect(failure).toMatchObject({
+      code: 'UNKNOWN_OUTCOME',
+      details: { diagnostic: { category: 'BACKEND_VALIDATION_FAILED', phase: 'RESPONSE_RECEIVED' } }
+    });
+    expect(failure.toResponse()).toMatchObject({ error: { details: { plan: {
+      status: 'UNKNOWN_OUTCOME',
+      result: { success: false, messageCount: 3, messages: [
+        expect.objectContaining({ type: 'E', shortText: 'Domain is undefined [REDACTED]' }),
+        expect.objectContaining({ type: 'S', shortText: 'Object activated' }),
+        expect.objectContaining({ type: 'W', shortText: 'Warning' })
+      ], truncated: false } } } } });
+    expect(serialized).not.toContain('secret');
+    expect(serialized).not.toContain('https://backend.test');
+    expect(test.workflow.status('activation-1')).toMatchObject({ status: 'UNKNOWN_OUTCOME', result: { messageCount: 3 } });
+    await expect(test.workflow.apply('activation-1')).rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
   });
 
   it('treats an ADT failure result as UNKNOWN_OUTCOME because partial activation cannot be ruled out', async () => {

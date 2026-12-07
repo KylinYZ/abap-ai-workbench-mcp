@@ -1,7 +1,8 @@
-import { activate, inactiveObjects } from '../adt/api/activate';
+import { activate, inactiveObjects, InactiveObjectFeedDecodeError } from '../adt/api/activate';
 import type { AdtHTTP } from '../adt/AdtHTTP';
 import { syntheticInactiveObjectsXml } from './fixtures/inactiveObjects';
 import { fullParse } from '../adt/utilities';
+import { parseOfflineActivation, syntheticMixedActivationXml } from './fixtures/activation';
 
 const parseFeed = (body: string) => inactiveObjects({
   request: jest.fn().mockResolvedValue({ body })
@@ -63,6 +64,59 @@ describe('inactiveObjects XML parsing (synthetic offline evidence)', () => {
   it.each(['true', '1', 'unexpected'])('never treats deleted=%s as eligible', async deleted => {
     const records = await parseFeed(syntheticInactiveObjectsXml.replace('ioc:deleted="false"', `ioc:deleted="${deleted}"`));
     expect(records[0].object?.deleted).toBe(true);
+  });
+
+  it.each(['', ' xmlns:ioc="http://www.sap.com/adt/activation/inactiveobjects"'])(
+    'accepts empty object and transport placeholders with namespace declarations (%s)', async declaration => {
+      const objectEntry = syntheticInactiveObjectsXml.match(/<ioc:entry>[\s\S]*?<\/ioc:entry>/)![0]
+        .replace(/<ioc:transport[\s\S]*?<\/ioc:transport>/, `<ioc:transport${declaration}/>`);
+      const transportOnly = syntheticInactiveObjectsXml.match(/<ioc:entry>\s*<ioc:transport[\s\S]*?<\/ioc:entry>/)![0];
+      const withTransport = syntheticInactiveObjectsXml.replace(/<ioc:entry>[\s\S]*<\/ioc:entry>/,
+        objectEntry + transportOnly.replace('<ioc:entry>', `<ioc:entry><ioc:object${declaration}/>`));
+      const records = await parseFeed(withTransport);
+      expect(records[0].object).toMatchObject({ 'adtcore:name': 'ZPROG_OK', user: 'DEVUSER' });
+      expect(records[0].transport).toBeUndefined();
+      expect(records[records.length - 1].object).toBeUndefined();
+      expect(records[records.length - 1].transport).toMatchObject({ 'adtcore:name': 'S4HK900009' });
+    }
+  );
+
+  it.each([
+    '<ioc:object/>',
+    '<ioc:object/><ioc:transport/>',
+    '<ioc:object xmlns:ioc="http://www.sap.com/adt/activation/inactiveobjects"/><ioc:transport/>',
+    '<ioc:object ioc:user="DEVUSER"/><ioc:transport/>',
+    '<ioc:object><ioc:ref/></ioc:object><ioc:transport/>',
+    '<ioc:object/><ioc:object/><ioc:transport/>'
+  ])('rejects entries without a valid side (%#)', async entry => {
+    const xml = syntheticInactiveObjectsXml.replace(/<ioc:entry>[\s\S]*?<\/ioc:entry>/, `<ioc:entry>${entry}</ioc:entry>`);
+    await expect(parseFeed(xml)).rejects.toMatchObject({ category: 'INVALID_FEED_SCHEMA' });
+  });
+
+  it.each([
+    '<ioc:transport/><ioc:transport/>',
+    '<ioc:transport ioc:user="DEVUSER"/>',
+    '<ioc:transport><ioc:ref/></ioc:transport>',
+    '<ioc:transport><foreign:ref xmlns:foreign="https://foreign.test"/></ioc:transport>'
+  ])('rejects malformed or duplicate placeholders even alongside a valid object (%#)', async placeholder => {
+    const xml = syntheticInactiveObjectsXml.replace(/<ioc:transport ioc:user="DEVUSER"[\s\S]*?<\/ioc:transport>/, placeholder);
+    await expect(parseFeed(xml)).rejects.toMatchObject({ category: 'INVALID_FEED_SCHEMA' });
+  });
+
+  it('rejects duplicate refs and namespace-aliased attributes', async () => {
+    const duplicateRef = syntheticInactiveObjectsXml.replace(/(<ioc:ref[^>]*\/>)/, '$1$1');
+    await expect(parseFeed(duplicateRef)).rejects.toMatchObject({ category: 'INVALID_FEED_SCHEMA' });
+    const duplicateAttribute = syntheticInactiveObjectsXml.replace('ioc:user="DEVUSER"',
+      'ioc:user="DEVUSER" xmlns:alias="http://www.sap.com/adt/activation/inactiveobjects" alias:user="DEVUSER"');
+    await expect(parseFeed(duplicateAttribute)).rejects.toMatchObject({ category: 'INVALID_FEED_SCHEMA' });
+  });
+
+  it('uses bounded typed errors for XML, schema and pagination failures', async () => {
+    await expect(parseFeed('<broken>private-source')).rejects.toBeInstanceOf(InactiveObjectFeedDecodeError);
+    await expect(parseFeed('<broken>private-source')).rejects.toMatchObject({ category: 'INVALID_XML', message: 'Malformed inactive object feed XML' });
+    await expect(parseFeed('<foreign>private-source</foreign>')).rejects.toMatchObject({ category: 'INVALID_FEED_SCHEMA' });
+    await expect(parseFeed(syntheticInactiveObjectsXml.replace('<ioc:inactiveObjects ', '<ioc:inactiveObjects truncated="true" ')))
+      .rejects.toMatchObject({ category: 'INCOMPLETE_FEED' });
   });
 
   it('returns an empty list only for a recognized empty feed', async () => {
@@ -128,5 +182,91 @@ describe('inactiveObjects XML parsing (synthetic offline evidence)', () => {
     const parsed = fullParse(body, { parseAttributeValue: false });
     const attributes = parsed['adtcore:objectReferences']['adtcore:objectReference'];
     for (const [key, value] of Object.entries(reference)) expect(attributes[`@_${key}`]).toBe(value);
+  });
+
+  it.each(['missing', 'empty'])('omits only an absent parentUri in typed activation XML (%s)', async representation => {
+    const request = jest.fn().mockResolvedValue({ body: '' });
+    const reference = {
+      'adtcore:uri': '/sap/bc/adt/programs/programs/zreport',
+      'adtcore:type': 'PROG/P', 'adtcore:name': 'ZREPORT', 'adtcore:parentUri': ''
+    };
+    if (representation === 'missing') delete (reference as Partial<typeof reference>)['adtcore:parentUri'];
+    await activate({ request } as unknown as AdtHTTP, [reference], false);
+    expect(request.mock.calls[0][0]).toBe('/sap/bc/adt/activation');
+    expect(request.mock.calls[0][1].qs).toEqual({ method: 'activate', preauditRequested: false });
+    const attributes = fullParse(request.mock.calls[0][1].body)['adtcore:objectReferences']['adtcore:objectReference'];
+    expect(attributes).not.toHaveProperty('@_adtcore:parentUri');
+    expect(attributes['@_adtcore:type']).toBe('PROG/P');
+    expect(attributes['@_adtcore:name']).toBe('ZREPORT');
+  });
+
+  it('preserves the string overload endpoint, context and query behavior', async () => {
+    const request = jest.fn().mockResolvedValue({ body: '' });
+    await activate({ request } as unknown as AdtHTTP, 'ZREPORT', '/sap/bc/adt/programs/programs/zreport', 'ZMAIN', false);
+    expect(request.mock.calls[0][0]).toBe('/sap/bc/adt/activation');
+    expect(request.mock.calls[0][1].qs).toEqual({ method: 'activate', preauditRequested: false });
+    const attributes = fullParse(request.mock.calls[0][1].body)['adtcore:objectReferences']['adtcore:objectReference'];
+    expect(attributes['@_adtcore:uri']).toBe('/sap/bc/adt/programs/programs/zreport?context=ZMAIN');
+    expect(attributes['@_adtcore:name']).toBe('ZREPORT');
+  });
+
+  it('parses checklist errors across default and custom namespace prefixes', async () => {
+    const xml = (prefix: string) => `<${prefix}:messages xmlns:${prefix}="http://www.sap.com/abapxml/checklist">
+      <msg type="E" line="12" href="/sap/bc/adt/object">
+        <shortText><txt>Domain &lt;secret&gt; is undefined</txt></shortText>
+      </msg>
+    </${prefix}:messages>`;
+    for (const prefix of ['chkl', 'ckl']) {
+      const request = jest.fn().mockResolvedValue({ body: xml(prefix) });
+      const result = await activate({ request } as unknown as AdtHTTP, 'ZTEST', '/sap/bc/adt/programs/programs/ztest', undefined, false);
+      expect(result.success).toBe(false);
+      expect(result.messages).toEqual([expect.objectContaining({
+        type: 'E', line: 12, shortText: 'Domain <secret> is undefined'
+      })]);
+    }
+  });
+
+  it('rejects malformed activation XML instead of returning empty success', async () => {
+    const request = jest.fn().mockResolvedValue({ body: '<broken>private-source' });
+    await expect(activate({ request } as unknown as AdtHTTP, 'ZTEST', '/sap/bc/adt/programs/programs/ztest', undefined, false))
+      .rejects.toMatchObject({ name: 'ActivationResponseDecodeError', message: 'Malformed activation response XML' });
+  });
+
+  it.each([
+    '<html><body>Login</body></html>',
+    '<unknown/>',
+    '<messages/>',
+    '<chkl:messages xmlns:chkl="https://foreign.test"/>',
+    '<chkl:messages xmlns:chkl="http://www.sap.com/abapxml/checklist">Unexpected text</chkl:messages>',
+    '<chkl:messages xmlns:chkl="http://www.sap.com/abapxml/checklist"><foreign/></chkl:messages>',
+    '<chkl:messages xmlns:chkl="http://www.sap.com/abapxml/checklist"><msg><shortText><txt>Missing severity</txt></shortText></msg></chkl:messages>'
+  ])('rejects unrelated or invalid activation envelopes (%#)', async body => {
+    await expect(parseOfflineActivation(body)).rejects.toMatchObject({
+      name: 'ActivationResponseDecodeError', category: 'INVALID_ACTIVATION_RESPONSE'
+    });
+  });
+
+  it.each([
+    '',
+    '<chkl:messages xmlns:chkl="http://www.sap.com/abapxml/checklist"/>',
+    '<chkl:messages xmlns:chkl="http://www.sap.com/abapxml/checklist"><chkl:properties checkExecuted="true" activationExecuted="true"/></chkl:messages>',
+    '<messages xmlns="http://www.sap.com/abapxml/checklist"/>',
+    '<ioc:inactiveObjects xmlns:ioc="http://www.sap.com/adt/activation/inactiveobjects"/>'
+  ])('preserves observed empty-success response shapes (%#)', async body => {
+    await expect(parseOfflineActivation(body)).resolves.toMatchObject({ success: true, messages: [], inactive: [] });
+  });
+
+  it('keeps inactive feeds and mixed checklist results distinct', async () => {
+    const inactive = await parseOfflineActivation(syntheticInactiveObjectsXml);
+    expect(inactive.success).toBe(false);
+    expect(inactive.inactive).toHaveLength(8);
+    for (const body of [syntheticMixedActivationXml,
+      syntheticMixedActivationXml.replace(/<(\/?)(msg|shortText|txt)([\s>])/g, '<$1chkl:$2$3'),
+      syntheticMixedActivationXml.replace(/chkl:/g, '').replace('xmlns:chkl=', 'xmlns=')]) {
+      const result = await parseOfflineActivation(body);
+      expect(result.success).toBe(false);
+      expect(result.messages.map(message => message.type)).toEqual(['S', 'E', 'W']);
+      expect(result.messages[1]).toMatchObject({ line: 12, shortText: '未定义域或数据类型' });
+    }
   });
 });

@@ -11,6 +11,7 @@ import type {
   TextElementsResult
 } from '../adt/index.js';
 import { textElementsUrl } from '../adt/index.js';
+import { summarizeActivation } from './ActivationDiagnostics.js';
 import type { AuditEvent } from './AuditLogger.js';
 import { AdvancedOperationPlanStore } from './AdvancedOperationPlanStore.js';
 import type {
@@ -174,7 +175,8 @@ export class DdicPropertyChangeWorkflow {
         await this.activate(payload, plan.target.objectName);
         await appendStage(plan, { stage: 'ACTIVATE', success: true }, stage => this.plans.recordStage(operationPlanId, stage), this.audit, this.policy);
       } catch (error) {
-        return this.recover(plan, payload, new SafeAbapError('REMOTE_WRITE_FAILED', 'ACTIVATE', errorMessage(error)));
+        return this.recover(plan, payload, error instanceof SafeAbapError
+          ? error : new SafeAbapError('REMOTE_WRITE_FAILED', 'ACTIVATE', errorMessage(error)));
       }
 
       try {
@@ -342,7 +344,10 @@ export class DdicPropertyChangeWorkflow {
   private async activate(payload: DdicPayload, objectName: string): Promise<void> {
     const result = await this.client.activate(objectName, payload.activationUrl, undefined, true);
     if (!result.success) {
-      throw new SafeAbapError('REMOTE_WRITE_FAILED', 'ACTIVATE', result.messages.map(message => message.shortText).filter(Boolean).join('; ') || 'SAP activation failed.');
+      const diagnostic = summarizeActivation(result);
+      throw new SafeAbapError('REMOTE_WRITE_FAILED', 'ACTIVATE',
+        diagnostic.messages.map(message => message.shortText).filter(Boolean).join('; ') || 'SAP activation failed.',
+        { activation: diagnostic });
     }
   }
 
@@ -386,7 +391,9 @@ export class DdicPropertyChangeWorkflow {
       this.plans.recordResult(plan.operationPlanId, 'The DDIC change failed and the original state was restored.', errorRecord(primary));
       this.plans.setStatus(plan.operationPlanId, 'ROLLED_BACK');
       await this.audit.append(advancedAuditEvent(plan, 'APPLY_ROLLED_BACK', false, this.policy, { errorCode: primary.code, errorSummary: primary.message, rollbackAttempted: true, rollbackSucceeded: true }));
-      throw new SafeAbapError(primary.code, primary.stage, primary.message, { plan: this.plans.view(plan.operationPlanId, advancedContext(this.policy)) });
+      throw new SafeAbapError(primary.code, primary.stage, primary.message, {
+        ...primary.details, plan: this.plans.view(plan.operationPlanId, advancedContext(this.policy))
+      });
     } catch (error) {
       if (error instanceof SafeAbapError && this.plans.view(plan.operationPlanId).status === 'ROLLED_BACK') throw error;
       rollbackError = errorMessage(error);

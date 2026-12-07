@@ -1,5 +1,6 @@
 import { performance } from 'perf_hooks';
 import type { SyntaxCheckResult } from '../adt/index.js';
+import { summarizeActivation } from './ActivationDiagnostics.js';
 import { AbapObjectResolver } from './AbapObjectResolver.js';
 import type { AuditEvent } from './AuditLogger.js';
 import { ChangePlanStore } from './ChangePlanStore.js';
@@ -462,11 +463,12 @@ export class AbapChangeWorkflow {
         true
       );
       if (!activation.success) {
+        const diagnostic = summarizeActivation(activation);
         throw new SafeAbapError(
           'ACTIVATION_FAILED',
           'activate',
-          activation.messages.map(message => message.shortText).filter(Boolean).join('; ') || 'SAP activation failed.',
-          { inactiveCount: activation.inactive.length }
+          diagnostic.messages.map(message => message.shortText).filter(Boolean).join('; ') || 'SAP activation failed.',
+          { inactiveCount: activation.inactive.length, activation: diagnostic }
         );
       }
     } catch (error) {

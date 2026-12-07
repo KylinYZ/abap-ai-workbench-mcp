@@ -1,5 +1,6 @@
 import type { TransportInfo, TransportRequest } from '../../adt/index.js'
 import { SafeAbapError } from '../errors.js'
+import { summarizeActivation } from '../ActivationDiagnostics.js'
 
 export function assertTargetAbsent(
   results: Array<{ 'adtcore:name': string; 'adtcore:type': string }>,
@@ -28,7 +29,9 @@ export function assertTransportAvailable(info: TransportInfo, details: Transport
     throw new SafeAbapError('TRANSPORT_INVALID', 'transport', `Transport ${transportRequest} is not available for this package.`)
   }
   const status = String((details as unknown as Record<string, unknown>)['tm:status'] || '').toUpperCase()
-  if (status === 'R' || status.includes('RELEASE')) {
+  const releasedInTree = details.detailsResponse?.matchingRequests.some(request => request.number === transportRequest
+    && (request.released || request.status === 'R' || request.status.includes('RELEASE')))
+  if (status === 'R' || status.includes('RELEASE') || releasedInTree) {
     throw new SafeAbapError('TRANSPORT_INVALID', 'transport', `Transport ${transportRequest} is already released.`)
   }
 }
@@ -70,6 +73,9 @@ export function assertNoCheckErrors(messages: Array<{ severity: string; text: st
 
 export function assertActivation(result: { success: boolean; messages: Array<{ shortText?: string }> }, stage: string): void {
   if (!result.success) {
-    throw new SafeAbapError('ACTIVATION_FAILED', stage, result.messages.map(message => message.shortText).filter(Boolean).join('; ') || 'SAP activation failed.')
+    const diagnostic = summarizeActivation(result as never)
+    throw new SafeAbapError('ACTIVATION_FAILED', stage,
+      diagnostic.messages.map(message => message.shortText).filter(Boolean).join('; ') || 'SAP activation failed.',
+      { activation: diagnostic })
   }
 }

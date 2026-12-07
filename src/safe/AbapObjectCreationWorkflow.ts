@@ -12,6 +12,7 @@ import type {
   ResolvedCreationObject
 } from './creationTypes.js';
 import { SafeAbapError, errorMessage, SafeErrorCode } from './errors.js';
+import { summarizeActivation } from './ActivationDiagnostics.js';
 import { SafetyPolicy } from './SafetyPolicy.js';
 import { compareFunctionModuleSources, compareSources, safeSourceMismatchSummary } from './sourceTools.js';
 import type { TransportAttempt, TransportObjectEntry, TransportRegistrationOutcome, TransportValidationSummary } from './TransportRegistration.js';
@@ -813,7 +814,8 @@ function activationFailureDetails(
   result: Awaited<ReturnType<CreationAdtClient['activate']>>,
   object: CreatedObjectRecord
 ): Record<string, unknown> & { messages: string[] } {
-  const messages = result.messages.map(message => message.shortText).filter(Boolean);
+  const activation = summarizeActivation(result);
+  const messages = activation.messages.map(message => message.shortText).filter(Boolean);
   const inactiveObjects = result.inactive
     .map(record => record.object)
     .filter((inactive): inactive is NonNullable<typeof inactive> => Boolean(inactive))
@@ -829,7 +831,7 @@ function activationFailureDetails(
       name: inactive['adtcore:name'],
       parentUri: inactive['adtcore:parentUri']
     }));
-  return { inactiveCount: result.inactive.length, inactiveObjects, messages };
+  return { inactiveCount: result.inactive.length, inactiveObjects, messages, activation };
 }
 
 function assertSyntaxSuccess(messages: SyntaxCheckResult[], objectName: string): void {

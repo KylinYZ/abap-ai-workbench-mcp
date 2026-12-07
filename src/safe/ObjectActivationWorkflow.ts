@@ -21,6 +21,8 @@
 import type { ActivationResult, InactiveObject, InactiveObjectRecord, SearchResult } from '../adt/index.js';
 import type { AuditEvent } from './AuditLogger.js';
 import { SafeAbapError } from './errors.js';
+import { ActivationResponseDecodeError } from '../adt/api/activate.js';
+import { summarizeActivation } from './ActivationDiagnostics.js';
 import { ObjectActivationPlanStore } from './ObjectActivationPlanStore.js';
 import { SafetyPolicy } from './SafetyPolicy.js';
 import type {
@@ -33,6 +35,8 @@ import type {
   ObjectActivationResultSummary,
   PreviewObjectActivationInput
 } from './objectActivationTypes.js';
+import { backendDiagnostic } from './PreviewDiagnostics.js';
+import { InactiveObjectFeedDecodeError } from '../adt/api/activate.js';
 
 /** 工作流依赖的 ADT 客户端端口（结构子集，便于测试 mock）。 */
 interface ObjectActivationClient {
@@ -51,8 +55,6 @@ interface ActivationAuditSink {
 
 /** 单个 plan 允许的最大目标对象数：保证激活批量有界，超过必须显式过滤。 */
 const MAX_ACTIVATION_OBJECTS = 50;
-/** 结果摘要中保留的最大 ADT 消息条数，超出截断。 */
-const MAX_RESULT_MESSAGES = 20;
 const MAX_EXCLUDED_OBJECTS = 100;
 
 /** 定向预览的只读诊断，解释精确身份发现和整对象范围的排除原因。 */
@@ -205,7 +207,7 @@ export class ObjectActivationWorkflow {
     }
     if (payload.targets) {
       try {
-        const records = await this.readInactiveRecords();
+        const records = await this.readInactiveRecords('DRIFT_CHECK');
         const current = this.selectTargetCandidates(records, payload.targets);
         const expectedKeys = previewed.objects.map(candidateKey).sort();
         if (current.incomplete || JSON.stringify(current.candidates.map(candidateKey).sort()) !== JSON.stringify(expectedKeys)) {
@@ -229,37 +231,45 @@ export class ObjectActivationWorkflow {
     try {
       // 单次激活调用：preaudit 语义与 plan 冻结值一致
       result = await this.client.activate(frozenObjects, payload.preauditRequested);
-    } catch {
+    } catch (error) {
       // 请求异常：远端结果未知（连接中断/超时都可能导致部分激活已生效）
       return this.failWithUnknownOutcome(activationPlanId, plan, new SafeAbapError(
         'UNKNOWN_OUTCOME',
         'EXECUTE',
         'The activation request outcome is unknown. Do not create or run a replacement plan until read-only evidence is reviewed.'
-      ));
+      ), undefined, undefined, error instanceof ActivationResponseDecodeError
+        ? { category: 'ACTIVATION_RESPONSE_INVALID', responseCategory: error.category, phase: 'RESPONSE_RECEIVED' }
+        : { ...backendDiagnostic(error), phase: 'REQUEST_FAILED' });
     }
+    const summary = summarizeActivation(result);
     if (!result?.success) {
       // ADT 明确返回失败：批量激活可能部分生效（部分对象已激活、部分仍失败），
       // 本地无法判定真实系统状态，因此同样按 RESULT_UNKNOWN 保守处理并停止。
       return this.failWithUnknownOutcome(activationPlanId, plan, new SafeAbapError(
         'UNKNOWN_OUTCOME',
         'EXECUTE',
-        'ADT reported activation failure; individual objects may or may not have been activated. Review the inactive list before any further activation.'
-      ));
+        'ADT reported activation failure. '
+          + summary.messages.filter(message => /^[EAX]$/i.test(message.type)).map(message => message.shortText).join(' ').slice(0, 1000)
+          + ' Review the inactive list before any further activation; individual objects may already have been activated.'
+      ), undefined, summary, {
+        category: result?.messages?.some(message => /^[EAX]$/i.test(String(message.type).trim()))
+          ? 'BACKEND_VALIDATION_FAILED' : 'ACTIVATION_INCOMPLETE',
+        phase: 'RESPONSE_RECEIVED'
+      });
     }
 
     this.plans.recordStage(activationPlanId, { stage: 'EXECUTE', success: true });
-    const summary = summarizeActivation(result);
     if (payload.targets) {
       try {
-        const records = await this.readInactiveRecords();
+        const records = await this.readInactiveRecords('VERIFY');
         if (payload.targets.some(target => targetRecords(records, target).length > 0)) {
           throw new Error('Inactive target records remain.');
         }
-      } catch {
+      } catch (error) {
         return this.failWithUnknownOutcome(activationPlanId, plan, new SafeAbapError(
           'UNKNOWN_OUTCOME', 'VERIFY',
           'Activation was dispatched, but the target inactive scope could not be proven clear. Review read-only evidence before any further activation.'
-        ));
+        ), error instanceof ActivationFeedValidationError ? error : undefined, summary);
       }
       summary.verification = 'inactive-feed-clear';
       this.plans.recordStage(activationPlanId, { stage: 'VERIFY', success: true, message: 'Target absent from inactive feed; active source readback is separate.' });
@@ -277,17 +287,22 @@ export class ObjectActivationWorkflow {
   private async failWithUnknownOutcome(
     activationPlanId: string,
     plan: ObjectActivationPlan,
-    error: SafeAbapError
+    error: SafeAbapError,
+    feedFailure?: ActivationFeedValidationError,
+    result?: ObjectActivationResultSummary,
+    diagnostic?: Record<string, unknown>
   ): Promise<never> {
     this.plans.recordStage(activationPlanId, { stage: error.stage, success: false, message: 'Remote outcome unknown.' });
-    this.plans.recordResult(activationPlanId, undefined, { code: error.code, stage: error.stage, message: error.message });
+    this.plans.recordResult(activationPlanId, result, { code: error.code, stage: error.stage, message: error.message });
     this.plans.setStatus(activationPlanId, 'UNKNOWN_OUTCOME');
     try {
       await this.audit.append(activationAuditEvent(plan, this.policy, 'OBJECT_ACTIVATION_UNKNOWN', false, undefined, true));
     } catch {
       // 审计失败不掩盖主错误；plan 上保留的 UNKNOWN_OUTCOME 状态是首要重放安全信号。
     }
-    throw new SafeAbapError(error.code, error.stage, error.message, { plan: this.status(activationPlanId) });
+    throw new SafeAbapError(error.code, error.stage, error.message, {
+      ...feedFailure?.details, ...(diagnostic ? { diagnostic } : {}), plan: this.status(activationPlanId)
+    });
   }
 
   /** 清单提供非激活与归属证据，仓库搜索仅用于定位根对象身份。 */
@@ -347,7 +362,8 @@ export class ObjectActivationWorkflow {
       const transportName = normalizedName(record?.transport?.['adtcore:name']);
       if (objectNames.length > 0 && !objectNames.includes(name) && !objectNames.includes(transportName) && !related.has(record)) continue;
       diagnostics.matchingRecordCount += 1;
-      const reasons = this.exclusionReasons(record);
+      const target = targets.find(target => uriKey(record.object?.['adtcore:uri']) === uriKey(target.objectUri));
+      const reasons = this.exclusionReasons(record, target);
       if (objectNames.length === 0 && reasons.length === 0) selected.candidates.push(candidateFrom(record.object!));
       if (reasons.length > 0) {
         diagnostics.excludedCount += 1;
@@ -360,7 +376,7 @@ export class ObjectActivationWorkflow {
       const scoped = targetRecords(records, target);
       if (scoped.length === 0) {
         diagnostics.targetIssues.push({ objectName: target.objectName, code: 'INACTIVE_EVIDENCE_MISSING', message: 'Repository identity exists, but this feed provides no inactive target evidence.' });
-      } else if (scoped.some(record => this.exclusionReasons(record).length > 0 || !matchesRootIdentity(record, target))) {
+      } else if (scoped.some(record => this.exclusionReasons(record, target).length > 0 || !matchesRootIdentity(record, target))) {
         diagnostics.targetIssues.push({ objectName: target.objectName, code: 'INCOMPLETE_OBJECT_TREE', message: 'At least one inactive reference in this object scope is ineligible. The entire target scope was excluded.' });
       }
     }
@@ -375,10 +391,16 @@ export class ObjectActivationWorkflow {
     return { candidates: selected.candidates, diagnostics, targets };
   }
 
-  private async readInactiveRecords(): Promise<InactiveObjectRecord[]> {
-    const records = await this.client.inactiveObjects();
+  private async readInactiveRecords(stage: 'PREVIEW' | 'DRIFT_CHECK' | 'VERIFY' = 'PREVIEW'): Promise<InactiveObjectRecord[]> {
+    let records: InactiveObjectRecord[];
+    try {
+      records = await this.client.inactiveObjects();
+    } catch (error) {
+      if (error instanceof SafeAbapError) throw error;
+      throw new ActivationFeedValidationError(error, stage);
+    }
     if (!Array.isArray(records)) {
-      throw new SafeAbapError('VALIDATION_FAILED', 'PREVIEW', 'Inactive object response has an unexpected shape.');
+      throw new ActivationFeedValidationError(new InactiveObjectFeedDecodeError('INVALID_FEED_SCHEMA', 'Unexpected inactive object response shape.'), stage);
     }
     return records;
   }
@@ -389,7 +411,7 @@ export class ObjectActivationWorkflow {
     let incomplete = false;
     for (const target of targets) {
       const scoped = targetRecords(records, target);
-      if (scoped.length === 0 || scoped.some(record => this.exclusionReasons(record).length > 0 || !matchesRootIdentity(record, target))) {
+      if (scoped.length === 0 || scoped.some(record => this.exclusionReasons(record, target).length > 0 || !matchesRootIdentity(record, target))) {
         incomplete = true;
         continue;
       }
@@ -401,16 +423,18 @@ export class ObjectActivationWorkflow {
     return { candidates: [...candidates.values()], incomplete };
   }
 
-  private exclusionReasons(record: InactiveObjectRecord): Array<{ code: string; message: string }> {
+  private exclusionReasons(record: InactiveObjectRecord, target?: ObjectActivationTarget): Array<{ code: string; message: string }> {
     const element = record?.object;
     if (!element) return [{ code: 'TRANSPORT_ONLY', message: 'The record contains no object reference; a transport reference cannot be activated as an object.' }];
     const candidate = candidateFrom(element);
     const reasons: Array<{ code: string; message: string }> = [];
     if (element.deleted) reasons.push({ code: 'DELETED', message: 'The inactive object is marked deleted.' });
-    const missingFields = [
+    const requiredFields = [
       ['adtcore:type', candidate.objectType], ['adtcore:name', candidate.objectName],
-      ['adtcore:uri', candidate.objectUri], ['adtcore:parentUri', candidate.parentUri]
-    ].filter(([, value]) => !value).map(([field]) => field);
+      ['adtcore:uri', candidate.objectUri]
+    ];
+    if (!isVerifiedRootReference(candidate, target)) requiredFields.push(['adtcore:parentUri', candidate.parentUri]);
+    const missingFields = requiredFields.filter(([, value]) => !value).map(([field]) => field);
     if (missingFields.length > 0) reasons.push({ code: 'MISSING_TYPED_REFERENCE', message: `Missing typed reference fields: ${missingFields.join(', ')}.` });
     if ((candidate.objectUri && !safeObjectUri(candidate.objectUri)) || (candidate.parentUri && !safeObjectUri(candidate.parentUri))) {
       reasons.push({ code: 'INVALID_TYPED_REFERENCE', message: 'Activation requires local ADT object paths without version selectors or URL fragments.' });
@@ -429,6 +453,28 @@ export class ObjectActivationWorkflow {
       }
     }
     return reasons;
+  }
+}
+
+class ActivationFeedValidationError extends SafeAbapError {
+  constructor(error: unknown, stage: 'PREVIEW' | 'DRIFT_CHECK' | 'VERIFY') {
+    const decoding = error instanceof InactiveObjectFeedDecodeError;
+    const source = decoding
+      ? { category: error.category, httpStatus: undefined, backendCode: undefined }
+      : backendDiagnostic(error);
+    super('VALIDATION_FAILED', stage,
+      `The inactive-object feed could not be read or decoded (${source.category}). `
+      + 'Review the endpoint response in ADT before deciding whether a fresh preview is safe.',
+      {
+        diagnostic: {
+          stage,
+          operation: decoding ? 'decodeInactiveObjects' : 'readInactiveObjects',
+          endpoint: '/sap/bc/adt/activation/inactiveobjects',
+          category: source.category,
+          ...(source.httpStatus !== undefined ? { httpStatus: source.httpStatus } : {}),
+          ...(source.backendCode !== undefined ? { backendCode: source.backendCode } : {})
+        }
+      });
   }
 }
 
@@ -461,6 +507,19 @@ function candidateKey(candidate: InactiveObjectCandidate): string {
   return JSON.stringify([targetKey(candidate), uriKey(candidate.parentUri), normalizedName(candidate.user)]);
 }
 
+function isVerifiedRootReference(candidate: InactiveObjectCandidate, target?: ObjectActivationTarget): boolean {
+  const rootPaths: Record<string, string> = {
+    'PROG/P': '/sap/bc/adt/programs/programs/',
+    'CLAS/OC': '/sap/bc/adt/oo/classes/',
+    'INTF/OI': '/sap/bc/adt/oo/interfaces/',
+    'DTEL/DE': '/sap/bc/adt/ddic/dataelements/',
+    'DDLS/DF': '/sap/bc/adt/ddic/ddl/sources/'
+  };
+  const path = rootPaths[candidate.objectType];
+  return Boolean(target && path && targetKey(candidate) === targetKey(target)
+    && uriKey(candidate.objectUri) === uriKey(path + encodeURIComponent(candidate.objectName)));
+}
+
 /** 根 URI 必须精确匹配；子对象只能沿 feed 明示的父子边关联，不能沿包 URI 扩展。 */
 function targetRecords(records: InactiveObjectRecord[], target: ObjectActivationTarget): InactiveObjectRecord[] {
   const root = uriKey(target.objectUri);
@@ -471,6 +530,10 @@ function targetRecords(records: InactiveObjectRecord[], target: ObjectActivation
     for (const record of records) {
       if (!record?.object) continue;
       const parent = uriKey(record.object['adtcore:parentUri']);
+      const uri = uriKey(record.object['adtcore:uri']);
+      if (!parent && uri.startsWith(`${root}/`)) {
+        selected.add(record);
+      }
       const siblings = children.get(parent) || [];
       siblings.push(record);
       children.set(parent, siblings);
@@ -528,25 +591,6 @@ function parseObjectNames(value: unknown): string[] {
     throw new SafeAbapError('VALIDATION_FAILED', 'PREVIEW', 'objectNames entries must be unique.');
   }
   return result;
-}
-
-/** 把 ADT ActivationResult 压缩为有界摘要（计数 + 截断消息）。 */
-function summarizeActivation(result: ActivationResult): ObjectActivationResultSummary {
-  const messages = Array.isArray(result?.messages) ? result.messages : [];
-  const inactive = Array.isArray(result?.inactive) ? result.inactive : [];
-  return {
-    kind: 'OBJECT_ACTIVATION',
-    success: Boolean(result?.success),
-    messageCount: messages.length,
-    messages: messages.slice(0, MAX_RESULT_MESSAGES).map(message => ({
-      objDescr: String(message?.objDescr || '').slice(0, 128),
-      type: String(message?.type || '').slice(0, 16),
-      line: Number(message?.line) || 0,
-      shortText: String(message?.shortText || '').slice(0, 500)
-    })),
-    remainingInactiveCount: inactive.length,
-    truncated: messages.length > MAX_RESULT_MESSAGES
-  };
 }
 
 /** 从 SafetyPolicy 提取当前 SAP 上下文（与 QualityCheck 相同的字段集合）。 */

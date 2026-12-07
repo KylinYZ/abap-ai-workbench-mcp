@@ -15,6 +15,7 @@
 import { AbapAdtServer } from '../index';
 import { SafeActivationHandlers } from '../handlers/SafeActivationHandlers';
 import type { ObjectActivationPlanView } from '../safe/objectActivationTypes.js';
+import { SafeAbapError } from '../safe/errors';
 
 const originalEnvironment = { ...process.env };
 
@@ -78,6 +79,21 @@ function setupHandlers(overrides: Record<string, unknown> = {}) {
 }
 
 describe('SafeActivationHandlers', () => {
+  it('preserves structured feed validation diagnostics through preview dispatch', async () => {
+    const failure = new SafeAbapError('VALIDATION_FAILED', 'PREVIEW', 'Inactive feed decode failed.', {
+      diagnostic: {
+        stage: 'PREVIEW', operation: 'decodeInactiveObjects', category: 'INVALID_FEED_SCHEMA',
+        endpoint: '/sap/bc/adt/activation/inactiveobjects'
+      }
+    });
+    const { handlers, applyConfirmed } = setupHandlers({ preview: jest.fn().mockRejectedValue(failure) });
+    await expect(handlers.handle('previewObjectActivation', { objectNames: ['ZCL_ALPHA'] })).rejects.toBe(failure);
+    expect(failure.toResponse()).toMatchObject({ error: {
+      code: 'VALIDATION_FAILED', stage: 'PREVIEW', details: { diagnostic: { category: 'INVALID_FEED_SCHEMA' } }
+    } });
+    expect(applyConfirmed).not.toHaveBeenCalled();
+  });
+
   it('exposes exactly three bounded activation tools with correct hints', () => {
     const { handlers } = setupHandlers();
     expect(handlers.getTools().map(tool => tool.name)).toEqual(ACTIVATION_TOOL_NAMES);
