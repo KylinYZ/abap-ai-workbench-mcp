@@ -10,7 +10,7 @@
  * 失败语义（VSP 移植）：
  * - 语法错误在激活步即被 200 内的编译失败捕获（ABAP Unit 对未生成的程序
  *   应答空 runResult，"空"不等于"通过"）；
- * - notRun：激活成功但 ABAP Unit 没有任何测试类——代码无法被证明运行过；
+ * - notRun：激活成功但 ABAP Unit 没有测试类，或零方法且无完成标记或具体异常；
  * - PayloadFailure：用户代码中途死亡（exception/critical），行号回译到
  *   用户代码（包装器行号对提交者无意义）。
  */
@@ -310,7 +310,9 @@ export async function executeAbapViaUnitTest(
     const classes = await h.runUnitTest(objectURL, unitTestFlagsFor(riskLevel))
 
     // EXEC_RESULT 提取 + RawAlerts 汇总 + 执行时间
+    let methodCount = 0
     for (const cls of classes) {
+      methodCount += (cls.testmethods ?? []).length
       for (const method of cls.testmethods ?? []) {
         result.executionTime += method.executionTime ?? 0
         for (const alert of method.alerts ?? []) {
@@ -347,6 +349,19 @@ export async function executeAbapViaUnitTest(
         ...(payload.severity ? { severity: payload.severity } : {}),
         title: payload.title ?? 'runtime failure',
         ...(payload.details?.length ? { details: payload.details } : {})
+      }
+    } else if (methodCount === 0 && result.output.length === 0) {
+      // 风险上限拒绝可仅以类级 tolerable 告警出现。已列出方法的 RETURN /
+      // CHECK / EXIT 仍是执行证据，不能因缺少收尾断言误报为未运行。
+      const reason = result.rawAlerts.find(alert => alert.title)
+      result.failure = {
+        kind: 'notRun',
+        title: reason?.title || 'ABAP Unit reported no test method, so the code cannot be shown to have run',
+        ...(reason?.severity ? { severity: reason.severity } : {}),
+        details: [
+          `${programName} activated, but ABAP Unit reported no test method or EXEC_RESULT completion marker.`,
+          ...result.rawAlerts.flatMap(alert => [alert.title, ...(alert.details ?? [])].filter(Boolean))
+        ]
       }
     }
 

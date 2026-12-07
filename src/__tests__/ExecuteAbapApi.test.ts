@@ -135,6 +135,88 @@ describe('executeAbapViaUnitTest（单次执行核）', () => {
     expect(result.cleanedUp).toBe(true);
   });
 
+  it('reports a risk-blocked class with zero methods as notRun and retains the SAP reason', async () => {
+    const warning = {
+      kind: UnitTestAlertKind.warning, severity: UnitTestSeverity.tolerable,
+      title: 'Test class LTC_EXECUTOR was not executed',
+      details: ['Risk level DANGEROUS exceeds the maximum permitted risk level HARMLESS.'],
+      stack: []
+    };
+    const { http, calls } = makeHttp({ testClasses: [testClass([warning])] });
+    const result = await executeAbapViaUnitTest(http, 'lv_result = 1.', { riskLevel: 'dangerous' });
+
+    expect(result).toMatchObject({
+      success: false, cleanedUp: true, output: [],
+      failure: {
+        kind: 'notRun', severity: 'tolerable', title: warning.title,
+        details: expect.arrayContaining([warning.title, ...warning.details])
+      }
+    });
+    expect(result.message).toContain(warning.title);
+    expect(result.rawAlerts).toEqual([warning]);
+    expect(calls.filter(call => call === 'RUNUNIT')).toHaveLength(1);
+    expect(calls.filter(call => call === 'DELETE')).toHaveLength(1);
+  });
+
+  it('reports zero methods without alerts as notRun without assuming a SAP risk configuration', async () => {
+    const { http } = makeHttp({ testClasses: [testClass([])] });
+    const result = await executeAbapViaUnitTest(http, 'lv_result = 1.');
+    expect(result.success).toBe(false);
+    expect(result.failure).toMatchObject({ kind: 'notRun', title: expect.stringContaining('no test method') });
+    expect(result.rawAlerts).toEqual([]);
+  });
+
+  it.each(['RETURN.', 'CHECK 1 = 2.', 'EXIT.'])('preserves early-exit semantics for a listed method using %s', async code => {
+    const { http } = makeHttp({ testClasses: [testClass([], [testMethod(0, [])])] });
+    const result = await executeAbapViaUnitTest(http, code);
+    expect(result.success).toBe(true);
+    expect(result.failure).toBeUndefined();
+    expect(result.output).toEqual([]);
+  });
+
+  it('retains a class-level completion marker even when SAP lists zero methods', async () => {
+    const { http } = makeHttp({ testClasses: [testClass([{
+      kind: UnitTestAlertKind.failedAssertion, severity: UnitTestSeverity.critical,
+      title: 'EXEC_RESULT:', details: [], stack: []
+    }])] });
+    const result = await executeAbapViaUnitTest(http, 'CLEAR lv_result.');
+    expect(result.success).toBe(true);
+    expect(result.output).toEqual(['']);
+  });
+
+  it.each([true, false])('preserves specific runtime exceptions over zero-method classification (class alert=%s)', async classLevel => {
+    const exception = {
+      kind: UnitTestAlertKind.exception, severity: UnitTestSeverity.critical,
+      title: 'Exception Error <COMPUTE_INT_ZERODIVIDE>',
+      details: ['Division by zero in user code.'], stack: []
+    };
+    const cls = classLevel
+      ? testClass([exception])
+      : testClass([], [testMethod(1, [exception])]);
+    const { http } = makeHttp({ testClasses: [cls] });
+    const result = await executeAbapViaUnitTest(http, 'lv_result = 1 / 0.');
+    expect(result.success).toBe(false);
+    expect(result.failure).toMatchObject({
+      kind: 'exception', title: exception.title, severity: 'critical', details: exception.details
+    });
+  });
+
+  it('preserves critical payload failures over zero-method classification', async () => {
+    const { http } = makeHttp({ testClasses: [testClass([{
+      kind: UnitTestAlertKind.failedAssertion, severity: UnitTestSeverity.critical,
+      title: 'Setup failed', details: ['Before the payload method'], stack: []
+    }])] });
+    const result = await executeAbapViaUnitTest(http, 'lv_result = 1.');
+    expect(result.failure).toMatchObject({ kind: 'failedAssertion', title: 'Setup failed' });
+  });
+
+  it('cleans up and preserves an exception thrown by the AUnit request', async () => {
+    const { http, calls } = makeHttp({ failRun: true });
+    await expect(executeAbapViaUnitTest(http, 'lv_result = 1.')).rejects.toThrow('unit-test run failed');
+    expect(calls.filter(call => call === 'RUNUNIT')).toHaveLength(1);
+    expect(calls.slice(-2)).toEqual(['LOCK', 'DELETE']);
+  });
+
   it('reports syntax errors from the activation step without running unit tests', async () => {
     const { http, calls } = makeHttp({ failActivate: true });
     const result = await executeAbapViaUnitTest(http, `lv_result = 1.`);
