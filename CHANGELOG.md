@@ -3,6 +3,10 @@
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-07
+- DEV source previews accept `newSourcePath` from any local directory readable by the MCP process. Pass the absolute path of the selected UTF-8 file. Existing `SAP_MCP_SOURCE_ROOTS` settings are ignored.
+- The ED1 verification guide covers upgrading an existing global npm installation and restarting ZCode with its existing connection settings.
+
 ## [0.11.0] - 2026-12-07
 - Source changes and transportable ZIP updates can validate an existing workbench request through read-only CTS records when ADT explicitly reports a missing mapping or unimplemented resource. The fallback requires the existing object to be locked and registered under a modifiable current-user task in the selected request. Targeted activation resolves exact ADT identities, includes verified child references, and rechecks the inactive scope before and after apply.
 - Controlled ABAP source changes accept an allowed local UTF-8 file or a unique replacement against the inspected source hash. Reviews page through a frozen diff and status reports when a write outcome needs inspection. With no explicit confirmation setting, DEV source apply defaults to auto. Use `SAP_MCP_CONFIRMATION_MODE=native` to require manual confirmation for source changes.

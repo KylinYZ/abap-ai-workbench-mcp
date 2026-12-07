@@ -14,13 +14,34 @@ tags: [SAP, ED1, 验收]
 
 # ED1 现场验证手册
 
-适用版本 `0.11.0`。目标为 ED1 DEV、client `200`、`SAP_BASIS 751 SP2`、`S4CORE 101`。本手册中的 ED1 步骤待现场执行。测试用例中的名称和路径均为示例，请替换为已获准的专用程序、传输请求和本地文件。现场业务程序仅用于参考源码规模。
+适用版本 `0.11.1`。目标为 ED1 DEV、client `200`、`SAP_BASIS 751 SP2`、`S4CORE 101`。本手册中的 ED1 步骤待现场执行。测试用例中的名称和路径均为示例，请替换为已获准的专用程序、传输请求和本地文件。现场业务程序仅用于参考源码规模。
 
-## 1. 启动与只读确认
+## 1. 升级全局依赖包并确认 ED1 会话
 
-1. 从 [GitHub Release v0.11.0](https://github.com/KylinYZ/abap-ai-workbench-mcp/releases/tag/v0.11.0) 下载 `.tgz`，用 `Get-FileHash -Algorithm SHA256` 与随包校验文件核对。把 MCP 启动参数中的包规格替换为下载文件的绝对路径，例如 `npx -y C:/SAP-ED1/abap-ai-workbench-mcp-0.11.0.tgz`。保留原有指向 ED1 的私有环境文件配置。
-2. 使用 `focused`、`DEV`，保留当前的主机、客户端和对象命名空间白名单。在私有环境文件中设置 `SAP_MCP_SOURCE_ROOTS='["C:/SAP-ED1/source"]'`。验证默认源码审批时，移除现有 `SAP_MCP_CONFIRMATION_MODE` 显式配置。建议把 ZCode 的工具等待时间先设为 300 秒，并记录实测耗时。
-3. 完全重启 MCP 客户端。调用 `healthcheck` 核对会话标识、`configuredTarget` 中的客户端、profile 和角色，确认 `codeChangeConfirmationMode=auto`、`codeChangeConfirmationSource=dev-default`。若有重启前的计划 ID，查询应返回 `PLAN_NOT_FOUND`。用 SAP 系统状态核对 SID 和 SP，用只读 `runQuery` 复核组件版本。
+### 用 npm 原位升级
+
+完全退出 ZCode，在原有 Node.js/npm 环境中执行以下 PowerShell，原位升级到 `0.11.1`。若工作站通过离线介质接收发布包，可使用校验过的 `.tgz` 绝对路径作为 `npm.cmd install --global` 的包参数。[GitHub Release v0.11.1](https://github.com/KylinYZ/abap-ai-workbench-mcp/releases/tag/v0.11.1)
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$ed1ReleaseVersion = '0.11.1'
+$ed1GlobalRoot = npm.cmd root --global
+if ($LASTEXITCODE -ne 0 -or -not $ed1GlobalRoot) { throw '无法获取 npm 全局依赖目录' }
+$ed1ManifestPath = Join-Path $ed1GlobalRoot 'abap-ai-workbench-mcp\package.json'
+if (-not (Test-Path -LiteralPath $ed1ManifestPath -PathType Leaf)) {
+    throw '当前 npm 全局目录找不到已安装的 MCP 包，请切回原有 Node.js/npm 环境'
+}
+npm.cmd install --global "abap-ai-workbench-mcp@$ed1ReleaseVersion"
+if ($LASTEXITCODE -ne 0) { throw 'ED1 全局包升级失败' }
+
+$ed1InstalledVersion = (Get-Content -LiteralPath $ed1ManifestPath -Raw | ConvertFrom-Json).version
+if ($ed1InstalledVersion -ne $ed1ReleaseVersion) { throw "全局包版本不符：$ed1InstalledVersion" }
+Write-Output "abap-ai-workbench-mcp@$ed1InstalledVersion"
+```
+
+### 重启并核对目标
+
+沿用原有 ED1 条目启动 ZCode 并打开新会话。调用 `healthcheck` 核对会话标识、`configuredTarget` 中的客户端、profile 和角色。若有重启前的计划 ID，查询应返回 `PLAN_NOT_FOUND`。用 SAP 系统状态核对 SID 和 SP，用只读 `runQuery` 复核组件版本。
 
 ```abap
 SELECT component, release FROM cvers WHERE component IN ( 'SAP_BASIS', 'S4CORE' )
@@ -29,6 +50,8 @@ SELECT component, release FROM cvers WHERE component IN ( 'SAP_BASIS', 'S4CORE' 
 **通过标准**为 ED1、client `200`、BASIS `751`、S4CORE `101`、SP2 与当前操作授权一致。组件或环境不符时停止写入验收。
 
 ## 2. 已有请求和大源码应用（P1、P4、P5、P8）
+
+验证文件源码时，选取 MCP 进程可读的任意本地目录中的 UTF-8 文件，使用其绝对路径。验证 DEV 默认审批时，确认启动环境未显式设置 `SAP_MCP_CONFIRMATION_MODE`，且 `healthcheck` 返回 `codeChangeConfirmationMode=auto`、`codeChangeConfirmationSource=dev-default`。如为该用例调整了配置，重启 ZCode 后再检查。
 
 在 SE09/SE10 确认一个可修改工作台请求及当前 SAP 用户的可修改开发任务。要验证旧版本 CTS 兼容分支，专用程序须已登记于该任务，且有效锁登记可读。准备约 4,044 行 UTF-8 源文件，保留可检查的首尾差异，先记录活动源码哈希。调用 focused 工具 `sap` 预览。
 

@@ -8,7 +8,7 @@
 
 ## Current release
 
-- Version `0.11.0` adds file-based source changes, exact replacements, DEV automatic source approval, existing CTS request compatibility, and targeted activation. See [`CHANGELOG.md`](CHANGELOG.md).
+- Version `0.11.1` accepts user-selected UTF-8 source files from any local directory readable by the MCP process. See [`CHANGELOG.md`](CHANGELOG.md).
 - Repository: [`KylinYZ/abap-ai-workbench-mcp`](https://github.com/KylinYZ/abap-ai-workbench-mcp) — the maintenance repo; the previous repo `KylinYZ/mcp-abap-adt` is no longer updated.
 - Role entry points: `focused`/`developer` (188 tools), `business` (18), `operations` (58), `expert` (220). Older profiles (`safe`, `development`, `diagnostic-readonly`, `legacy-full`) remain supported; see [`docs/产品定位.md`](docs/产品定位.md).
 - Repository creation catalog: 31 kinds — `REAL_DEV_VERIFIED=28`, `CONTROLLED_IMPLEMENTED=1`, `AUTOMATION_VERIFIED=2`. The checked-in manifest is the authority: [`docs/evidence/repository-creation-maturity-evidence.json`](docs/evidence/repository-creation-maturity-evidence.json).
@@ -18,10 +18,10 @@
 
 ### Install the release package
 
-Download the `.tgz` and its SHA-256 checksum from [GitHub Release v0.11.0](https://github.com/KylinYZ/abap-ai-workbench-mcp/releases/tag/v0.11.0). Use the downloaded file's absolute path in your MCP client.
+Use the pinned npm release. For a local installation package, download the `.tgz` and SHA-256 checksum from [GitHub Release v0.11.1](https://github.com/KylinYZ/abap-ai-workbench-mcp/releases/tag/v0.11.1).
 
 ```bash
-npx -y C:/path/to/abap-ai-workbench-mcp-0.11.0.tgz
+npx -y abap-ai-workbench-mcp@0.11.1
 ```
 
 Example MCP configuration:
@@ -31,7 +31,7 @@ Example MCP configuration:
   "mcpServers": {
     "abap-ai-workbench-mcp": {
       "command": "npx",
-      "args": ["-y", "C:/path/to/abap-ai-workbench-mcp-0.11.0.tgz"],
+      "args": ["-y", "abap-ai-workbench-mcp@0.11.1"],
       "env": { "SAP_MCP_ENV_FILE": "C:\\path\\to\\sap-dev.env" }
     }
   }

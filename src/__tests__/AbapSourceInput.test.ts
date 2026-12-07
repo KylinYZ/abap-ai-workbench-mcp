@@ -3,7 +3,6 @@ import path from 'path';
 import {
   assertSourceBounds,
   MAX_ABAP_SOURCE_BYTES,
-  parseSourceRoots,
   readSourceFile,
   replaceSource,
   validateSourceInput
@@ -12,14 +11,14 @@ import { sourceHash } from '../safe/sourceTools';
 
 describe('ABAP source input', () => {
   let directory: string;
-  let allowed: string;
+  let sourceDirectory: string;
   let file: string;
 
   beforeEach(async () => {
     directory = await fs.mkdtemp(path.join(process.cwd(), '.source-input-test-'));
-    allowed = path.join(directory, 'allowed');
-    await fs.mkdir(allowed);
-    file = path.join(allowed, '中文.prog.abap');
+    sourceDirectory = path.join(directory, 'source files');
+    await fs.mkdir(sourceDirectory);
+    file = path.join(sourceDirectory, '中文.prog.abap');
     await fs.writeFile(file, '\ufeffREPORT ztest.\r\n* 中文\r\n');
   });
 
@@ -31,61 +30,39 @@ describe('ABAP source input', () => {
     await fs.rm(absolute, { recursive: true, force: true });
   });
 
-  it('parses optional deployment roots and preserves absolute paths with spaces', () => {
-    expect(parseSourceRoots(undefined)).toEqual([]);
-    expect(parseSourceRoots(' ')).toEqual([]);
-    expect(parseSourceRoots(JSON.stringify([allowed]))).toEqual([allowed]);
-    expect(() => parseSourceRoots(allowed)).toThrow('JSON array');
-    expect(() => parseSourceRoots('"relative"')).toThrow('absolute');
-    expect(() => parseSourceRoots('["relative"]')).toThrow('absolute');
-    expect(() => parseSourceRoots(JSON.stringify(new Array(33).fill(allowed)))).toThrow('32');
-  });
-
   it('reads strict UTF-8 once, strips BOM and preserves line terminators', async () => {
-    await expect(readSourceFile(file, { sourceRoots: [allowed] })).resolves.toBe('REPORT ztest.\r\n* 中文\r\n');
+    await expect(readSourceFile(file)).resolves.toBe('REPORT ztest.\r\n* 中文\r\n');
     await fs.writeFile(file, 'REPORT ztest.\n* no BOM');
-    await expect(readSourceFile(file, { sourceRoots: [allowed] })).resolves.toBe('REPORT ztest.\n* no BOM');
+    await expect(readSourceFile(file)).resolves.toBe('REPORT ztest.\n* no BOM');
   });
 
-  it('requires deployment-enabled roots and absolute paths', async () => {
-    await expect(readSourceFile(file, {})).rejects.toThrow('disabled');
-    await expect(readSourceFile('relative.prog.abap', { sourceRoots: [allowed] })).rejects.toThrow('absolute');
+  it('requires an absolute path', async () => {
+    await expect(readSourceFile('relative.prog.abap')).rejects.toThrow('absolute');
   });
 
-  it('rejects traversal and same-prefix sibling paths', async () => {
-    const sibling = path.join(directory, 'allowed-other');
-    await fs.mkdir(sibling);
-    const outside = path.join(sibling, 'secret.abap');
-    await fs.writeFile(outside, 'do not echo');
-    await expect(readSourceFile(outside, { sourceRoots: [allowed] })).rejects.toThrow('outside');
-    await expect(readSourceFile(path.join(allowed, '..', 'allowed-other', 'secret.abap'), { sourceRoots: [allowed] })).rejects.toThrow('outside');
-  });
-
-  it('rejects directory junctions escaping the canonical root', async () => {
-    const outside = path.join(directory, 'outside');
-    await fs.mkdir(outside);
-    await fs.writeFile(path.join(outside, 'secret.abap'), 'do not echo');
-    await fs.symlink(outside, path.join(allowed, 'link'), 'junction');
-    await expect(readSourceFile(path.join(allowed, 'link', 'secret.abap'), { sourceRoots: [allowed] })).rejects.toThrow('resolves outside');
+  it('reads a selected file through a junction to a different local directory', async () => {
+    const junction = path.join(directory, 'linked source');
+    await fs.symlink(sourceDirectory, junction, 'junction');
+    await expect(readSourceFile(path.join(junction, path.basename(file)))).resolves.toBe('REPORT ztest.\r\n* 中文\r\n');
   });
 
   it('rejects directories, invalid UTF-8, NUL bytes, empty files and oversized files', async () => {
-    await expect(readSourceFile(allowed, { sourceRoots: [directory] })).rejects.toThrow('regular file');
+    await expect(readSourceFile(sourceDirectory)).rejects.toThrow('regular file');
     for (const bytes of [Buffer.from([0xc3, 0x28]), Buffer.from([0xff, 0xfe, 0x41, 0])]) {
       await fs.writeFile(file, bytes);
-      await expect(readSourceFile(file, { sourceRoots: [allowed] })).rejects.toThrow('UTF-8');
+      await expect(readSourceFile(file)).rejects.toThrow('UTF-8');
     }
     await fs.writeFile(file, 'REPORT ztest.\0');
-    await expect(readSourceFile(file, { sourceRoots: [allowed] })).rejects.toThrow('NUL');
+    await expect(readSourceFile(file)).rejects.toThrow('NUL');
     await fs.writeFile(file, '   ');
-    await expect(readSourceFile(file, { sourceRoots: [allowed] })).rejects.toThrow('nonempty');
+    await expect(readSourceFile(file)).rejects.toThrow('nonempty');
     await fs.writeFile(file, Buffer.alloc(MAX_ABAP_SOURCE_BYTES + 1, 65));
-    await expect(readSourceFile(file, { sourceRoots: [allowed] })).rejects.toThrow('8 MiB');
+    await expect(readSourceFile(file)).rejects.toThrow('8 MiB');
   });
 
   it('does not echo inaccessible file paths in errors', async () => {
-    const missing = path.join(allowed, 'private-location-secret.abap');
-    const error = await readSourceFile(missing, { sourceRoots: [allowed] }).catch(error => error);
+    const missing = path.join(sourceDirectory, 'private-location-secret.abap');
+    const error = await readSourceFile(missing).catch(error => error);
     expect(error.message).toContain('Unable to read');
     expect(error.message).not.toContain('private-location');
   });
@@ -117,6 +94,6 @@ describe('ABAP source input', () => {
 
   const windowsTest = process.platform === 'win32' ? it : it.skip;
   windowsTest.each(['NUL', 'CON.txt', 'AUX', 'COM1.abap', 'LPT9', 'COM¹.txt', 'file.abap:stream', 'trailing.'])('rejects Windows device/stream/ambiguous segment %s', name => {
-    expect(() => validateSourceInput({ newSourcePath: path.join(allowed, name) })).toThrow('absolute local');
+    expect(() => validateSourceInput({ newSourcePath: path.join(sourceDirectory, name) })).toThrow('absolute local');
   });
 });

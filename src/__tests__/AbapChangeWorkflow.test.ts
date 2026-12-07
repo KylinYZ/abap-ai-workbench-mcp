@@ -266,7 +266,7 @@ describe('AbapChangeWorkflow', () => {
         supportsFormElicitation: () => true,
         autoApprove: () => policy().codeChangeConfirmationMode === 'auto',
         elicitInput
-      }, undefined, undefined, { sourceRoots: [directory] });
+      });
       const focused = new FocusedTaskHandlers((tool, args) => handlers.handle(tool, args), () => ({}));
       const response = await focused.handle('sap', { action: 'edit', params: {
         objectType: 'PROGRAM', objectName: 'ZTEST', newSourcePath: file,

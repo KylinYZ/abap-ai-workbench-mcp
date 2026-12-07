@@ -47,8 +47,7 @@ export class SafeAbapHandlers {
       allowTextConfirmation: false,
       supportsFormElicitation: () => false,
       elicitInput: async () => { throw new Error('Form elicitation is unavailable.'); }
-    },
-    private readonly sourceInputOptions: { sourceRoots?: readonly string[] } = {}
+    }
   ) {
     this.autoApprove = () => confirmationOptions.autoApprove?.() === true;
     this.confirmation = new AbapChangeConfirmation(workflow, confirmationOptions);
@@ -104,7 +103,7 @@ export class SafeAbapHandlers {
       },
       {
         name: 'previewAbapChange',
-        description: 'Validate and preview one complete ABAP source change. Provide exactly one candidate through newSource, deployment-enabled newSourcePath, or replacement. Large diffs return the first bounded page; use getAbapChangeStatus paging for more. Then call applyAbapChange directly; do not request a separate chat confirmation. Preview does not lock, write, or activate SAP objects. '
+        description: 'Validate and preview one complete ABAP source change. Provide exactly one candidate through newSource, newSourcePath, or replacement. Large diffs return the first bounded page; use getAbapChangeStatus paging for more. Then call applyAbapChange directly; do not request a separate chat confirmation. Preview does not lock, write, or activate SAP objects. '
           + (autoApprove ? 'The server auto policy applies this plan directly when applyAbapChange is called.' : 'The apply tool obtains the single server-managed confirmation.'),
         inputSchema: {
           type: 'object',
@@ -114,7 +113,7 @@ export class SafeAbapHandlers {
             newSource: { type: 'string', description: 'Complete proposed source. Exactly one of newSource, newSourcePath, and replacement is allowed.' },
             newSourcePath: {
               type: 'string',
-              description: 'Absolute UTF-8 file inside server-configured source roots; enabled only by deployment. Exactly one candidate field is allowed.'
+              description: 'Absolute path to the user-selected UTF-8 source file on the MCP host. Exactly one candidate field is allowed.'
             },
             replacement: {
               type: 'object',
@@ -350,10 +349,7 @@ export class SafeAbapHandlers {
     transportRequest: string;
     classInclude?: string;
   }): Promise<Record<string, unknown>> {
-    const preview = await this.workflow.preview({
-      ...input,
-      ...(input.newSourcePath !== undefined ? { sourceRoots: this.sourceInputOptions.sourceRoots || [] } : {})
-    });
+    const preview = await this.workflow.preview(input);
     const result = {
       ...preview,
       confirmationRequired: !this.autoApprove(),

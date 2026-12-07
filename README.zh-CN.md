@@ -8,7 +8,7 @@
 
 ## 当前版本
 
-- 版本 `0.11.0` 新增文件源码预览、精确片段替换、DEV 源码默认自动审批、已有 CTS 请求兼容和定向激活。完整历史见 [`CHANGELOG.md`](CHANGELOG.md)。
+- 版本 `0.11.1` 支持从任意可读本地目录选取 UTF-8 源码，无需配置目录白名单。完整历史见 [`CHANGELOG.md`](CHANGELOG.md)。
 - S/4HANA 1610 的现场操作和通过标准见 [ED1 验证手册](docs/ED1验证手册.md)。
 - 代码仓库：[`KylinYZ/abap-ai-workbench-mcp`](https://github.com/KylinYZ/abap-ai-workbench-mcp)（维护主仓库；原仓库 `KylinYZ/mcp-abap-adt` 不再更新）。
 - 角色入口：`focused` / `developer`（188 个工具）、`business`（18）、`operations`（58）、`expert`（220）。旧 profile（`safe`、`development`、`diagnostic-readonly`、`legacy-full`）继续兼容，完整目录见[产品定位](docs/产品定位.md)。
@@ -19,10 +19,10 @@
 
 ### 安装发布包
 
-从 [GitHub Release v0.11.0](https://github.com/KylinYZ/abap-ai-workbench-mcp/releases/tag/v0.11.0) 下载 `.tgz` 和 SHA-256 校验文件，将 MCP 客户端的包参数设为下载文件的绝对路径。
+使用固定版本的 npm 包。需要本地安装包时，可下载 `.tgz` 和 SHA-256 校验文件。[GitHub Release v0.11.1](https://github.com/KylinYZ/abap-ai-workbench-mcp/releases/tag/v0.11.1)
 
 ```bash
-npx -y C:/path/to/abap-ai-workbench-mcp-0.11.0.tgz
+npx -y abap-ai-workbench-mcp@0.11.1
 ```
 
 MCP 配置示例：
@@ -32,7 +32,7 @@ MCP 配置示例：
   "mcpServers": {
     "abap-ai-workbench-mcp": {
       "command": "npx",
-      "args": ["-y", "C:/path/to/abap-ai-workbench-mcp-0.11.0.tgz"],
+      "args": ["-y", "abap-ai-workbench-mcp@0.11.1"],
       "env": { "SAP_MCP_ENV_FILE": "D:\\path\\to\\sap-dev.env" }
     }
   }

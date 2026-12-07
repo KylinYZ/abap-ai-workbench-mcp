@@ -97,7 +97,7 @@ export class FocusedTaskHandlers {
       { action: 'table', purpose: 'Describe a classic Dictionary table', params: { tableName: 'T000' } },
       { action: 'dump', purpose: 'Read bounded ST22 summaries', params: { from: '2026-01-01T00:00:00+08:00', to: '2026-01-01T01:00:00+08:00' } },
       { action: 'diagnose', purpose: 'Start with system checks, or use from/to for dumps', params: {} },
-      { action: 'edit', purpose: 'Preview a source change from a UTF-8 workspace file, inline source, or an exact replacement', params: { objectType: 'PROGRAM', objectName: 'ZEXAMPLE', newSourcePath: 'D:/SAP/workspace/zexample.prog.abap', transportRequest: 'DEVK900001' } },
+      { action: 'edit', purpose: 'Preview a source change from a user-selected local UTF-8 file, inline source, or an exact replacement', params: { objectType: 'PROGRAM', objectName: 'ZEXAMPLE', newSourcePath: 'D:/SAP/workspace/zexample.prog.abap', transportRequest: 'DEVK900001' } },
       { action: 'create', purpose: 'Preview creation of one or more ABAP objects', params: { objects: [{ objectType: 'PROGRAM', objectName: 'ZEXAMPLE', source: 'REPORT zexample.' }], transportRequest: 'DEVK900001' } },
       { action: 'check', purpose: 'Run an ABAP syntax check', params: { code: 'WRITE / \'hello\'.' } },
       { action: 'test', purpose: 'Read the existing unit-test evaluation', params: {} },

@@ -261,15 +261,15 @@ describe('SafeAbapHandlers', () => {
     });
   });
 
-  it('forwards file and replacement candidates and keeps deployment roots server-owned', async () => {
+  it('forwards a selected file path or a replacement candidate', async () => {
     const workflow = { preview: jest.fn().mockResolvedValue({ status: 'preview' }) };
-    const handlers = new SafeAbapHandlers(workflow as never, undefined, undefined, undefined, { sourceRoots: ['C:\\work'] });
+    const handlers = new SafeAbapHandlers(workflow as never);
     await handlers.handle('previewAbapChange', {
       objectType: 'PROGRAM', objectName: 'ZTEST', transportRequest: 'DEVK900001',
-      newSourcePath: 'C:\\work\\test.abap', sourceRoots: ['C:\\']
+      newSourcePath: 'C:\\work\\test.abap'
     });
     expect(workflow.preview).toHaveBeenCalledWith(expect.objectContaining({
-      newSource: undefined, newSourcePath: 'C:\\work\\test.abap', sourceRoots: ['C:\\work']
+      newSource: undefined, newSourcePath: 'C:\\work\\test.abap'
     }));
     const replacement = { baselineHash: 'a'.repeat(64), oldText: 'old', newText: 'new' };
     await handlers.handle('previewAbapChange', {

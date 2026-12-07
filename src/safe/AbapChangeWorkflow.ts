@@ -52,7 +52,6 @@ export interface PreviewChangeInput {
   /** 可选：CLASS include 粒度目标（definitions/implementations/macros/testclasses）。 */
   classInclude?: string;
   /** 部署接线注入的进程内源码根目录，工具调用方无法提供。 */
-  sourceRoots?: readonly string[];
 }
 
 export interface ApplyChangeInput {
@@ -131,7 +130,7 @@ export class AbapChangeWorkflow {
     const targetSource = input.newSource !== undefined
       ? input.newSource
       : input.newSourcePath !== undefined
-        ? await readSourceFile(input.newSourcePath, { sourceRoots: input.sourceRoots })
+        ? await readSourceFile(input.newSourcePath)
         : replaceSource(originalSource, input.replacement as NonNullable<PreviewChangeInput['replacement']>);
     const targetHash = sourceHash(targetSource);
     if (originalHash === targetHash) {

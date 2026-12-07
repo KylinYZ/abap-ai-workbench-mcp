@@ -7,11 +7,6 @@ import { sourceHash } from './sourceTools.js';
 export const MAX_ABAP_SOURCE_BYTES = 8 * 1024 * 1024;
 export const MAX_ABAP_SOURCE_LINES = 100_000;
 
-export interface SourceInputOptions {
-  /** Absolute directories supplied by the deployment, never by a tool caller. */
-  sourceRoots?: readonly string[];
-}
-
 export interface SourceReplacement {
   baselineHash: string;
   oldText: string;
@@ -22,20 +17,6 @@ export interface AbapSourceInput {
   newSource?: string;
   newSourcePath?: string;
   replacement?: SourceReplacement;
-}
-
-export function parseSourceRoots(raw: string | undefined): string[] {
-  if (!raw?.trim()) return [];
-  let roots: unknown;
-  try {
-    roots = JSON.parse(raw);
-  } catch {
-    throw invalid('SAP_MCP_SOURCE_ROOTS must be a JSON array of absolute directory paths.');
-  }
-  if (!Array.isArray(roots) || roots.length > 32 || roots.some(root => typeof root !== 'string' || !safeAbsolutePath(root))) {
-    throw invalid('SAP_MCP_SOURCE_ROOTS must contain at most 32 absolute local directory paths.');
-  }
-  return roots.map(root => path.resolve(root));
 }
 
 export function validateSourceInput(input: AbapSourceInput): void {
@@ -97,28 +78,13 @@ export function replaceSource(original: string, replacement: SourceReplacement):
   return target;
 }
 
-export async function readSourceFile(filePath: string, options: SourceInputOptions): Promise<string> {
-  const roots = options.sourceRoots || [];
-  if (!roots.length) {
-    throw invalid('File source input is disabled. Configure SAP_MCP_SOURCE_ROOTS on the MCP server and restart it.');
-  }
-  if (!safeAbsolutePath(filePath) || roots.some(root => !safeAbsolutePath(root))) {
-    throw invalid('Source file and configured roots must be absolute local paths.');
-  }
+export async function readSourceFile(filePath: string): Promise<string> {
+  if (!safeAbsolutePath(filePath)) throw invalid('Source file must be an absolute local path.');
   const requested = path.resolve(filePath);
-  const lexicalRoots = roots.filter(root => isWithin(path.resolve(root), requested));
-  if (!lexicalRoots.length) throw invalid('Source file is outside the configured source roots.');
 
   try {
     const canonicalFile = await fs.realpath(requested);
-    const canonicalRoots = await Promise.all(lexicalRoots.map(async root => {
-      const canonical = await fs.realpath(root);
-      if (!(await fs.stat(canonical)).isDirectory()) throw invalid('A configured source root is not a directory.');
-      return canonical;
-    }));
-    if (!safeAbsolutePath(canonicalFile) || !canonicalRoots.some(root => isWithin(root, canonicalFile))) {
-      throw invalid('Source file resolves outside the configured source roots.');
-    }
+    if (!safeAbsolutePath(canonicalFile)) throw invalid('Source file must resolve to an absolute local path.');
     const before = await fs.stat(canonicalFile);
     if (!before.isFile() || before.size > MAX_ABAP_SOURCE_BYTES) {
       throw invalid('Source input must be a regular file of at most 8 MiB.');
@@ -160,13 +126,8 @@ export async function readSourceFile(filePath: string, options: SourceInputOptio
   } catch (error) {
     if (error instanceof SafeAbapError) throw error;
     // Filesystem exception strings can include arbitrary paths. Never echo them to MCP stdout.
-    throw invalid('Unable to read the source file safely. Check the configured roots, regular file, and server read permissions.');
+    throw invalid('Unable to read the source file safely. Check that the file exists and the MCP process has read permission.');
   }
-}
-
-function isWithin(root: string, candidate: string): boolean {
-  const relative = path.relative(root, candidate);
-  return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
 function safeAbsolutePath(value: unknown): value is string {

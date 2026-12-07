@@ -30,7 +30,7 @@ Git 仓库或对话输出：
      SAP_MCP_BASIS_RELEASE 显式指定。
 
 3. 生成配置
-   - 从 GitHub Release v0.11.0 下载 abap-ai-workbench-mcp-0.11.0.tgz 和
+   - 从 GitHub Release v0.11.1 下载 abap-ai-workbench-mcp-0.11.1.tgz 和
      SHA-256 校验文件，核对哈希并记下安装包的绝对路径。
    - 从安装包的 .env.example 模板生成私有环境文件（仓库外路径，例如
      C:\Users\<me>\.abap-ai-workbench\sap-prod.env）：
@@ -50,7 +50,7 @@ Git 仓库或对话输出：
        "mcpServers": {
          "abap-ai-workbench-mcp": {
            "command": "npx",
-           "args": ["-y", "<v0.11.0 tgz 绝对路径>"],
+           "args": ["-y", "<v0.11.1 tgz 绝对路径>"],
            "env": { "SAP_MCP_ENV_FILE": "<第3步的私有环境文件绝对路径>" }
          }
        }
@@ -59,7 +59,7 @@ Git 仓库或对话输出：
 
 5. 验证（不通过不得报告完成）
    - 手动拉起一次服务进程确认能启动（SAP_URL 可达性不阻塞启动）：
-     npx -y "<v0.11.0 tgz 绝对路径>"，观察无启动报错后退出。
+     npx -y "<v0.11.1 tgz 绝对路径>"，观察无启动报错后退出。
    - 重启我的 MCP 客户端后，列出工具清单：focused 入口基线为 188 个工具；
      抽查 healthcheck 返回 healthy 且 configuredTarget.toolProfile 正确。
    - 用 healthcheck 与一次最小只读调用（如 searchObject 一个已知对象）做
@@ -76,12 +76,12 @@ Git 仓库或对话输出：
 
 - **给 agent 的最小变体**：如果只想让 agent 改已有配置（例如从旧包名迁移），
   只发第 4-6 步，并附上一句"把现有的 @kylinyz/mcp-abap-abap-adt-api 配置
-  迁移到 v0.11.0 发布包，环境文件路径不变"。
+  迁移到 v0.11.1 发布包，环境文件路径不变"。
 - **旧包名迁移**：`@kylinyz/mcp-abap-abap-adt-api` 已 deprecate，npm 安装时
   会提示改用 `abap-ai-workbench-mcp`；配置迁移只需替换 npx 参数中的包名。
 - **安全边界**：提示词刻意让 agent 把凭据限制在仓库外的私有环境文件中、
   用固定版本号、验证阶段只做只读调用。不要放松这三点。
-- 工具数基线（0.11.0，与 ToolCatalogIntegrity.test.ts 对齐）：入口 profile
+- 工具数基线（0.11.1，与 ToolCatalogIntegrity.test.ts 对齐）：入口 profile
   focused/developer = development-workbench = 188，business = business-readonly
   = 18，operations = operations-readonly = 58，expert = legacy-full = 220；
   遗留 profile：safe = 7，development = 211，diagnostic-readonly = 150。

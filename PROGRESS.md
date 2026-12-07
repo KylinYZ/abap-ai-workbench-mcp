@@ -6,8 +6,8 @@
 
 ## 结论
 
-- 代码版本 `0.11.0` 支持文件源码应用、DEV 源码默认 auto、已有 CTS 请求兼容和定向激活。历史版本见 [`CHANGELOG.md`](CHANGELOG.md)。本版 ED1 真机验收待执行，步骤见 [ED1 验证手册](docs/ED1验证手册.md)。
-- 自动化门禁通过 210 套 Jest 测试、2,569 个用例及 TypeScript 构建。
+- 代码版本 `0.11.1` 支持从任意可读本地目录预览源码。历史版本见 [`CHANGELOG.md`](CHANGELOG.md)。本版 ED1 真机验收待执行，步骤见 [ED1 验证手册](docs/ED1验证手册.md)。
+- 自动化门禁通过 210 套 Jest 测试、2,567 个用例及 TypeScript 构建。
 - VSP 能力对齐：**64/71**（MCP_SUPERSET=13、EQUIVALENT=51、PARTIAL=3、INTENTIONAL_RESTRICTION=4）。剩余：`ui5.write` PARTIAL（需具备可写 filestore 控制器的目标 DEV，双系统 405 定性留档）；RESTRICTION 行中 `transport.merge-move` 与 `debug.amdp-helper` 建议永久维持，`install.zadt-vsp`/`install.abapgit` 为终态边界声明。逐行解除条件见看板。
 - S/4 低版本适配：全链完成，外部用户 ED1（S/4HANA 1610 / BASIS 751）端到端验收通过（指纹 rfc-probe/751、11 个 RAP 工具隐藏、85 字符长 IN 切行返 5 行）。遗留尾项（AMDP 工作流实测、SICF apc 人工步骤）挂在 [`docs/S4低版本适配规划.md`](docs/S4低版本适配规划.md) M5。
 - 维护仓库（2026-10-16）：`KylinYZ/abap-ai-workbench-mcp`，原仓库 `KylinYZ/mcp-abap-adt` 停更留档；上游 `mario-andreschak/mcp-abap-abap-adt-api` 以 upstream remote 保留备查，本项目为其二次开发维护版。GitHub 推送走本机代理 `127.0.0.1:7890`。

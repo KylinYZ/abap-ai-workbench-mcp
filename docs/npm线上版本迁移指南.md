@@ -1,6 +1,6 @@
-# 迁移到 `0.11.0`
+# 迁移到 `0.11.1`
 
-目标版本为 `0.11.0`。从 [GitHub Release](https://github.com/KylinYZ/abap-ai-workbench-mcp/releases/tag/v0.11.0) 获取安装包，并保留现有连接配置。DEV 未显式设置 `SAP_MCP_CONFIRMATION_MODE` 时，源码应用默认 auto。需要继续手工审批时，在原私有环境文件中显式设为 `native`。
+目标版本为 `0.11.1`。保留现有连接配置。DEV 未显式设置 `SAP_MCP_CONFIRMATION_MODE` 时，源码应用默认 auto。需要继续手工审批时，在原私有环境文件中显式设为 `native`。[GitHub Release](https://github.com/KylinYZ/abap-ai-workbench-mcp/releases/tag/v0.11.1)
 
 ## 迁移原则
 
@@ -22,7 +22,7 @@ Codex TOML：
 enabled = true
 startup_timeout_sec = 120
 command = 'C:\Program Files\nodejs\npx.cmd'
-args = ['-y', 'D:\sap-mcp-config\abap-ai-workbench-mcp-0.11.0.tgz']
+args = ['-y', 'abap-ai-workbench-mcp@0.11.1']
 
 [mcp_servers.sap-dev.env]
 SAP_MCP_ENV_FILE = 'D:\sap-mcp-config\sap-dev.env'
@@ -35,7 +35,7 @@ JSON/JSONC：
   "mcpServers": {
     "sap-dev": {
       "command": "npx",
-      "args": ["-y", "D:/sap-mcp-config/abap-ai-workbench-mcp-0.11.0.tgz"],
+      "args": ["-y", "abap-ai-workbench-mcp@0.11.1"],
       "env": { "SAP_MCP_ENV_FILE": "D:\\sap-mcp-config\\sap-dev.env" }
     }
   }
@@ -44,7 +44,7 @@ JSON/JSONC：
 
 多环境或多 Profile 别名逐个替换启动参数，不要合并进程，也不要把 QAS/PRD 改成 DEV。
 
-将示例中的 `.tgz` 替换为下载文件的绝对路径。若 npm 已提供目标版本，也可把该路径替换为 `abap-ai-workbench-mcp@0.11.0`。
+使用本地 `.tgz` 时，在 `args` 中用下载文件的绝对路径替换包名和版本。ED1 已安装全局包的工作站按 [ED1 验证手册](ED1验证手册.md) 原位升级。
 
 ## 只读验证
 
@@ -59,11 +59,11 @@ where.exe npx
 需要访问 npm 时验证目标包：
 
 ```powershell
-npm view abap-ai-workbench-mcp@0.11.0 version
-npm view abap-ai-workbench-mcp@0.11.0 bin
+npm view abap-ai-workbench-mcp@0.11.1 version
+npm view abap-ai-workbench-mcp@0.11.1 bin
 ```
 
-预期版本为 `0.11.0`，bin 为 `abap-ai-workbench-mcp`。若解析失败，可使用同版 `.tgz` 并保留旧配置备份。
+预期版本为 `0.11.1`，bin 为 `abap-ai-workbench-mcp`。若解析失败，可使用同版 `.tgz` 并保留旧配置备份。
 
 修改后完整退出并重启 MCP 客户端，然后按顺序确认：进程启动、工具列表加载、Profile 工具数、`healthcheck` 身份（如可用）和一次最小只读调用。
 

@@ -39,7 +39,6 @@ import { RevisionHandlers } from './handlers/RevisionHandlers.js';
 import { RapGeneratorHandlers } from './handlers/RapGeneratorHandlers.js';
 import { Sm21Handlers } from './handlers/Sm21Handlers.js';
 import { SafeAbapHandlers } from './handlers/SafeAbapHandlers.js';
-import { parseSourceRoots } from './safe/AbapSourceInput.js';
 import { SafeDebugHandlers } from './handlers/SafeDebugHandlers.js';
 import { SafeAdvancedHandlers } from './handlers/SafeAdvancedHandlers.js';
 import { SafeQualityHandlers } from './handlers/SafeQualityHandlers.js';
@@ -331,7 +330,7 @@ export class AbapAdtServer extends Server {
     super(
       {
         name: "abap-ai-workbench-mcp",
-        version: "0.11.0",
+        version: "0.11.1",
       },
       {
         capabilities: {
@@ -966,8 +965,6 @@ export class AbapAdtServer extends Server {
       autoApprove: () => this.safetyPolicy.confirmationAutoApprove,
       elicitInput: (params, timeoutMs) => this.elicitViaActiveRequest(params, timeoutMs),
       applyConfirmed: input => this.executionGate.run(() => creationWorkflow.apply(input))
-    }, {
-      sourceRoots: this.safetyPolicy.systemRole === 'DEV' ? parseSourceRoots(process.env.SAP_MCP_SOURCE_ROOTS) : []
     });
     const debugWorkflow = new DebugControlWorkflow(
       this.adtClient,
