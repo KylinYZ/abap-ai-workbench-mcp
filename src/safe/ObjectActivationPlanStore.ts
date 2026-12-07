@@ -53,7 +53,8 @@ export class ObjectActivationPlanStore {
     // 冻结执行载荷：objects 与 preaudit 一经写入不可变更
     const payload = {
       objects: structuredClone(input.payload.objects),
-      preauditRequested: input.payload.preauditRequested
+      preauditRequested: input.payload.preauditRequested,
+      ...(input.payload.targets ? { targets: structuredClone(input.payload.targets) } : {})
     };
     const plan: ObjectActivationPlan = {
       activationPlanId: this.createId(),

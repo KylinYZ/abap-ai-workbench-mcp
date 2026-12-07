@@ -59,7 +59,7 @@ export class SafeActivationHandlers {
     return [
       activationTool(
         'previewObjectActivation',
-        'List currently inactive ABAP objects (read-only) and freeze one bounded activation plan without activating anything.',
+        'Resolve exact named repository objects and their evidenced inactive references, or list eligible inactive objects. Freeze one bounded plan without activating anything.',
         previewSchema(),
         true,
         false
@@ -125,10 +125,17 @@ function previewSchema(): ToolDefinition['inputSchema'] {
     properties: {
       objectNames: {
         type: 'array',
+        description: 'Exact repository names. Includes are selected only through SAP-provided parent relations. Targeted apply rechecks ownership and scope before activation.',
         minItems: 1,
         maxItems: 50,
         optional: true,
         items: { type: 'string', minLength: 1, maxLength: 128 }
+      },
+      objectType: {
+        type: 'string',
+        description: 'Optional exact ADT type such as CLAS/OC to disambiguate objectNames. Requires objectNames.',
+        maxLength: 40,
+        optional: true
       },
       preauditRequested: { type: 'boolean', optional: true }
     },

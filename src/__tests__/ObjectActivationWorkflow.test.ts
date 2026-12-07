@@ -13,6 +13,10 @@ import { ObjectActivationPlanStore } from '../safe/ObjectActivationPlanStore';
 import { ObjectActivationWorkflow } from '../safe/ObjectActivationWorkflow';
 import type { InactiveObjectRecord } from '../adt/index.js';
 import type { ObjectActivationPreviewResult, PreviewObjectActivationInput } from '../safe/objectActivationTypes.js';
+import { inactiveObjects } from '../adt/api/activate';
+import type { AdtHTTP } from '../adt/AdtHTTP';
+import { syntheticInactiveObjectsXml } from './fixtures/inactiveObjects';
+import { SafeActivationHandlers } from '../handlers/SafeActivationHandlers';
 
 /**
  * preview 并收窄类型：只有 status='preview' 才返回 plan 视图，
@@ -46,7 +50,7 @@ function inactiveRecords(): InactiveObjectRecord[] {
         'adtcore:type': 'PROG/P',
         'adtcore:name': 'ZPROG_BETA',
         'adtcore:parentUri': '/sap/bc/adt/packages/zpkg',
-        user: 'OTHERUSER',
+        user: 'DEVUSER',
         deleted: false
       }
     },
@@ -73,6 +77,26 @@ function inactiveRecords(): InactiveObjectRecord[] {
   ];
 }
 
+function classTree(): InactiveObjectRecord[] {
+  const root = inactiveRecords()[0];
+  const uri = root.object!['adtcore:uri'];
+  const include = (name: string, suffix: string, parent = uri): InactiveObjectRecord => ({
+    object: {
+      ...root.object!,
+      'adtcore:name': name,
+      'adtcore:type': 'CLAS/OC',
+      'adtcore:uri': `${uri}/${suffix}`,
+      'adtcore:parentUri': parent
+    }
+  });
+  return [
+    root,
+    include('ZCL_ALPHA_DEFINITIONS', 'includes/definitions'),
+    include('ZCL_ALPHA_IMPLEMENTATIONS', 'includes/implementations'),
+    include('ZCL_ALPHA_METHOD', 'methods/run', `${uri}/includes/implementations`)
+  ];
+}
+
 /** ADT activate 的成功响应样例。 */
 const activationSuccess = {
   success: true,
@@ -92,9 +116,15 @@ function setup(overrides: Record<string, unknown> = {}, ttlMs = 60_000) {
   });
   const client = {
     inactiveObjects: jest.fn().mockResolvedValue(inactiveRecords()),
-    activate: jest.fn().mockResolvedValue(activationSuccess),
+    activate: jest.fn(),
     ...overrides
   };
+  if (!overrides.activate) {
+    client.activate.mockImplementation(async () => {
+      client.inactiveObjects.mockResolvedValue([]);
+      return activationSuccess;
+    });
+  }
   const auditEvents: Record<string, unknown>[] = [];
   const audit = { append: jest.fn(async event => { auditEvents.push(event); }) };
   const store = new ObjectActivationPlanStore(ttlMs, () => clock.now, () => 'activation-1');
@@ -177,6 +207,214 @@ describe('ObjectActivationWorkflow', () => {
     })], true);
   });
 
+  it('activates the complete evidenced class tree, preserves reference spelling, and ignores package siblings', async () => {
+    const records = classTree();
+    records[1].object!['adtcore:parentUri'] = records[1].object!['adtcore:parentUri'].toUpperCase();
+    const unrelated = inactiveRecords()[1];
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue([...records, unrelated]) });
+    const result = await expectPreview(test.workflow, { objectNames: ['ZCL_ALPHA'] });
+
+    expect(result.plan.objects.map(object => object.objectName)).toEqual([
+      'ZCL_ALPHA', 'ZCL_ALPHA_DEFINITIONS', 'ZCL_ALPHA_IMPLEMENTATIONS', 'ZCL_ALPHA_METHOD'
+    ]);
+    const payload = test.store.get('activation-1').payload!;
+    expect(payload.objects[1]['adtcore:parentUri']).toBe(records[1].object!['adtcore:parentUri']);
+    expect(payload.targets).toEqual([{
+      objectName: 'ZCL_ALPHA', objectType: 'CLAS/OC', objectUri: records[0].object!['adtcore:uri']
+    }]);
+    const applied = await test.workflow.apply('activation-1');
+    expect(applied).toMatchObject({ plan: { status: 'SUCCEEDED', result: { verification: 'inactive-feed-clear' } } });
+    expect(test.client.activate).toHaveBeenCalledWith(payload.objects, true);
+    expect(test.client.inactiveObjects).toHaveBeenCalledTimes(3);
+  });
+
+  it('discovers an exact repository root absent from the feed while requiring inactive owned child references', async () => {
+    const records = classTree().slice(1);
+    const searchObject = jest.fn().mockResolvedValue([
+      { 'adtcore:name': 'ZCL_ALPHA_OTHER', 'adtcore:type': 'CLAS/OC', 'adtcore:uri': '/sap/bc/adt/oo/classes/zcl_alpha_other' },
+      { 'adtcore:name': 'ZCL_ALPHA', 'adtcore:type': 'CLAS/OC', 'adtcore:uri': '/sap/bc/adt/oo/classes/ZCL_ALPHA' }
+    ]);
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue(records), searchObject });
+    const result = await expectPreview(test.workflow, { objectNames: ['ZCL_ALPHA'], objectType: 'CLAS/OC' });
+    expect(searchObject).toHaveBeenCalledWith('ZCL_ALPHA', 'CLAS/OC', 100);
+    expect(result.plan.objects.map(object => object.objectName)).toEqual(records.map(record => record.object!['adtcore:name']));
+    await test.workflow.apply('activation-1');
+    const submitted = test.client.activate.mock.calls[0][0];
+    expect(submitted).toHaveLength(3);
+    expect(submitted.some((object: Record<string, string>) => object['adtcore:uri'].endsWith('/ZCL_ALPHA'))).toBe(false);
+  });
+
+  it('never converts a repository search hit into inactive or ownership evidence', async () => {
+    const searchObject = jest.fn().mockResolvedValue([{
+      'adtcore:name': 'ZCL_ALPHA', 'adtcore:type': 'CLAS/OC', 'adtcore:uri': '/sap/bc/adt/oo/classes/zcl_alpha'
+    }]);
+    const empty = setup({ inactiveObjects: jest.fn().mockResolvedValue([]), searchObject });
+    expect(await empty.workflow.preview({ objectNames: ['ZCL_ALPHA'] })).toMatchObject({
+      status: 'no_inactive_objects',
+      diagnostics: { targetIssues: [{ code: 'INACTIVE_EVIDENCE_MISSING' }] }
+    });
+    const records = classTree();
+    delete (records[1].object as any).user;
+    const unattributed = setup({ inactiveObjects: jest.fn().mockResolvedValue(records), searchObject });
+    expect(await unattributed.workflow.preview({ objectNames: ['ZCL_ALPHA'] })).toMatchObject({
+      status: 'no_inactive_objects',
+      diagnostics: {
+        excludedObjects: [{ reasons: [{ code: 'OWNER_UNKNOWN', message: expect.any(String) }] }],
+        targetIssues: [{ code: 'INCOMPLETE_OBJECT_TREE' }]
+      }
+    });
+    expect(unattributed.client.activate).not.toHaveBeenCalled();
+  });
+
+  it('refuses ambiguous same-name objects and permits an explicit exact ADT type', async () => {
+    const root = inactiveRecords()[0];
+    const program: InactiveObjectRecord = { object: {
+      ...root.object!, 'adtcore:type': 'PROG/P', 'adtcore:uri': '/sap/bc/adt/programs/programs/zcl_alpha'
+    } };
+    const records = [root, program];
+    const ambiguous = setup({ inactiveObjects: jest.fn().mockResolvedValue(records) });
+    expect(await ambiguous.workflow.preview({ objectNames: ['ZCL_ALPHA'] })).toMatchObject({
+      status: 'no_inactive_objects', diagnostics: { targetIssues: [{ code: 'AMBIGUOUS_TARGET' }] }
+    });
+    const typed = setup({ inactiveObjects: jest.fn().mockResolvedValue(records) });
+    const result = await expectPreview(typed.workflow, { objectNames: ['ZCL_ALPHA'], objectType: 'CLAS/OC' });
+    expect(result.plan.objects).toHaveLength(1);
+    expect(result.plan.objects[0].objectType).toBe('CLAS/OC');
+  });
+
+  it('selects a report main reference only with an explicit parent relation and typed identity', async () => {
+    const root = inactiveRecords()[1];
+    const main: InactiveObjectRecord = { object: {
+      ...root.object!,
+      'adtcore:uri': `${root.object!['adtcore:uri']}/source/main`,
+      'adtcore:parentUri': root.object!['adtcore:uri']
+    } };
+    const unrelated = { object: { ...main.object!, 'adtcore:uri': '/sap/bc/adt/programs/programs/zother/source/main', 'adtcore:parentUri': '/sap/bc/adt/programs/programs/zother' } };
+    const searchObject = jest.fn().mockResolvedValue([root.object]);
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue([main, unrelated]), searchObject });
+    const preview = await expectPreview(test.workflow, { objectNames: ['ZPROG_BETA'], objectType: 'PROG/P' });
+    expect(preview.plan.objects.map(object => object.objectUri)).toEqual([main.object!['adtcore:uri']]);
+    await test.workflow.apply('activation-1');
+    expect(test.client.activate.mock.calls[0][0]).toEqual([expect.objectContaining({ 'adtcore:uri': main.object!['adtcore:uri'] })]);
+  });
+
+  it.each(['owner', 'missingOwner', 'deleted', 'type', 'name', 'parent', 'missingTarget', 'newSibling', 'missingSibling', 'missingSiblingUri'])(
+    'refuses %s drift before dispatch and terminates the stale plan',
+    async change => {
+      const records = classTree();
+      const test = setup({ inactiveObjects: jest.fn().mockResolvedValue(records) });
+      await expectPreview(test.workflow, { objectNames: ['ZCL_ALPHA'] });
+      const current = structuredClone(records);
+      if (change === 'owner') current[1].object!.user = 'OTHERUSER';
+      if (change === 'missingOwner') delete (current[1].object as any).user;
+      if (change === 'deleted') current[1].object!.deleted = true;
+      if (change === 'type') current[0].object!['adtcore:type'] = 'PROG/P';
+      if (change === 'name') current[0].object!['adtcore:name'] = 'ZOTHER';
+      if (change === 'parent') current[0].object!['adtcore:parentUri'] = '/sap/bc/adt/packages/zother';
+      if (change === 'missingTarget') current.length = 0;
+      if (change === 'missingSibling') current.splice(1, 1);
+      if (change === 'newSibling') current.push({ object: {
+        ...current[1].object!, 'adtcore:name': 'ZCL_ALPHA_NEW', 'adtcore:uri': '/sap/bc/adt/oo/classes/zcl_alpha/includes/new'
+      } });
+      if (change === 'missingSiblingUri') delete (current[1].object as any)['adtcore:uri'];
+      test.client.inactiveObjects.mockResolvedValue(current);
+
+      await expect(test.workflow.apply('activation-1')).rejects.toMatchObject({ code: 'STATE_DRIFT' });
+      expect(test.client.activate).not.toHaveBeenCalled();
+      expect(test.workflow.status('activation-1')).toMatchObject({ status: 'FAILED', primaryError: { stage: 'DRIFT_CHECK' } });
+      await expect(test.workflow.apply('activation-1')).rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
+    }
+  );
+
+  it('does not treat a changed unrelated package sibling as target drift', async () => {
+    const root = inactiveRecords()[0];
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue([root]) });
+    await expectPreview(test.workflow, { objectNames: ['ZCL_ALPHA'] });
+    test.client.inactiveObjects.mockResolvedValue([root, inactiveRecords()[1]]);
+    await expect(test.workflow.apply('activation-1')).resolves.toMatchObject({ plan: { status: 'SUCCEEDED' } });
+  });
+
+  it('fails before dispatch when the live feed cannot be read', async () => {
+    const test = setup();
+    await expectPreview(test.workflow, { objectNames: ['ZCL_ALPHA'] });
+    test.client.inactiveObjects.mockRejectedValue(new Error('unavailable'));
+    await expect(test.workflow.apply('activation-1')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    expect(test.workflow.status('activation-1').status).toBe('FAILED');
+    expect(test.client.activate).not.toHaveBeenCalled();
+  });
+
+  it('consumes the plan before asynchronous drift checks so concurrent apply cannot dispatch twice', async () => {
+    const test = setup();
+    await expectPreview(test.workflow, { objectNames: ['ZCL_ALPHA'] });
+    const first = test.workflow.apply('activation-1');
+    const second = test.workflow.apply('activation-1');
+    await expect(second).rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
+    await expect(first).resolves.toMatchObject({ plan: { status: 'SUCCEEDED' } });
+    expect(test.client.activate).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a truncated identity search and invalid objectType before creating a plan', async () => {
+    const test = setup({ searchObject: jest.fn().mockResolvedValue(Array.from({ length: 100 }, () => inactiveRecords()[0].object)) });
+    await expect(test.workflow.preview({ objectNames: ['ZCL_ALPHA'] })).rejects.toMatchObject({ code: 'OBJECT_RESOLUTION_FAILED' });
+    await expect(test.workflow.preview({ objectType: 'CLAS/OC' })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    await expect(test.workflow.preview({ objectNames: ['ZCL_ALPHA'], objectType: 'CLAS/*' })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    expect(test.client.activate).not.toHaveBeenCalled();
+  });
+
+  it('fails closed on a deleted or owner-unknown sibling during exact preview', async () => {
+    const records = classTree();
+    records[1].object!.deleted = true;
+    delete (records[2].object as any).user;
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue(records) });
+    const result = await test.workflow.preview({ objectNames: ['ZCL_ALPHA'] });
+    expect(result).toMatchObject({
+      status: 'no_inactive_objects',
+      diagnostics: {
+        candidateCount: 0, excludedCount: 2,
+        targetIssues: [{ objectName: 'ZCL_ALPHA', code: 'INCOMPLETE_OBJECT_TREE' }]
+      }
+    });
+    expect(test.client.activate).not.toHaveBeenCalled();
+  });
+
+  it.each(['residual', 'newSibling', 'readFailure'])('marks post-activation %s as UNKNOWN_OUTCOME without retry', async kind => {
+    const records = classTree();
+    const test = setup({
+      inactiveObjects: jest.fn().mockResolvedValue(records),
+      activate: jest.fn().mockResolvedValue(activationSuccess)
+    });
+    await expectPreview(test.workflow, { objectNames: ['ZCL_ALPHA'] });
+    test.client.inactiveObjects.mockResolvedValueOnce(records);
+    if (kind === 'readFailure') test.client.inactiveObjects.mockRejectedValue(new Error('malformed feed'));
+    if (kind === 'newSibling') test.client.inactiveObjects.mockResolvedValue([{ object: {
+      ...records[1].object!, 'adtcore:name': 'ZCL_ALPHA_NEW', 'adtcore:uri': '/sap/bc/adt/oo/classes/zcl_alpha/includes/new'
+    } }]);
+    await expect(test.workflow.apply('activation-1')).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME' });
+    expect(test.workflow.status('activation-1')).toMatchObject({ status: 'UNKNOWN_OUTCOME', primaryError: { stage: 'VERIFY' } });
+    await expect(test.workflow.apply('activation-1')).rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
+    expect(test.client.activate).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs exact discovery, native confirmation, and verified activation through the normal handler entry', async () => {
+    const records = classTree();
+    const searchObject = jest.fn().mockResolvedValue([records[0].object]);
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue(records), searchObject });
+    test.clock.now = Date.now();
+    const handlers = new SafeActivationHandlers(test.workflow, {
+      supportsFormElicitation: () => true,
+      elicitInput: jest.fn().mockResolvedValue({ action: 'accept', content: { decision: 'activate' } }),
+      applyConfirmed: (id, mode) => test.workflow.apply(id, mode)
+    });
+    const preview = await handlers.handle('previewObjectActivation', { objectNames: ['ZCL_ALPHA'], objectType: 'CLAS/OC' });
+    expect(preview).toMatchObject({ structuredContent: { status: 'preview', plan: { objects: expect.any(Array) } } });
+    expect(test.client.activate).not.toHaveBeenCalled();
+    await expect(handlers.handle('applyObjectActivation', { activationPlanId: 'activation-1' }))
+      .resolves.toMatchObject({ plan: { status: 'SUCCEEDED', result: { verification: 'inactive-feed-clear' } } });
+    expect(test.client.activate.mock.calls[0][0]).toHaveLength(4);
+    const status = await handlers.handle('getObjectActivationStatus', { activationPlanId: 'activation-1' });
+    expect(status).toMatchObject({ structuredContent: { plan: { status: 'SUCCEEDED' } } });
+  });
+
   it('returns no_inactive_objects without creating a plan when nothing is inactive', async () => {
     const test = setup({ inactiveObjects: jest.fn().mockResolvedValue([]) });
     const result = await test.workflow.preview({});
@@ -184,6 +422,122 @@ describe('ObjectActivationWorkflow', () => {
     expect(result).toMatchObject({ status: 'no_inactive_objects', confirmationRequired: false });
     // 没有创建任何 plan：查询未知 plan 应报 PLAN_NOT_FOUND
     await expect(test.workflow.apply('activation-1')).rejects.toMatchObject({ code: 'PLAN_NOT_FOUND' });
+    expect(test.client.activate).not.toHaveBeenCalled();
+  });
+
+  it('rejects partial explicit selection from raw XML and reports every directed exclusion', async () => {
+    const http = { request: jest.fn().mockResolvedValue({ body: syntheticInactiveObjectsXml }) };
+    const records = await inactiveObjects(http as unknown as AdtHTTP);
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue(records) });
+    const result = await test.workflow.preview({
+      objectNames: [
+        'ZPROG_OK', 'ZPROG_NO_PARENT', 'ZPROG_DELETED', 'ZPROG_FOREIGN',
+        'ZPROG_NO_OWNER', 'S4HK900009', 'ZFG_ROOT', 'ZPROG_MISSING'
+      ]
+    });
+
+    expect(result.status).toBe('no_inactive_objects');
+    expect(result.diagnostics).toMatchObject({
+      rawRecordCount: 8, matchingRecordCount: 8, candidateCount: 0,
+      excludedCount: 6, notFoundObjectNames: ['ZPROG_MISSING'], truncated: false
+    });
+    const excluded = result.diagnostics!.excludedObjects;
+    expect(excluded).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        objectName: 'ZPROG_NO_PARENT',
+        reasons: [{ code: 'MISSING_TYPED_REFERENCE', message: expect.stringContaining('adtcore:parentUri') }]
+      }),
+      expect.objectContaining({ objectName: 'ZPROG_DELETED', reasons: [{ code: 'DELETED', message: expect.any(String) }] }),
+      expect.objectContaining({ objectName: 'ZPROG_FOREIGN', reasons: [{ code: 'OWNER_MISMATCH', message: expect.any(String) }] }),
+      expect.objectContaining({ objectName: 'ZPROG_NO_OWNER', reasons: [{ code: 'OWNER_UNKNOWN', message: expect.any(String) }] }),
+      expect.objectContaining({ objectName: 'S4HK900009', recordKind: 'transport', reasons: [{ code: 'TRANSPORT_ONLY', message: expect.any(String) }] }),
+      expect.objectContaining({ objectName: 'LZFG_ROOTTOP', reasons: expect.arrayContaining([
+        { code: 'POLICY_DENIED', message: expect.any(String) }
+      ]) })
+    ]));
+    expect(test.client.activate).not.toHaveBeenCalled();
+    await expect(test.workflow.apply('activation-1')).rejects.toMatchObject({ code: 'PLAN_NOT_FOUND' });
+  });
+
+  it('explains an excluded target without claiming it was absent or creating a plan', async () => {
+    const record = inactiveRecords()[0];
+    delete (record.object as Partial<NonNullable<InactiveObjectRecord['object']>>)['adtcore:parentUri'];
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue([record]) });
+    const result = await test.workflow.preview({ objectNames: ['ZCL_ALPHA'] });
+    expect(result).toMatchObject({
+      status: 'no_inactive_objects', confirmationRequired: false,
+      diagnostics: {
+        matchingRecordCount: 1, candidateCount: 0, excludedCount: 1, notFoundObjectNames: [],
+        excludedObjects: [{
+          objectName: 'ZCL_ALPHA',
+          reasons: [{ code: 'MISSING_TYPED_REFERENCE', message: expect.stringContaining('parentUri') }]
+        }]
+      }
+    });
+    await expect(test.workflow.apply('activation-1')).rejects.toMatchObject({ code: 'PLAN_NOT_FOUND' });
+    expect(test.client.activate).not.toHaveBeenCalled();
+  });
+
+  it('reports an unobserved exact name without guessing a subobject relationship', async () => {
+    const test = setup();
+    const result = await test.workflow.preview({ objectNames: ['ZCL_ALPHA_INCLUDE'] });
+    expect(result).toMatchObject({
+      status: 'no_inactive_objects',
+      diagnostics: {
+        candidateCount: 0, matchingRecordCount: 0,
+        excludedObjects: [], notFoundObjectNames: ['ZCL_ALPHA_INCLUDE']
+      }
+    });
+  });
+
+  it('never activates foreign, unattributed, deleted, or disallowed objects in an unfiltered preview', async () => {
+    const http = { request: jest.fn().mockResolvedValue({ body: syntheticInactiveObjectsXml }) };
+    const records = await inactiveObjects(http as unknown as AdtHTTP);
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue(records) });
+    const result = await expectPreview(test.workflow);
+    expect(result.plan.objects.map(object => object.objectName)).toEqual(['ZPROG_OK', 'ZFG_ROOT']);
+    await test.workflow.apply('activation-1');
+    expect(test.client.activate.mock.calls[0][0]).toHaveLength(2);
+  });
+
+  it('reports namespace denial for an exact subobject name without adding it to a plan', async () => {
+    const http = { request: jest.fn().mockResolvedValue({ body: syntheticInactiveObjectsXml }) };
+    const records = await inactiveObjects(http as unknown as AdtHTTP);
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue(records) });
+    const result = await test.workflow.preview({ objectNames: ['LZFG_ROOTTOP'] });
+    expect(result).toMatchObject({
+      status: 'no_inactive_objects',
+      diagnostics: { excludedObjects: [{ objectName: 'LZFG_ROOTTOP', reasons: [{ code: 'POLICY_DENIED', message: expect.any(String) }] }] }
+    });
+    expect(test.client.activate).not.toHaveBeenCalled();
+  });
+
+  it('bounds directed exclusion details while retaining accurate counts', async () => {
+    const records = Array.from({ length: 105 }, () => {
+      const record = inactiveRecords()[0];
+      record.object!.deleted = true;
+      return record;
+    });
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue(records) });
+    const result = await test.workflow.preview({ objectNames: ['ZCL_ALPHA'] });
+    expect(result.diagnostics).toMatchObject({
+      rawRecordCount: 105, matchingRecordCount: 105, candidateCount: 0,
+      excludedCount: 105, truncated: true
+    });
+    expect(result.diagnostics!.excludedObjects).toHaveLength(100);
+  });
+
+  it('enforces the configured system role before querying SAP even when called directly', async () => {
+    const test = setup();
+    const policy = new SafetyPolicy({
+      sapUrl: 'https://dev.example.test', sapClient: '100', sapUser: 'DEVUSER', systemRole: 'QAS',
+      allowedHosts: 'dev.example.test', allowedClients: '100', allowedNamespaces: 'Z',
+      auditPath: 'C:\\audit', toolProfile: 'development-workbench'
+    });
+    const workflow = new ObjectActivationWorkflow(test.client, policy, test.store, { append: jest.fn() });
+    await expect(workflow.preview({})).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+    await expect(workflow.apply('activation-1')).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+    expect(test.client.inactiveObjects).not.toHaveBeenCalled();
     expect(test.client.activate).not.toHaveBeenCalled();
   });
 

@@ -15,18 +15,17 @@
  *    UNKNOWN_OUTCOME 并终结——部分对象可能已激活，本地无法判定真实状态，
  *    因此绝不自动重试、绝不自动删除；必须先人工只读复查再决定下一步。
  *
- * 设计取舍（有意不做的事）：
- * - 不做 apply 前 drift 复查（对比 preview 时的未激活集合）：TTL 已限制窗口，
- *   且其他用户可能并行激活对象导致集合天然变化；ADT activate 对已激活对象
- *   是无害的幂等操作，重复整包激活不会产生副作用。
+ * 显式名称的预览冻结根对象身份及全部有非激活证据的关联引用。
+ * apply 派发前只读复查归属与范围，激活后复查该范围的非激活残留。
  */
-import type { ActivationResult, InactiveObject, InactiveObjectRecord } from '../adt/index.js';
+import type { ActivationResult, InactiveObject, InactiveObjectRecord, SearchResult } from '../adt/index.js';
 import type { AuditEvent } from './AuditLogger.js';
 import { SafeAbapError } from './errors.js';
 import { ObjectActivationPlanStore } from './ObjectActivationPlanStore.js';
 import { SafetyPolicy } from './SafetyPolicy.js';
 import type {
   InactiveObjectCandidate,
+  ObjectActivationTarget,
   ObjectActivationPlan,
   ObjectActivationPlanView,
   ObjectActivationPreviewResult,
@@ -39,6 +38,8 @@ import type {
 interface ObjectActivationClient {
   /** 只读：列出当前系统全部未激活对象条目 */
   inactiveObjects(): Promise<InactiveObjectRecord[]>;
+  /** 只读精确身份发现；旧端口缺失时仅使用清单中已提供的身份。 */
+  searchObject?(query: string, objectType?: string, max?: number): Promise<SearchResult[]>;
   /** 写入：批量激活 ADT 对象（preaudit 语义与 legacy activate 一致） */
   activate(object: InactiveObject | InactiveObject[], preauditRequested?: boolean): Promise<ActivationResult>;
 }
@@ -52,6 +53,28 @@ interface ActivationAuditSink {
 const MAX_ACTIVATION_OBJECTS = 50;
 /** 结果摘要中保留的最大 ADT 消息条数，超出截断。 */
 const MAX_RESULT_MESSAGES = 20;
+const MAX_EXCLUDED_OBJECTS = 100;
+
+/** 定向预览的只读诊断，解释精确身份发现和整对象范围的排除原因。 */
+export interface ObjectActivationSelectionDiagnostics {
+  requestedObjectNames: string[];
+  rawRecordCount: number;
+  matchingRecordCount: number;
+  candidateCount: number;
+  excludedCount: number;
+  excludedObjects: Array<{
+    objectName: string;
+    recordKind: 'object' | 'transport';
+    reasons: Array<{ code: string; message: string }>;
+  }>;
+  notFoundObjectNames: string[];
+  targetIssues: Array<{ objectName: string; code: string; message: string }>;
+  truncated: boolean;
+}
+
+type ActivationPreviewWithDiagnostics = (ObjectActivationPreviewResult | ObjectActivationEmptyResult) & {
+  diagnostics?: ObjectActivationSelectionDiagnostics;
+};
 
 export class ObjectActivationWorkflow {
   constructor(
@@ -63,29 +86,32 @@ export class ObjectActivationWorkflow {
 
   /**
    * preview：只读收集未激活对象并生成激活 plan。
-   * - input 仅允许 objectNames（可选过滤）与 preauditRequested（可选开关）；
+   * - input 允许 objectNames、可选精确 objectType 与 preauditRequested；
    * - 不调用 activate，绝不产生任何 SAP 副作用；
    * - 无候选时返回 no_inactive_objects 且不创建 plan；
    * - 候选超过上限时要求调用方用 objectNames 显式缩小范围。
    */
   async preview(
     input: PreviewObjectActivationInput
-  ): Promise<ObjectActivationPreviewResult | ObjectActivationEmptyResult> {
-    assertAllowedKeys(input, ['objectNames', 'preauditRequested'], 'activation preview');
+  ): Promise<ActivationPreviewWithDiagnostics> {
+    assertAllowedKeys(input, ['objectNames', 'objectType', 'preauditRequested'], 'activation preview');
+    this.policy.assertToolOperationAllowed('previewObjectActivation');
     const objectNames = parseObjectNames(input?.objectNames);
+    const objectType = parseObjectType(input.objectType, objectNames);
     // preauditRequested 缺省为 true：与 legacy activate 的默认安全行为保持一致
     const preauditRequested = input?.preauditRequested === undefined ? true : Boolean(input.preauditRequested);
 
     // 只读收集：inactiveObjects 是纯读 ADT 报表
-    const records = await this.collectInactiveRecords();
-    const candidates = selectCandidates(records, objectNames);
+    const { candidates, diagnostics, targets } = await this.collectInactiveRecords(objectNames, objectType);
+    const diagnosticResult = objectNames.length > 0 ? { diagnostics } : {};
     if (candidates.length === 0) {
       return {
         status: 'no_inactive_objects',
         message: objectNames.length > 0
-          ? 'None of the requested objects is currently inactive; no activation plan was created.'
-          : 'The system reports no inactive objects; no activation plan was created.',
-        confirmationRequired: false
+          ? 'No eligible exact-name activation candidate was found. Review diagnostics for excluded or unreported targets; no activation plan was created.'
+          : 'No eligible inactive objects were found for the current user and policy; no activation plan was created.',
+        confirmationRequired: false,
+        ...diagnosticResult
       };
     }
     if (candidates.length > MAX_ACTIVATION_OBJECTS) {
@@ -104,7 +130,8 @@ export class ObjectActivationWorkflow {
         'adtcore:name': candidate.objectName,
         'adtcore:parentUri': candidate.parentUri
       })),
-      preauditRequested
+      preauditRequested,
+      ...(objectNames.length > 0 ? { targets } : {})
     };
     const plan = this.plans.create({
       context: activationContext(this.policy),
@@ -122,7 +149,7 @@ export class ObjectActivationWorkflow {
       this.plans.setStatus(plan.activationPlanId, 'FAILED');
       throw error;
     }
-    return { status: 'preview', plan: this.status(plan.activationPlanId), confirmationRequired: true };
+    return { status: 'preview', plan: this.status(plan.activationPlanId), confirmationRequired: true, ...diagnosticResult };
   }
 
   /** 本地查询 plan 状态（带上下文校验，跨上下文访问报 POLICY_DENIED）。 */
@@ -140,6 +167,7 @@ export class ObjectActivationWorkflow {
     /** 确认层如实传入的确认方式：native elicitation / 部署级 auto-config；缺省 elicitation 保持旧行为 */
     confirmationMode: 'elicitation' | 'auto-config' = 'elicitation'
   ): Promise<Record<string, unknown>> {
+    this.policy.assertToolOperationAllowed('applyObjectActivation');
     const context = activationContext(this.policy);
     const previewed = this.plans.getForContext(activationPlanId, context);
     // 过期 plan 单独报 PLAN_EXPIRED：与“已被消费”区分，提示调用方必须重新 preview
@@ -157,8 +185,13 @@ export class ObjectActivationWorkflow {
     if (!payload) {
       throw new SafeAbapError('PLAN_NOT_EXECUTABLE', 'activation-plan', 'Object activation plan payload is unavailable.');
     }
-
-    // 进入 RUNNING：同一 plan 从此不可再次 apply
+    const frozenObjects = payload.objects;
+    for (const object of previewed.objects) {
+      this.policy.assertMutationAllowed(object.objectName);
+      if (!object.user || object.user.trim().toUpperCase() !== this.policy.sapUser.trim().toUpperCase()) {
+        throw new SafeAbapError('POLICY_DENIED', 'activation-plan', 'Activation requires a verified current-user inactive object.');
+      }
+    }
     // 进入 RUNNING：同一 plan 从此不可再次 apply；确认方式由确认层如实传入
     const plan = this.plans.beginRun(activationPlanId, context, confirmationMode);
     try {
@@ -170,11 +203,32 @@ export class ObjectActivationWorkflow {
       this.plans.setStatus(activationPlanId, 'FAILED');
       throw error;
     }
+    if (payload.targets) {
+      try {
+        const records = await this.readInactiveRecords();
+        const current = this.selectTargetCandidates(records, payload.targets);
+        const expectedKeys = previewed.objects.map(candidateKey).sort();
+        if (current.incomplete || JSON.stringify(current.candidates.map(candidateKey).sort()) !== JSON.stringify(expectedKeys)) {
+          throw new SafeAbapError(
+            'STATE_DRIFT', 'DRIFT_CHECK',
+            'The current inactive target identity, ownership or scope differs from the preview. Create a new preview before activation.'
+          );
+        }
+        this.plans.recordStage(activationPlanId, { stage: 'DRIFT_CHECK', success: true });
+      } catch (error) {
+        const failure = error instanceof SafeAbapError ? error
+          : new SafeAbapError('VALIDATION_FAILED', 'DRIFT_CHECK', 'The current inactive target scope could not be verified. No activation was dispatched.');
+        this.plans.recordStage(activationPlanId, { stage: 'DRIFT_CHECK', success: false, message: failure.message });
+        this.plans.recordResult(activationPlanId, undefined, { code: failure.code, stage: 'DRIFT_CHECK', message: failure.message });
+        this.plans.setStatus(activationPlanId, 'FAILED');
+        throw failure;
+      }
+    }
 
     let result: ActivationResult;
     try {
       // 单次激活调用：preaudit 语义与 plan 冻结值一致
-      result = await this.client.activate(payload.objects, payload.preauditRequested);
+      result = await this.client.activate(frozenObjects, payload.preauditRequested);
     } catch {
       // 请求异常：远端结果未知（连接中断/超时都可能导致部分激活已生效）
       return this.failWithUnknownOutcome(activationPlanId, plan, new SafeAbapError(
@@ -193,8 +247,23 @@ export class ObjectActivationWorkflow {
       ));
     }
 
-    const summary = summarizeActivation(result);
     this.plans.recordStage(activationPlanId, { stage: 'EXECUTE', success: true });
+    const summary = summarizeActivation(result);
+    if (payload.targets) {
+      try {
+        const records = await this.readInactiveRecords();
+        if (payload.targets.some(target => targetRecords(records, target).length > 0)) {
+          throw new Error('Inactive target records remain.');
+        }
+      } catch {
+        return this.failWithUnknownOutcome(activationPlanId, plan, new SafeAbapError(
+          'UNKNOWN_OUTCOME', 'VERIFY',
+          'Activation was dispatched, but the target inactive scope could not be proven clear. Review read-only evidence before any further activation.'
+        ));
+      }
+      summary.verification = 'inactive-feed-clear';
+      this.plans.recordStage(activationPlanId, { stage: 'VERIFY', success: true, message: 'Target absent from inactive feed; active source readback is separate.' });
+    }
     this.plans.recordResult(activationPlanId, summary);
     this.plans.setStatus(activationPlanId, 'SUCCEEDED');
     await this.audit.append(activationAuditEvent(plan, this.policy, 'OBJECT_ACTIVATION_COMPLETED', true, summary));
@@ -221,49 +290,220 @@ export class ObjectActivationWorkflow {
     throw new SafeAbapError(error.code, error.stage, error.message, { plan: this.status(activationPlanId) });
   }
 
-  /**
-   * 只读收集并规范化 inactiveObjects 记录：
-   * - 只保留 record.object 存在的条目（纯 transport 条目无法独立激活）；
-   * - 跳过 deleted 标记条目：激活“已删除”对象不是本工具的任务，
-   *   删除走独立的受控清理工作流。
-   */
-  private async collectInactiveRecords(): Promise<InactiveObjectCandidate[]> {
-    const records: InactiveObjectRecord[] = await this.client.inactiveObjects();
+  /** 清单提供非激活与归属证据，仓库搜索仅用于定位根对象身份。 */
+  private async collectInactiveRecords(objectNames: string[], objectType?: string): Promise<{
+    candidates: InactiveObjectCandidate[];
+    diagnostics: ObjectActivationSelectionDiagnostics;
+    targets: ObjectActivationTarget[];
+  }> {
+    const records = await this.readInactiveRecords();
+    const diagnostics: ObjectActivationSelectionDiagnostics = {
+      requestedObjectNames: objectNames, rawRecordCount: records.length,
+      matchingRecordCount: 0, candidateCount: 0, excludedCount: 0,
+      excludedObjects: [], notFoundObjectNames: [], targetIssues: [], truncated: false
+    };
+    const targets: ObjectActivationTarget[] = [];
+    for (const objectName of objectNames) {
+      let identities: ObjectActivationTarget[];
+      if (this.client.searchObject) {
+        // quickSearch 可能模糊命中，必须再次精确匹配；截断结果不能证明唯一性。
+        const matches = await this.client.searchObject(objectName, objectType, 100);
+        if (!Array.isArray(matches) || matches.length >= 100) {
+          throw new SafeAbapError('OBJECT_RESOLUTION_FAILED', 'PREVIEW', 'Repository identity search is unbounded or truncated. Refine the exact object type.');
+        }
+        identities = matches.map(match => ({
+          objectName: normalizedName(match['adtcore:name']),
+          objectType: normalizedName(match['adtcore:type']),
+          objectUri: String(match['adtcore:uri'] || '').trim()
+        }));
+      } else {
+        // 兼容旧端口：仅接受本次清单实际提供的精确身份，不构造 URI。
+        const named = records.filter(record => normalizedName(record?.object?.['adtcore:name']) === objectName);
+        const namedUris = new Set(named.map(record => uriKey(record.object?.['adtcore:uri'])));
+        identities = named.filter(record => !namedUris.has(uriKey(record.object?.['adtcore:parentUri'])))
+          .map(record => ({
+            objectName: normalizedName(record.object!['adtcore:name']),
+            objectType: normalizedName(record.object!['adtcore:type']),
+            objectUri: String(record.object!['adtcore:uri'] || '').trim()
+          }));
+      }
+      const exact = identities.filter(identity => identity.objectName === objectName
+        && (!objectType || identity.objectType === objectType)
+        && identity.objectType && safeObjectUri(identity.objectUri));
+      const unique = [...new Map(exact.map(identity => [targetKey(identity), identity])).values()];
+      if (unique.length > 1) {
+        diagnostics.targetIssues.push({ objectName, code: 'AMBIGUOUS_TARGET', message: 'The exact name identifies multiple repository objects. Specify an exact objectType or inspect the identities in ADT.' });
+        continue;
+      }
+      if (unique.length === 1) targets.push(unique[0]);
+    }
+
+    const selected = objectNames.length > 0
+      ? this.selectTargetCandidates(records, targets)
+      : { candidates: [] as InactiveObjectCandidate[], incomplete: false };
+    const related = new Set(targets.flatMap(target => targetRecords(records, target)));
+    for (const record of records) {
+      const name = normalizedName(record?.object?.['adtcore:name']);
+      const transportName = normalizedName(record?.transport?.['adtcore:name']);
+      if (objectNames.length > 0 && !objectNames.includes(name) && !objectNames.includes(transportName) && !related.has(record)) continue;
+      diagnostics.matchingRecordCount += 1;
+      const reasons = this.exclusionReasons(record);
+      if (objectNames.length === 0 && reasons.length === 0) selected.candidates.push(candidateFrom(record.object!));
+      if (reasons.length > 0) {
+        diagnostics.excludedCount += 1;
+        if (diagnostics.excludedObjects.length < MAX_EXCLUDED_OBJECTS) {
+          diagnostics.excludedObjects.push({ objectName: name || transportName, recordKind: record.object ? 'object' : 'transport', reasons });
+        }
+      }
+    }
+    for (const target of targets) {
+      const scoped = targetRecords(records, target);
+      if (scoped.length === 0) {
+        diagnostics.targetIssues.push({ objectName: target.objectName, code: 'INACTIVE_EVIDENCE_MISSING', message: 'Repository identity exists, but this feed provides no inactive target evidence.' });
+      } else if (scoped.some(record => this.exclusionReasons(record).length > 0 || !matchesRootIdentity(record, target))) {
+        diagnostics.targetIssues.push({ objectName: target.objectName, code: 'INCOMPLETE_OBJECT_TREE', message: 'At least one inactive reference in this object scope is ineligible. The entire target scope was excluded.' });
+      }
+    }
+    diagnostics.notFoundObjectNames = objectNames.filter(name => !targets.some(target => target.objectName === name)
+      && !records.some(record => normalizedName(record?.object?.['adtcore:name']) === name || normalizedName(record?.transport?.['adtcore:name']) === name));
+    // 显式选择作为一个整体确认，不能静默少激活某个请求对象或 sibling。
+    if (objectNames.length > 0 && (selected.incomplete || targets.length !== objectNames.length)) {
+      selected.candidates = [];
+    }
+    diagnostics.candidateCount = selected.candidates.length;
+    diagnostics.truncated = diagnostics.excludedCount > diagnostics.excludedObjects.length;
+    return { candidates: selected.candidates, diagnostics, targets };
+  }
+
+  private async readInactiveRecords(): Promise<InactiveObjectRecord[]> {
+    const records = await this.client.inactiveObjects();
     if (!Array.isArray(records)) {
       throw new SafeAbapError('VALIDATION_FAILED', 'PREVIEW', 'Inactive object response has an unexpected shape.');
     }
-    const candidates: InactiveObjectCandidate[] = [];
-    for (const record of records) {
-      const element = record?.object;
-      if (!element || element.deleted) continue;
-      const objectType = String(element['adtcore:type'] || '').trim().toUpperCase();
-      const objectName = String(element['adtcore:name'] || '').trim().toUpperCase();
-      const objectUri = String(element['adtcore:uri'] || '').trim();
-      const parentUri = String(element['adtcore:parentUri'] || '').trim();
-      if (!objectType || !objectName || !objectUri || !parentUri) continue;
-      candidates.push({
-        objectType,
-        objectName,
-        objectUri,
-        parentUri,
-        ...(element.user ? { user: String(element.user).trim() } : {})
-      });
+    return records;
+  }
+
+  /** 不因排除某个 include 而生成不完整的对象激活计划。 */
+  private selectTargetCandidates(records: InactiveObjectRecord[], targets: ObjectActivationTarget[]) {
+    const candidates = new Map<string, InactiveObjectCandidate>();
+    let incomplete = false;
+    for (const target of targets) {
+      const scoped = targetRecords(records, target);
+      if (scoped.length === 0 || scoped.some(record => this.exclusionReasons(record).length > 0 || !matchesRootIdentity(record, target))) {
+        incomplete = true;
+        continue;
+      }
+      for (const record of scoped) {
+        const candidate = candidateFrom(record.object!);
+        candidates.set(candidateKey(candidate), candidate);
+      }
     }
-    return candidates;
+    return { candidates: [...candidates.values()], incomplete };
+  }
+
+  private exclusionReasons(record: InactiveObjectRecord): Array<{ code: string; message: string }> {
+    const element = record?.object;
+    if (!element) return [{ code: 'TRANSPORT_ONLY', message: 'The record contains no object reference; a transport reference cannot be activated as an object.' }];
+    const candidate = candidateFrom(element);
+    const reasons: Array<{ code: string; message: string }> = [];
+    if (element.deleted) reasons.push({ code: 'DELETED', message: 'The inactive object is marked deleted.' });
+    const missingFields = [
+      ['adtcore:type', candidate.objectType], ['adtcore:name', candidate.objectName],
+      ['adtcore:uri', candidate.objectUri], ['adtcore:parentUri', candidate.parentUri]
+    ].filter(([, value]) => !value).map(([field]) => field);
+    if (missingFields.length > 0) reasons.push({ code: 'MISSING_TYPED_REFERENCE', message: `Missing typed reference fields: ${missingFields.join(', ')}.` });
+    if ((candidate.objectUri && !safeObjectUri(candidate.objectUri)) || (candidate.parentUri && !safeObjectUri(candidate.parentUri))) {
+      reasons.push({ code: 'INVALID_TYPED_REFERENCE', message: 'Activation requires local ADT object paths without version selectors or URL fragments.' });
+    }
+    if (!candidate.user || !this.policy.sapUser.trim()) {
+      reasons.push({ code: 'OWNER_UNKNOWN', message: 'The inactive object cannot be attributed to the configured SAP user.' });
+    } else if (normalizedName(candidate.user) !== normalizedName(this.policy.sapUser)) {
+      reasons.push({ code: 'OWNER_MISMATCH', message: 'The inactive object belongs to another SAP user.' });
+    }
+    if (candidate.objectName) {
+      try {
+        this.policy.assertMutationAllowed(candidate.objectName);
+      } catch (error) {
+        if (!(error instanceof SafeAbapError) || error.code !== 'POLICY_DENIED') throw error;
+        reasons.push({ code: 'POLICY_DENIED', message: error.message });
+      }
+    }
+    return reasons;
   }
 }
 
-/**
- * 按 objectNames 精确过滤候选；objectNames 为空表示接受全部候选。
- * 名称比较统一大写，与候选规范化一致。
- */
-function selectCandidates(
-  candidates: InactiveObjectCandidate[],
-  objectNames: string[]
-): InactiveObjectCandidate[] {
-  if (objectNames.length === 0) return candidates;
-  const wanted = new Set(objectNames);
-  return candidates.filter(candidate => wanted.has(candidate.objectName));
+function normalizedName(value: unknown): string {
+  return String(value || '').trim().toUpperCase();
+}
+
+function uriKey(value: unknown): string {
+  return String(value || '').trim().toLowerCase();
+}
+
+function safeObjectUri(value: string): boolean {
+  return /^\/sap\/bc\/adt\/[a-z0-9_%$./-]+$/i.test(value)
+    && !value.split('/').some(part => /^(?:\.|%2e){1,2}$/i.test(part));
+}
+
+function candidateFrom(element: NonNullable<InactiveObjectRecord['object']>): InactiveObjectCandidate {
+  return {
+    objectName: normalizedName(element['adtcore:name']), objectType: normalizedName(element['adtcore:type']),
+    objectUri: String(element['adtcore:uri'] || '').trim(), parentUri: String(element['adtcore:parentUri'] || '').trim(),
+    user: String(element.user || '').trim()
+  };
+}
+
+function targetKey(target: ObjectActivationTarget): string {
+  return JSON.stringify([target.objectName, target.objectType, uriKey(target.objectUri)]);
+}
+
+function candidateKey(candidate: InactiveObjectCandidate): string {
+  return JSON.stringify([targetKey(candidate), uriKey(candidate.parentUri), normalizedName(candidate.user)]);
+}
+
+/** 根 URI 必须精确匹配；子对象只能沿 feed 明示的父子边关联，不能沿包 URI 扩展。 */
+function targetRecords(records: InactiveObjectRecord[], target: ObjectActivationTarget): InactiveObjectRecord[] {
+  const root = uriKey(target.objectUri);
+  const selected = new Set(records.filter(record => record?.object && uriKey(record.object['adtcore:uri']) === root));
+  const expand = ['CLAS/OC', 'FUGR/F', 'INTF/OI', 'PROG/P'].includes(target.objectType);
+  if (expand) {
+    const children = new Map<string, InactiveObjectRecord[]>();
+    for (const record of records) {
+      if (!record?.object) continue;
+      const parent = uriKey(record.object['adtcore:parentUri']);
+      const siblings = children.get(parent) || [];
+      siblings.push(record);
+      children.set(parent, siblings);
+    }
+    const queue = [root];
+    const visited = new Set(queue);
+    for (let index = 0; index < queue.length; index += 1) {
+      for (const record of children.get(queue[index]) || []) {
+        selected.add(record);
+        const uri = uriKey(record.object?.['adtcore:uri']);
+        if (uri && !visited.has(uri)) {
+          visited.add(uri);
+          queue.push(uri);
+        }
+      }
+    }
+  }
+  return records.filter(record => selected.has(record));
+}
+
+function matchesRootIdentity(record: InactiveObjectRecord, target: ObjectActivationTarget): boolean {
+  if (uriKey(record.object?.['adtcore:uri']) !== uriKey(target.objectUri)) return true;
+  return normalizedName(record.object?.['adtcore:type']) === target.objectType
+    && normalizedName(record.object?.['adtcore:name']) === target.objectName;
+}
+
+function parseObjectType(value: unknown, names: string[]): string | undefined {
+  if (value === undefined) return undefined;
+  const type = normalizedName(value);
+  if (typeof value !== 'string' || names.length === 0 || !/^[A-Z0-9_]+\/[A-Z0-9_]+$/.test(type) || type.length > 40) {
+    throw new SafeAbapError('VALIDATION_FAILED', 'PREVIEW', 'objectType requires explicit objectNames and an exact ADT type such as CLAS/OC.');
+  }
+  return type;
 }
 
 /** 解析并校验可选的 objectNames 过滤器：1..50 个、有界长度、合法字符。 */

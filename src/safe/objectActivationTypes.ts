@@ -60,6 +60,13 @@ export interface InactiveObjectCandidate {
 export interface ObjectActivationPayload {
   objects: InactiveObject[];      // 精确 ADT 对象引用集合
   preauditRequested: boolean;     // 是否请求 ADT 预审计（与 legacy activate 语义一致）
+  targets?: ObjectActivationTarget[]; // 显式目标的服务端身份，供范围漂移与激活后复查使用
+}
+
+export interface ObjectActivationTarget {
+  objectName: string;
+  objectType: string;
+  objectUri: string;
 }
 
 /** 单个执行阶段记录（时间戳由 store 写入）。 */
@@ -92,6 +99,7 @@ export interface ObjectActivationResultSummary {
     shortText: string;             // 消息短文本
   }>;
   remainingInactiveCount: number;  // 激活后 ADT 报告的剩余未激活条目数
+  verification?: 'inactive-feed-clear'; // 定向激活的独立清单复查，不代表活动源码读回
   truncated: boolean;              // 消息列表是否被截断
 }
 
@@ -155,6 +163,7 @@ export interface ObjectActivationEmptyResult {
 /** previewObjectActivation 工具的输入（不含任何对象引用/URL，仅可选过滤条件）。 */
 export interface PreviewObjectActivationInput {
   objectNames?: string[];      // 可选：限定要激活的对象名（精确匹配，自动大写）；缺省=全部未激活对象
+  objectType?: string;         // 可选：显式名称的精确 ADT 类型，用于消除同名对象歧义
   preauditRequested?: boolean; // 可选：是否请求 ADT 预审计；缺省 true
 }
 
