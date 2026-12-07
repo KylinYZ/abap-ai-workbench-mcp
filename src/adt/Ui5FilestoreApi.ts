@@ -364,12 +364,27 @@ export async function ui5CreateApp(h: AdtHTTP, input: Ui5CreateAppInput): Promis
     adtcore:description="${escapeXmlAttr(description)}"
     adtcore:packageName="${escapeXmlAttr(packageName)}">
 </bsp:application>`
-  await h.request(UI5_FILESTORE_BASE, {
-    method: 'POST',
-    qs,
-    body: xmlPayload,
-    headers: { 'Content-Type': 'application/xml', Accept: 'application/xml' }
-  })
+  try {
+    await h.request(UI5_FILESTORE_BASE, {
+      method: 'POST',
+      qs,
+      body: xmlPayload,
+      headers: { 'Content-Type': 'application/xml', Accept: 'application/xml' }
+    })
+  } catch (error) {
+    if (error !== null && typeof error === 'object') {
+      ui5CreationFailures.add(error)
+    }
+    throw error
+  }
+}
+
+const ui5CreationFailures = new WeakSet<object>()
+
+export function ui5WriteDiagnostic(error: unknown, stage = 'UI5_CREATE_APP') {
+  return error !== null && typeof error === 'object' && ui5CreationFailures.has(error)
+    ? { stage, endpoint: UI5_FILESTORE_BASE, method: 'POST' }
+    : undefined
 }
 
 /** ui5UploadFile 的入参。 */

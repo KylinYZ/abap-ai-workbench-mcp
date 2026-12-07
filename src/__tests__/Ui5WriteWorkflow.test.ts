@@ -2,6 +2,7 @@ import { Ui5WriteWorkflow, type Ui5WriteInput } from '../safe/Ui5WriteWorkflow';
 import { SafetyPolicy } from '../safe/SafetyPolicy';
 import type { AuditSink } from '../safe/AbapChangeWorkflow';
 import type { Ui5WriteClient } from '../adt/Ui5FilestoreApi';
+import { ui5CreateApp } from '../adt/Ui5FilestoreApi';
 
 /**
  * 受控 UI5 filestore 写入工作流单测（离线 mock，绝不连接 SAP）。
@@ -265,6 +266,40 @@ describe('Ui5WriteWorkflow apply state machine', () => {
     expect(audit.append.mock.calls.map((c: any[]) => c[0].eventType)).toContain('UI5_WRITE_UNKNOWN');
     // 终结语义：UNKNOWN 后不可重试
     await expect(workflow.applyConfirmed(previewed.plan.ui5WritePlanId)).rejects.toThrow(/already unknown_outcome/);
+  });
+
+  it('marks a completed HTTP rejection as UNKNOWN_OUTCOME with the UI5 wire diagnostic', async () => {
+    const { workflow, raw, audit } = harness();
+    const previewed: any = await workflow.preview({ kind: 'create_app', appName: 'ZNEW', packageName: 'ZPKG' });
+    const request = jest.fn().mockRejectedValue(Object.assign(new Error('SECRET https://secret.test?token=SECRET'), { err: 400 }));
+    raw.ui5CreateApp.mockImplementationOnce(input => ui5CreateApp({ request } as never, { ...input, packageName: 'ZPKG' }));
+
+    await expect(workflow.applyConfirmed(previewed.plan.ui5WritePlanId)).rejects.toMatchObject({
+      code: 'UNKNOWN_OUTCOME',
+      stage: 'EXECUTE',
+      details: {
+        diagnostic: {
+          stage: 'UI5_CREATE_APP',
+          endpoint: '/sap/bc/adt/filestore/ui5-bsp/objects',
+          method: 'POST',
+          httpStatus: 400,
+          category: 'HTTP_ERROR'
+        }
+      }
+    });
+    expect(workflow.status(previewed.plan.ui5WritePlanId)).toMatchObject({
+      status: 'UNKNOWN_OUTCOME',
+      diagnostic: {
+        stage: 'UI5_CREATE_APP',
+        endpoint: '/sap/bc/adt/filestore/ui5-bsp/objects',
+        method: 'POST',
+        httpStatus: 400,
+        category: 'HTTP_ERROR'
+      }
+    });
+    expect(JSON.stringify(audit.append.mock.calls)).not.toContain('SECRET');
+    await expect(workflow.applyConfirmed(previewed.plan.ui5WritePlanId)).rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
   it('expires plans past the TTL', async () => {

@@ -36,4 +36,12 @@ describe('quality-check ADT request shapes', () => {
     expect(request.mock.calls[0][1].body).toContain('adtcore:uri="/object/one"');
     expect(request.mock.calls[0][1].body).toContain('adtcore:uri="/object/two"');
   });
+
+  it('reports an unparseable ATC submission response without treating it as a network failure', async () => {
+    const request = jest.fn().mockResolvedValue({ body: '<worklistRun><unexpected/></worklistRun>' });
+
+    await expect(createAtcRun({ request } as never, 'DEFAULT', '/object/one', 100, 45_000))
+      .rejects.toMatchObject({ diagnostic: { stage: 'ATC_SUBMISSION_RESPONSE', endpoint: '/sap/bc/adt/atc/runs' } });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
 });

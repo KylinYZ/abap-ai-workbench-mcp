@@ -2,6 +2,7 @@ import { DebugControlWorkflow } from '../safe/DebugControlWorkflow';
 import { DebugOperationPlanStore } from '../safe/DebugOperationPlanStore';
 import { DebugSessionAuthorizationStore } from '../safe/DebugSessionAuthorizationStore';
 import { SafetyPolicy } from '../safe/SafetyPolicy';
+import { DebugListenerRequestError } from '../adt/api/debugger';
 
 describe('DebugControlWorkflow', () => {
   function setup(overrides: Record<string, jest.Mock> = {}) {
@@ -199,6 +200,156 @@ describe('DebugControlWorkflow', () => {
       .resolves.toMatchObject({ status: 'remote_result_unknown', retryPerformed: false });
     expect(listen).toHaveBeenCalledTimes(1);
     expect(client.debuggerListeners).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a bounded CREATE_LISTENER SAP failure without retrying or asserting 751 support', async () => {
+    const remoteError = Object.assign(new Error('出现异常 password=secret https://internal-host/user'), {
+      response: { status: 500, body: '<exception>private backend details</exception>' }
+    });
+    const listen = jest.fn().mockRejectedValue(new DebugListenerRequestError('DEBUG_LISTENER_REQUEST', remoteError));
+    const { workflow, client } = setup({ debuggerListen: listen });
+    const preview = await workflow.previewOperation({
+      operation: {
+        kind: 'CREATE_LISTENER',
+        debuggingMode: 'terminal',
+        terminalId: 'terminal-1',
+        ideId: 'ide-1',
+        targetUser: 'DEVUSER'
+      }
+    });
+    const plan = preview.plan as { debugOperationPlanId: string };
+
+    await expect(workflow.applyOperation({ debugOperationPlanId: plan.debugOperationPlanId, confirmedByUser: true }))
+      .rejects.toThrow('CREATE_LISTENER failed during DEBUG_LISTENER_REQUEST (HTTP_ERROR)');
+    expect(listen).toHaveBeenCalledTimes(1);
+    expect(client.debuggerListeners).not.toHaveBeenCalled();
+
+    const view = workflow.status(plan.debugOperationPlanId);
+    expect(view.status).toBe('FAILED');
+    expect(view.primaryError?.stage).toBe('DEBUG_LISTENER_REQUEST');
+    expect(view.primaryError?.details?.diagnostic).toMatchObject({
+      endpoint: '/sap/bc/adt/debugger/listeners',
+      method: 'POST',
+      debuggingMode: 'terminal',
+      category: 'HTTP_ERROR',
+      httpStatus: 500
+    });
+    const serialized = JSON.stringify(view.primaryError);
+    for (const sensitive of ['secret', 'internal-host', 'private backend details', '出现异常']) {
+      expect(serialized).not.toContain(sensitive);
+    }
+  });
+
+  it('distinguishes listener input rejection from SAP execution failure', async () => {
+    const { workflow, client } = setup();
+    await expect(workflow.previewOperation({
+      operation: {
+        kind: 'CREATE_LISTENER',
+        debuggingMode: 'external',
+        terminalId: 'terminal-1',
+        ideId: 'ide-1',
+        targetUser: 'DEVUSER'
+      }
+    })).rejects.toMatchObject({
+      code: 'VERIFY_FAILED',
+      stage: 'debug-input',
+      details: { diagnostic: { stage: 'debug-input', operation: 'CREATE_LISTENER', category: 'PARAMETER_REJECTED' } }
+    });
+    expect(client.debuggerListen).not.toHaveBeenCalled();
+  });
+
+  it('retains listener request evidence in UNKNOWN plans when recovery also fails', async () => {
+    const cause = Object.assign(new Error('timeout password=secret'), { code: 'ETIMEDOUT', response: { status: 504 } });
+    const listen = jest.fn().mockRejectedValue(new DebugListenerRequestError('DEBUG_LISTENER_REQUEST', cause));
+    const { workflow, client } = setup({
+      debuggerListen: listen,
+      debuggerListeners: jest.fn().mockRejectedValue(new Error('listener read unavailable'))
+    });
+    const preview = await workflow.previewOperation({
+      operation: {
+        kind: 'CREATE_LISTENER', debuggingMode: 'user',
+        terminalId: 'terminal-1', ideId: 'ide-1', targetUser: 'DEVUSER'
+      }
+    });
+    const plan = preview.plan as { debugOperationPlanId: string };
+    const result = await workflow.applyOperation({ debugOperationPlanId: plan.debugOperationPlanId, confirmedByUser: true });
+    expect(result).toMatchObject({
+      status: 'remote_result_unknown', retryPerformed: false,
+      plan: { status: 'UNKNOWN', primaryError: {
+        code: 'REMOTE_RESULT_UNKNOWN', stage: 'DEBUG_LISTENER_REQUEST',
+        details: { diagnostic: {
+          operation: 'CREATE_LISTENER', endpoint: '/sap/bc/adt/debugger/listeners',
+          category: 'TIMEOUT', backendCode: 'ETIMEDOUT', httpStatus: 504
+        } }
+      } },
+      recoveryState: { listenerStateError: 'listener read unavailable' }
+    });
+    expect(workflow.status(plan.debugOperationPlanId).primaryError).toEqual(
+      (result.plan as Record<string, unknown>).primaryError
+    );
+    expect(JSON.stringify(result)).not.toContain('secret');
+    expect(listen).toHaveBeenCalledTimes(1);
+    expect(client.debuggerDeleteListener).not.toHaveBeenCalled();
+  });
+
+  it('keeps response parsing failures UNKNOWN and reads recovery state without replay', async () => {
+    const { workflow, client } = setup({
+      debuggerListen: jest.fn().mockRejectedValue(new DebugListenerRequestError(
+        'DEBUG_LISTENER_RESPONSE_PARSE', new Error('malformed backend data')
+      ))
+    });
+    const preview = await workflow.previewOperation({
+      operation: {
+        kind: 'CREATE_LISTENER', debuggingMode: 'user',
+        terminalId: 'terminal-1', ideId: 'ide-1', targetUser: 'DEVUSER'
+      }
+    });
+    const plan = preview.plan as { debugOperationPlanId: string };
+    await expect(workflow.applyOperation({ debugOperationPlanId: plan.debugOperationPlanId, confirmedByUser: true }))
+      .resolves.toMatchObject({
+        status: 'remote_result_unknown', retryPerformed: false,
+        plan: { status: 'UNKNOWN', primaryError: {
+          code: 'REMOTE_RESULT_UNKNOWN', stage: 'DEBUG_LISTENER_RESPONSE_PARSE',
+          details: { diagnostic: {
+            stage: 'DEBUG_LISTENER_RESPONSE_PARSE', operation: 'CREATE_LISTENER',
+            endpoint: '/sap/bc/adt/debugger/listeners'
+          } }
+        } }
+      });
+    expect(workflow.status(plan.debugOperationPlanId).status).toBe('UNKNOWN');
+    expect(client.debuggerListeners).toHaveBeenCalledTimes(1);
+    expect(client.debuggerStackTrace).toHaveBeenCalledTimes(1);
+    await expect(workflow.applyOperation({ debugOperationPlanId: plan.debugOperationPlanId, confirmedByUser: true }))
+      .rejects.toThrow();
+    expect(client.debuggerListen).toHaveBeenCalledTimes(1);
+    expect(client.debuggerDeleteListener).not.toHaveBeenCalled();
+  });
+
+  it.each([408, 504])('keeps typed HTTP %i listener timeouts UNKNOWN without relying on message text', async (status) => {
+    const cause = Object.assign(new Error('出现异常'), { response: { status } });
+    const { workflow, client } = setup({
+      debuggerListen: jest.fn().mockRejectedValue(new DebugListenerRequestError('DEBUG_LISTENER_REQUEST', cause))
+    });
+    const preview = await workflow.previewOperation({
+      operation: {
+        kind: 'CREATE_LISTENER', debuggingMode: 'user',
+        terminalId: 'terminal-1', ideId: 'ide-1', targetUser: 'DEVUSER'
+      }
+    });
+    const plan = preview.plan as { debugOperationPlanId: string };
+    await expect(workflow.applyOperation({ debugOperationPlanId: plan.debugOperationPlanId, confirmedByUser: true }))
+      .resolves.toMatchObject({
+        status: 'remote_result_unknown', retryPerformed: false,
+        plan: { status: 'UNKNOWN', primaryError: {
+          code: 'REMOTE_RESULT_UNKNOWN', stage: 'DEBUG_LISTENER_REQUEST',
+          details: { diagnostic: { category: 'TIMEOUT', httpStatus: status } }
+        } }
+      });
+    await expect(workflow.applyOperation({ debugOperationPlanId: plan.debugOperationPlanId, confirmedByUser: true }))
+      .rejects.toThrow();
+    expect(client.debuggerListen).toHaveBeenCalledTimes(1);
+    expect(client.debuggerListeners).toHaveBeenCalledTimes(1);
+    expect(client.debuggerDeleteListener).not.toHaveBeenCalled();
   });
 
   it('invalidates an old authorization after a new Attach succeeds', async () => {

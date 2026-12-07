@@ -25,7 +25,8 @@
 import { SafeAbapError } from './errors.js';
 import type { SafetyPolicy } from './SafetyPolicy.js';
 import type { AuditEvent } from './AuditLogger.js';
-import { isAdtNotFound, MAX_UPLOAD_BYTES } from '../adt/Ui5FilestoreApi.js';
+import { isAdtNotFound, MAX_UPLOAD_BYTES, ui5WriteDiagnostic } from '../adt/Ui5FilestoreApi.js';
+import { backendDiagnostic } from './PreviewDiagnostics.js';
 
 /** 四个受控写操作（kind 分派，对齐 VSP ui5.go 的四个写函数）。 */
 export type Ui5WriteOperationKind = 'create_app' | 'upload_file' | 'delete_file' | 'delete_app'
@@ -81,6 +82,7 @@ export interface Ui5WritePlanView {
   contentSha256?: string
   contentBytes?: number
   payloadHash: string
+  diagnostic?: Record<string, unknown>
 }
 
 /** plan 的内部形态（content 全文仅在服务端内存，apply 执行用）。 */
@@ -413,13 +415,17 @@ export class Ui5WriteWorkflow {
         await this.deps.audit.append(this.auditEvent(plan, 'UI5_WRITE_FAILED', false, { errorSummary: error.message }));
         throw error;
       }
-      // 请求发出后的失败：结果未知——终结不重试。底层错误透传进 message
-      const underlying = error instanceof Error ? error.message : String(error);
+      const wireContext = ui5WriteDiagnostic(error, 'UI5_CREATE_APP');
+      const diagnostic = { ...(wireContext ?? { stage: 'UI5_EXECUTION', endpoint: undefined, method: undefined }), ...backendDiagnostic(error) };
+      const summary = wireContext
+        ? `${wireContext.stage} (${diagnostic.category})`
+        : `UI5 write (${diagnostic.category})`;
       plan.status = 'UNKNOWN_OUTCOME';
+      plan.diagnostic = diagnostic;
       try {
-        await this.deps.audit.append(this.auditEvent(plan, 'UI5_WRITE_UNKNOWN', false, { unknownOutcome: true, errorSummary: underlying }));
+        await this.deps.audit.append(this.auditEvent(plan, 'UI5_WRITE_UNKNOWN', false, { unknownOutcome: true, errorSummary: summary }));
       } catch { /* 审计失败不掩盖主错误 */ }
-      throw new SafeAbapError('UNKNOWN_OUTCOME', 'EXECUTE', `The UI5 write outcome is unknown (${underlying.slice(0, 200)}). Review the filestore before retrying.`);
+      throw new SafeAbapError('UNKNOWN_OUTCOME', 'EXECUTE', `The UI5 write outcome is unknown (${summary}). Review the filestore before retrying.`, { diagnostic });
     }
 
     plan.status = 'SUCCEEDED';
@@ -457,7 +463,8 @@ export class Ui5WriteWorkflow {
       ...(packageName ? { packageName } : {}),
       ...(description !== undefined ? { description } : {}),
       ...(transport ? { transport } : {}),
-      ...(contentSha256 ? { contentSha256, contentBytes } : {})
+      ...(contentSha256 ? { contentSha256, contentBytes } : {}),
+      ...(plan.diagnostic ? { diagnostic: { ...plan.diagnostic } } : {})
     };
   }
 }

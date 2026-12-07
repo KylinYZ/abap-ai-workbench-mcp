@@ -2,6 +2,17 @@ import { adtException } from ".."
 import { AdtHTTP } from "../AdtHTTP"
 import { encodeEntity, fullParse, isString, numberParseOptions, toInt, xmlArray, xmlNode, xmlNodeAttr } from "../utilities"
 import { parseUri, UriParts } from "./urlparser"
+import { isRequestCancelled } from "../AdtException"
+
+export class DebugListenerRequestError extends Error {
+    constructor(
+        public readonly stage: "DEBUG_LISTENER_REQUEST" | "DEBUG_LISTENER_RESPONSE_PARSE",
+        public readonly parent: unknown
+    ) {
+        super(parent instanceof Error ? parent.message : "Debugger listener operation failed")
+        this.name = "DebugListenerRequestError"
+    }
+}
 
 export type DebuggingMode = "user" | "terminal"
 export interface DebuggerListenOptions {
@@ -404,13 +415,23 @@ export async function debuggerListen(
         checkConflict,
         isNotifiedOnConflict
     }
-    const response = await h.request("/sap/bc/adt/debugger/listeners", {
-        method: "POST",
-        timeout: options?.timeout ?? 360000000, // 100 hours
-        qs,
-        signal: options?.signal
-    })
-    return parseDebugListeners(response.body)
+    let response
+    try {
+        response = await h.request("/sap/bc/adt/debugger/listeners", {
+            method: "POST",
+            timeout: options?.timeout ?? 360000000, // 100 hours
+            qs,
+            signal: options?.signal
+        })
+    } catch (error) {
+        if (isRequestCancelled(error)) throw error
+        throw new DebugListenerRequestError("DEBUG_LISTENER_REQUEST", error)
+    }
+    try {
+        return parseDebugListeners(response.body)
+    } catch (error) {
+        throw new DebugListenerRequestError("DEBUG_LISTENER_RESPONSE_PARSE", error)
+    }
 }
 
 export async function debuggerDeleteListener(

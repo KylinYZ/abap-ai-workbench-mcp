@@ -155,6 +155,7 @@ export interface DebugOperationError {
   code: string;
   stage: string;
   message: string;
+  details?: Record<string, unknown>;
 }
 
 export interface DebugOperationPlan {

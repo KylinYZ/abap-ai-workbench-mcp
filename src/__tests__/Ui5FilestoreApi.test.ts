@@ -10,6 +10,7 @@ import {
   normalizeUi5FilePath,
   normalizeUi5ContentType,
   isAdtNotFound,
+  ui5WriteDiagnostic,
   createUi5FilestoreClient,
   createUi5WriteClient
 } from '../adt/Ui5FilestoreApi.js';
@@ -226,6 +227,17 @@ describe('ui5 write operations (VSP ui5.go L273-419 port, controlled-chain ADT l
     expect(isAdtNotFound(Object.assign(new Error('x'), { status: 500 }))).toBe(false);
     expect(isAdtNotFound(Object.assign(new Error('x'), { err: 405 }))).toBe(false);
     expect(isAdtNotFound(new Error('network down'))).toBe(false);
+  });
+
+  it('tracks the real creation wire failure without changing the HTTP error', async () => {
+    const error = Object.freeze(Object.assign(new Error('SECRET'), { status: 400 }));
+    const request = jest.fn().mockRejectedValue(error);
+    await expect(ui5CreateApp({ request } as never, { appName: 'ZAPP', packageName: 'ZPKG' })).rejects.toBe(error);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(ui5WriteDiagnostic(error)).toEqual({
+      stage: 'UI5_CREATE_APP', endpoint: '/sap/bc/adt/filestore/ui5-bsp/objects', method: 'POST'
+    });
+    expect(ui5WriteDiagnostic(new Error('unrelated'))).toBeUndefined();
   });
 
   it('createUi5WriteClient binds write + readback onto one client', async () => {

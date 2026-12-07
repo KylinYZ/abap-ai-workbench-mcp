@@ -5,6 +5,22 @@ import { AtcProposal } from '../adt/index.js';
 import { readOnlyRawTool } from './rawToolMetadata.js';
 import { McpError, ErrorCode } from "../lib/McpErrorCompat.js";
 import { serializeJsonText } from '../lib/jsonResponse';
+import { atcFailureContext, AtcResponseParseError } from '../adt/api/atc.js';
+import { backendDiagnostic } from '../safe/PreviewDiagnostics.js';
+
+function atcError(error: unknown, operation: string) {
+    const diagnostic = {
+        operation,
+        ...(atcFailureContext(error) ?? { stage: 'ATC_EXECUTION' }),
+        ...backendDiagnostic(error),
+        ...(error instanceof AtcResponseParseError ? { category: 'RESPONSE_PARSE_FAILED' } : {})
+    };
+    return new McpError(
+        ErrorCode.InternalError,
+        `${operation} failed (${diagnostic.category}).`,
+        diagnostic
+    );
+}
 
 export class AtcHandlers extends BaseHandler {
     getTools(): ToolDefinition[] {
@@ -274,10 +290,7 @@ export class AtcHandlers extends BaseHandler {
             };
         } catch (error: any) {
             this.trackRequest(startTime, false);
-            throw new McpError(
-                ErrorCode.InternalError,
-                `Failed to create ATC run: ${error.message || 'Unknown error'}`
-            );
+            throw atcError(error, 'Create ATC run');
         }
     }
 
@@ -299,10 +312,7 @@ export class AtcHandlers extends BaseHandler {
             };
         } catch (error: any) {
             this.trackRequest(startTime, false);
-            throw new McpError(
-                ErrorCode.InternalError,
-                `Failed to get ATC worklists: ${error.message || 'Unknown error'}`
-            );
+            throw atcError(error, 'Get ATC worklist');
         }
     }
 

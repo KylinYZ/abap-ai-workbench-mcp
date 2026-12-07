@@ -1,4 +1,4 @@
-import { AdtHTTP } from "../AdtHTTP"
+import { AdtHTTP, type RequestOptions } from "../AdtHTTP"
 import {
   Clean,
   encodeEntity,
@@ -227,6 +227,36 @@ export async function atcCheckVariant(
   return response.body
 }
 
+export interface AtcFailureContext {
+  stage: 'ATC_SUBMISSION' | 'ATC_SUBMISSION_RESPONSE' | 'ATC_WORKLIST' | 'ATC_WORKLIST_RESPONSE'
+  endpoint: string
+  method: 'POST' | 'GET'
+}
+
+const atcFailures = new WeakMap<object, AtcFailureContext>()
+
+export class AtcResponseParseError extends Error {
+  constructor(public readonly diagnostic: AtcFailureContext) {
+    super('The ATC response could not be parsed.')
+    this.name = 'AtcResponseParseError'
+  }
+}
+
+export function atcFailureContext(error: unknown): AtcFailureContext | undefined {
+  if (error instanceof AtcResponseParseError) return { ...error.diagnostic }
+  const context = error !== null && typeof error === 'object' ? atcFailures.get(error) : undefined
+  return context ? { ...context } : undefined
+}
+
+async function atcRequest(h: AdtHTTP, url: string, options: RequestOptions, context: AtcFailureContext) {
+  try {
+    return await h.request(url, options)
+  } catch (error) {
+    if (error !== null && typeof error === 'object') atcFailures.set(error, context)
+    throw error
+  }
+}
+
 export async function createAtcRun(
   h: AdtHTTP,
   variant: string,
@@ -252,19 +282,26 @@ export async function createAtcRun(
     Accept: "application/xml",
     "Content-Type": "application/xml"
   }
-  const response = await h.request(
+  const response = await atcRequest(h,
     `/sap/bc/adt/atc/runs?worklistId=${variant}`,
-    { method: "POST", headers, body, ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }) }
+    { method: "POST", headers, body, ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }) },
+    { stage: 'ATC_SUBMISSION', endpoint: '/sap/bc/adt/atc/runs', method: 'POST' }
   )
-  const raw = fullParse(response.body, {
-    removeNSPrefix: true,
-    parseTagValue: false
-  })
-  const id = xmlNode(raw, "worklistRun", "worklistId")
-  const ts = xmlNode(raw, "worklistRun", "worklistTimestamp")
-  const infos = xmlArray(raw, "worklistRun", "infos", "info")
-  const retval = { id, timestamp: new Date(ts).getTime() / 1000, infos }
-  return validateParseResult(atcRunResult.decode(retval))
+  try {
+    const raw = fullParse(response.body, {
+      removeNSPrefix: true,
+      parseTagValue: false
+    })
+    const id = xmlNode(raw, "worklistRun", "worklistId")
+    const ts = xmlNode(raw, "worklistRun", "worklistTimestamp")
+    const infos = xmlArray(raw, "worklistRun", "infos", "info")
+    const retval = { id, timestamp: new Date(ts).getTime() / 1000, infos }
+    return validateParseResult(atcRunResult.decode(retval))
+  } catch {
+    throw new AtcResponseParseError({
+      stage: 'ATC_SUBMISSION_RESPONSE', endpoint: '/sap/bc/adt/atc/runs', method: 'POST'
+    })
+  }
 }
 
 export async function atcWorklists(
@@ -276,42 +313,48 @@ export async function atcWorklists(
 ): Promise<AtcWorkList> {
   const headers = { Accept: "application/atc.worklist.v1+xml" }
   const qs = { timestamp, usedObjectSet, includeExemptedFindings }
-  const response = await h.request(`/sap/bc/adt/atc/worklists/${runResultId}`, {
+  const response = await atcRequest(h, `/sap/bc/adt/atc/worklists/${runResultId}`, {
     headers,
     qs
-  })
-  const raw = fullParse(response.body, {
-    removeNSPrefix: true,
-    parseTagValue: false,
-    numberParseOptions
-  })
-  const root = xmlNode(raw, "worklist")
-  const attrs = xmlNodeAttr(root)
-  const objectSets = xmlArray(root, "objectSets", "objectSet").map(xmlNodeAttr)
-  const objects = xmlArray(root, "objects", "object").map(o => {
-    const oa = xmlNodeAttr(o)
-    const findings = xmlArray(o, "findings", "finding").map(f => {
-      const fa = xmlNodeAttr(f)
-      const priority = toInt(fa.priority)
-      const link = xmlNodeAttr(xmlNode(f, "link"))
-      const location = parseUri(fa.location)
-      const messageTitle = fa.messageTitle
-      const checkTitle = fa.checkTitle
-      return {
-        ...fa,
-        priority,
-        messageTitle,
-        checkTitle,
-        location,
-        messageId: `${fa.messageId}`,
-        link
-      }
+  }, { stage: 'ATC_WORKLIST', endpoint: '/sap/bc/adt/atc/worklists/{runResultId}', method: 'GET' })
+  try {
+    const raw = fullParse(response.body, {
+      removeNSPrefix: true,
+      parseTagValue: false,
+      numberParseOptions
     })
-    return { ...oa, findings }
-  })
-  const ts = new Date(attrs.timestamp).getTime() / 1000
-  const result = { ...attrs, timestamp: ts, objectSets, objects }
-  return validateParseResult(atcWorklist.decode(result))
+    const root = xmlNode(raw, "worklist")
+    const attrs = xmlNodeAttr(root)
+    const objectSets = xmlArray(root, "objectSets", "objectSet").map(xmlNodeAttr)
+    const objects = xmlArray(root, "objects", "object").map(o => {
+      const oa = xmlNodeAttr(o)
+      const findings = xmlArray(o, "findings", "finding").map(f => {
+        const fa = xmlNodeAttr(f)
+        const priority = toInt(fa.priority)
+        const link = xmlNodeAttr(xmlNode(f, "link"))
+        const location = parseUri(fa.location)
+        const messageTitle = fa.messageTitle
+        const checkTitle = fa.checkTitle
+        return {
+          ...fa,
+          priority,
+          messageTitle,
+          checkTitle,
+          location,
+          messageId: `${fa.messageId}`,
+          link
+        }
+      })
+      return { ...oa, findings }
+    })
+    const ts = new Date(attrs.timestamp).getTime() / 1000
+    const result = { ...attrs, timestamp: ts, objectSets, objects }
+    return validateParseResult(atcWorklist.decode(result))
+  } catch {
+    throw new AtcResponseParseError({
+      stage: 'ATC_WORKLIST_RESPONSE', endpoint: '/sap/bc/adt/atc/worklists/{runResultId}', method: 'GET'
+    })
+  }
 }
 
 export async function atcUsers(h: AdtHTTP): Promise<AtcUser[]> {

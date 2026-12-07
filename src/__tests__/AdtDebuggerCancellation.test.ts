@@ -71,4 +71,28 @@ describe("debuggerListen request options", () => {
     expect(error).toBe(cancelled)
     expect(isRequestCancelled(error)).toBe(true)
   })
+
+  test("wraps ordinary request failures while preserving the HTTP cause", async () => {
+    const cause = Object.assign(new Error("Internal Server Error"), { response: { status: 500 } })
+    const request = jest.fn().mockRejectedValue(cause)
+
+    const error = await debuggerListen(
+      asHttp(request),
+      "user",
+      "terminal",
+      "ide"
+    ).catch(caught => caught)
+
+    expect(error).not.toBe(cause)
+    expect(error.stage).toBe("DEBUG_LISTENER_REQUEST")
+    expect(error.parent).toBe(cause)
+  })
+
+  test("identifies listener response parsing failures without issuing another request", async () => {
+    const request = jest.fn().mockResolvedValue({ body: "<exception/>" })
+
+    await expect(debuggerListen(asHttp(request), "user", "terminal", "ide"))
+      .rejects.toMatchObject({ stage: "DEBUG_LISTENER_RESPONSE_PARSE" })
+    expect(request).toHaveBeenCalledTimes(1)
+  })
 })

@@ -18,6 +18,8 @@ import {
 } from './DebugSessionAuthorizationStore.js';
 import { SafeAbapError, errorMessage } from './errors.js';
 import { SafetyPolicy } from './SafetyPolicy.js';
+import { DebugListenerRequestError } from '../adt/api/debugger.js';
+import { backendDiagnostic } from './PreviewDiagnostics.js';
 import type {
   DebugAttachContext,
   DebugOperation,
@@ -111,11 +113,17 @@ export class DebugControlWorkflow {
     try {
       result = await this.executeOperation(plan.operation);
     } catch (error) {
-      if (isUncertainRemoteError(error)) {
+      const listenerError = plan.operation.kind === 'CREATE_LISTENER'
+        ? listenerDiagnosticError(error, plan.operation)
+        : undefined;
+      if (isUncertainRemoteError(error)
+        || listenerError?.stage === 'DEBUG_LISTENER_RESPONSE_PARSE'
+        || (listenerError?.details?.diagnostic as { category?: string } | undefined)?.category === 'TIMEOUT') {
         plan.primaryError = {
           code: 'REMOTE_RESULT_UNKNOWN',
-          stage: 'debug-control',
-          message: errorMessage(error)
+          stage: listenerError?.stage ?? 'debug-control',
+          message: listenerError?.message ?? errorMessage(error),
+          ...(listenerError?.details ? { details: listenerError.details } : {})
         };
         this.plans.setStatus(plan.debugOperationPlanId, 'UNKNOWN');
         const recoveryState = await this.readRecoveryState(plan.operation);
@@ -128,10 +136,13 @@ export class DebugControlWorkflow {
         };
       }
 
-      const safeError = error instanceof SafeAbapError
+      const safeError = listenerError ?? (error instanceof SafeAbapError
         ? error
-        : new SafeAbapError('VERIFY_FAILED', 'debug-control', errorMessage(error));
-      plan.primaryError = { code: safeError.code, stage: safeError.stage, message: safeError.message };
+        : new SafeAbapError('VERIFY_FAILED', 'debug-control', errorMessage(error)));
+      plan.primaryError = {
+        code: safeError.code, stage: safeError.stage, message: safeError.message,
+        ...(listenerError?.details ? { details: listenerError.details } : {})
+      };
       this.plans.setStatus(plan.debugOperationPlanId, 'FAILED');
       await this.audit.append(this.auditEvent(plan, 'DEBUG_OPERATION_FAILED', false));
       throw safeError;
@@ -596,12 +607,19 @@ function parseDebugOperation(value: unknown): DebugOperation {
   const kind = requiredString(input.kind, 'operation.kind').toUpperCase();
   switch (kind) {
     case 'CREATE_LISTENER':
-      return {
-        kind,
-        listener: parseListener(input),
-        checkConflict: optionalBoolean(input.checkConflict, 'checkConflict'),
-        isNotifiedOnConflict: optionalBoolean(input.isNotifiedOnConflict, 'isNotifiedOnConflict')
-      };
+      try {
+        return {
+          kind,
+          listener: parseListener(input),
+          checkConflict: optionalBoolean(input.checkConflict, 'checkConflict'),
+          isNotifiedOnConflict: optionalBoolean(input.isNotifiedOnConflict, 'isNotifiedOnConflict')
+        };
+      } catch (error) {
+        if (!(error instanceof SafeAbapError)) throw error;
+        throw new SafeAbapError(error.code, error.stage, error.message, {
+          diagnostic: { stage: error.stage, operation: kind, category: 'PARAMETER_REJECTED' }
+        });
+      }
     case 'DELETE_LISTENER':
       return { kind, listener: parseListener(input) };
     case 'SET_BREAKPOINTS': {
@@ -910,8 +928,27 @@ function summarizeResult(result: unknown): string {
 }
 
 function isUncertainRemoteError(error: unknown): boolean {
+  if (error instanceof DebugListenerRequestError) return isUncertainRemoteError(error.parent);
   const message = errorMessage(error).toLowerCase();
   return /timeout|timed out|econnreset|econnaborted|socket hang up|connection reset|network error|aborted/.test(message);
+}
+
+function listenerDiagnosticError(
+  error: unknown,
+  operation: Extract<DebugOperation, { kind: 'CREATE_LISTENER' }>
+): SafeAbapError {
+  const stage = error instanceof DebugListenerRequestError ? error.stage : 'DEBUG_LISTENER_REQUEST';
+  const diagnostic = backendDiagnostic(error instanceof DebugListenerRequestError ? error.parent : error);
+  return new SafeAbapError(error instanceof SafeAbapError ? error.code : 'VERIFY_FAILED', stage,
+    `CREATE_LISTENER failed during ${stage} (${diagnostic.category}). Inspect the listener endpoint and external debugging configuration on this target system.`,
+    { diagnostic: {
+      stage,
+      operation: operation.kind,
+      endpoint: '/sap/bc/adt/debugger/listeners',
+      method: 'POST',
+      debuggingMode: operation.listener.debuggingMode,
+      ...diagnostic
+    } });
 }
 
 function hashIdentifier(value: string): string {

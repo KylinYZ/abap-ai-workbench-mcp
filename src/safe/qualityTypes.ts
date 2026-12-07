@@ -36,6 +36,7 @@ export interface QualityCheckError {
   code: string;
   stage: string;
   message: string;
+  diagnostic?: Record<string, unknown>;
 }
 
 export interface QualityCheckPlan {

@@ -5,6 +5,8 @@ import type { AuditEvent } from './AuditLogger.js';
 import { SafeAbapError } from './errors.js';
 import { QualityCheckPlanStore } from './QualityCheckPlanStore.js';
 import { SafetyPolicy } from './SafetyPolicy.js';
+import { atcFailureContext, AtcResponseParseError } from '../adt/api/atc.js';
+import { backendDiagnostic } from './PreviewDiagnostics.js';
 import type {
   AtcResultSummary,
   QualityCheckContext,
@@ -149,21 +151,35 @@ export class QualityCheckWorkflow {
       summary = payload.kind === 'ABAP_UNIT'
         ? summarizeUnitTests(rawResult as UnitTestClass[])
         : summarizeAtc(rawResult as AtcRunResult);
-    } catch {
+    } catch (caught) {
+      const diagnostic = payload.kind === 'ATC'
+        ? {
+          ...(atcFailureContext(caught) ?? { stage: 'ATC_EXECUTION' }),
+          ...backendDiagnostic(caught),
+          ...(caught instanceof AtcResponseParseError ? { category: 'RESPONSE_PARSE_FAILED' } : {})
+        }
+        : undefined;
       const error = new SafeAbapError(
         'UNKNOWN_OUTCOME',
         'EXECUTE',
-        'The quality-check request outcome is unknown. Do not create or run a replacement plan until read-only evidence is reviewed.'
+        (diagnostic ? `${diagnostic.stage} failed (${diagnostic.category}). ` : '')
+          + 'The quality-check request outcome is unknown. '
+          + 'Do not create or run a replacement plan until read-only evidence is reviewed.'
       );
       this.plans.recordStage(qualityPlanId, { stage: 'EXECUTE', success: false, message: 'Remote outcome unknown.' });
-      this.plans.recordResult(qualityPlanId, undefined, { code: error.code, stage: error.stage, message: error.message });
+      this.plans.recordResult(qualityPlanId, undefined, {
+        code: error.code, stage: error.stage, message: error.message,
+        ...(diagnostic ? { diagnostic } : {})
+      });
       this.plans.setStatus(qualityPlanId, 'UNKNOWN_OUTCOME');
       try {
         await this.audit.append(qualityAuditEvent(plan, this.policy, 'QUALITY_RUN_UNKNOWN', false, undefined, true));
       } catch {
         // The preserved UNKNOWN_OUTCOME state remains the primary replay-safety signal.
       }
-      throw new SafeAbapError(error.code, error.stage, error.message, { plan: this.status(qualityPlanId) });
+      throw new SafeAbapError(error.code, error.stage, error.message, {
+        plan: this.status(qualityPlanId), ...(diagnostic ? { diagnostic } : {})
+      });
     }
     this.plans.recordStage(qualityPlanId, { stage: 'EXECUTE', success: true });
     this.plans.recordResult(qualityPlanId, summary);

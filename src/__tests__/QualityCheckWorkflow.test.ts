@@ -1,6 +1,7 @@
 import { QualityCheckPlanStore } from '../safe/QualityCheckPlanStore';
 import { QualityCheckWorkflow } from '../safe/QualityCheckWorkflow';
 import { SafetyPolicy } from '../safe/SafetyPolicy';
+import { createAtcRun } from '../adt/api/atc';
 
 const object = {
   objectType: 'CLASS' as const,
@@ -132,6 +133,38 @@ describe('QualityCheckWorkflow', () => {
     await expect(test.workflow.run('quality-1')).rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
     expect(test.client.unitTestRun).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(test.workflow.status('quality-1'))).not.toContain('SECRET');
+  });
+
+  it('reports ATC start submission diagnostics while preserving unknown outcome', async () => {
+    const submission = setup({
+      createAtcRun: jest.fn(() => createAtcRun({ request: jest.fn().mockRejectedValue(
+        Object.assign(new Error('SECRET'), { response: { status: 400 } })
+      ) } as never, 'DEFAULT', '/object'))
+    });
+    await submission.workflow.preview({ kind: 'ATC', variant: 'DEFAULT', objects: unitInput.objects });
+    await expect(submission.workflow.run('quality-1')).rejects.toMatchObject({
+      code: 'UNKNOWN_OUTCOME',
+      stage: 'EXECUTE',
+      details: {
+        plan: {
+          status: 'UNKNOWN_OUTCOME',
+          primaryError: { diagnostic: expect.objectContaining({ stage: 'ATC_SUBMISSION' }) }
+        },
+        diagnostic: {
+          stage: 'ATC_SUBMISSION',
+          endpoint: '/sap/bc/adt/atc/runs',
+          method: 'POST',
+          httpStatus: 400,
+          category: 'HTTP_ERROR'
+        }
+      }
+    });
+    expect(submission.client.createAtcRun).toHaveBeenCalledTimes(1);
+    expect(submission.workflow.status('quality-1')).toMatchObject({
+      primaryError: { diagnostic: { stage: 'ATC_SUBMISSION', endpoint: '/sap/bc/adt/atc/runs', httpStatus: 400 } }
+    });
+    expect(JSON.stringify(submission.workflow.status('quality-1'))).not.toContain('SECRET');
+    await expect(submission.workflow.run('quality-1')).rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
   });
 
   it('keeps a confirmed remote result successful when completion audit fails', async () => {
