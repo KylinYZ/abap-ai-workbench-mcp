@@ -730,7 +730,8 @@ export class ADTClient {
     properties: DataElementProperties,
     metaData: DataElementMetaData,
     lockHandle: string,
-    transport?: string
+    transport?: string,
+    basisRelease?: number
   ) {
     return setDataElementProperties(
       this.h,
@@ -738,7 +739,8 @@ export class ADTClient {
       properties,
       metaData,
       lockHandle,
-      transport
+      transport,
+      basisRelease
     )
   }
 

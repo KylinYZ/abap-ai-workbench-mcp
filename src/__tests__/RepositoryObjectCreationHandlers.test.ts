@@ -315,6 +315,31 @@ describe('RepositoryObjectCreationHandlers release gating（M2-A：kind × BASIS
     );
   }
 
+  it.each(['MESSAGE_CLASS', 'DDIC_DOMAIN', 'DATA_ELEMENT', 'CDS_DATA_DEFINITION', 'DATABASE_TABLE', 'DDIC_STRUCTURE'])('751 exposes target uncertainty for %s through the existing release resolver', async objectKind => {
+    const handlers = gatedHandlers(751);
+    const listed = await handlers.handle('listRepositoryObjectCreationCapabilities');
+    const described = await handlers.handle('describeRepositoryObjectCreation', { objectKind });
+    const capability = (listed.structuredContent as any).capabilities.find((item: any) => item.objectKind === objectKind);
+    expect(capability).toMatchObject({
+      maturity: 'REAL_DEV_VERIFIED', available: true, writable: true,
+      currentTargetReleaseState: 'NOT_VERIFIED_ON_RELEASE'
+    });
+    expect((described.structuredContent as any).capability).toMatchObject(capability);
+    expect(capability.currentTargetReleaseNote).toContain('ED1');
+    const program = (listed.structuredContent as any).capabilities.find((item: any) => item.objectKind === 'PROGRAM');
+    expect(program).not.toHaveProperty('currentTargetReleaseState');
+  });
+
+  it.each([undefined, 750, 752, 755, 757])('preserves capability output for BASIS %s', async basisRelease => {
+    const listed = await gatedHandlers(basisRelease).handle('listRepositoryObjectCreationCapabilities');
+    const capabilities = (listed.structuredContent as any).capabilities;
+    for (const objectKind of ['MESSAGE_CLASS', 'DATABASE_TABLE']) {
+      const capability = capabilities.find((item: any) => item.objectKind === objectKind);
+      expect(capability).toMatchObject({ available: true, writable: true });
+      expect(capability).not.toHaveProperty('currentTargetReleaseState');
+    }
+  });
+
   it('751：list 收窄 RAP 时代 kind（BDEF/SRVD/SRVB/CDS_TYPE/CDS_ASPECT 隐藏），CDS_METADATA_EXTENSION 保留', async () => {
     const result = await gatedHandlers(751).handle('listRepositoryObjectCreationCapabilities', {});
     const kinds = (result.structuredContent as any).capabilities.map((c: any) => c.objectKind);

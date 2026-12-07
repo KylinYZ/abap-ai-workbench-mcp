@@ -13,6 +13,15 @@ import type {
   RepositoryObjectKind
 } from './repositoryCreationTypes.js';
 
+const LEGACY_CREATION_NOTES: Partial<Record<RepositoryObjectKind, string>> = {
+  MESSAGE_CLASS: 'ED1 field testing verified the complete workflow after a local package-metadata workaround. Verify this release-specific package identity path and the complete lifecycle on the current target.',
+  DDIC_DOMAIN: 'ED1 field testing verified the ADT shell endpoint. Verify the controlled creation and active readback on the current target.',
+  DATA_ELEMENT: 'ED1 field testing verified the ADT shell, property write and activation. Verify the controlled creation and active readback on the current target.',
+  CDS_DATA_DEFINITION: 'ED1 field testing verified the legacy ADT media type, source write and activation. Verify the controlled creation and active readback on the current target.',
+  DATABASE_TABLE: 'The blue table shell collection returned HTTP 404 on ED1. Verify the target ADT capability or use SE11.',
+  DDIC_STRUCTURE: 'The blue structure shell collection returned HTTP 404 on ED1. Verify the target ADT capability or use SE11.'
+};
+
 export class RepositoryObjectCreationRegistry {
   private readonly byKind = new Map<RepositoryObjectKind, RepositoryCreationCapabilityDefinition>();
   private readonly byAdtType = new Map<string, RepositoryCreationCapabilityDefinition>();
@@ -101,6 +110,7 @@ export class RepositoryObjectCreationRegistry {
       && context.systemRole === 'DEV'
       && profileAllowsWrite
       && realDevVerified;
+    const legacyNote = context.basisRelease === 751 ? LEGACY_CREATION_NOTES[definition.objectKind] : undefined;
 
     return clone({
       objectKind: definition.objectKind,
@@ -111,6 +121,12 @@ export class RepositoryObjectCreationRegistry {
       maturity: definition.maturity,
       available: definition.targetAvailable,
       writable,
+      ...(legacyNote
+        ? {
+            currentTargetReleaseState: 'NOT_VERIFIED_ON_RELEASE',
+            currentTargetReleaseNote: legacyNote
+          }
+        : {}),
       ...(!writable ? { unavailableReason: writeUnavailableReason(definition, context, profileAllowsWrite) } : {}),
       evidenceSources: definition.evidenceSources,
       requirements: definition.requirements

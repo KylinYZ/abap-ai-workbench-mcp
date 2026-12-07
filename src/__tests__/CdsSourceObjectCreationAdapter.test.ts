@@ -150,6 +150,25 @@ function plan(prepared: PreparedRepositoryCreation): RepositoryCreationPlan {
 }
 
 describe('CDS SourceObjectCreationAdapter', () => {
+  it('uses the 751 CDS main subresource and verifies the active source even without a source link on the shell', async () => {
+    const dataDefinition = cases[0]
+    const source = "@AbapCatalog.sqlViewName: 'ZMCPSQLVIEW'\ndefine view ZI_MCP_TEST as select from t000 { key mandt }\n"
+    const client = clientFor(dataDefinition)
+    const withoutSourceLink = structure(dataDefinition.name, dataDefinition.type, dataDefinition.objectUrl)
+    delete withoutSourceLink.metaData['abapsource:sourceUri']
+    client.objectStructure.mockResolvedValue(withoutSourceLink)
+    client.getObjectSource.mockResolvedValue(source)
+    const adapter = new SourceObjectCreationAdapter('CDS_DATA_DEFINITION', client, policy)
+    const prepared = await adapter.prepare({ ...request(dataDefinition), source }, { systemRole: 'DEV', toolProfile: 'development', basisRelease: 751 })
+    await expect(adapter.execute(plan(prepared), () => undefined)).resolves.toMatchObject({ actualResources: [{ type: 'DDLS/DF', name: dataDefinition.name }] })
+    const sourceUrl = `${dataDefinition.objectUrl}/source/main`
+    expect(client.createControlledSourceObjectShell).toHaveBeenCalledWith(expect.objectContaining({ basisRelease: 751 }))
+    expect(client.setObjectSource).toHaveBeenCalledWith(sourceUrl, source, 'LOCK-1', 'S4HK900009')
+    expect(client.activate).toHaveBeenCalledWith(expect.objectContaining({ 'adtcore:type': 'DDLS/DF', 'adtcore:parentUri': '' }), true)
+    expect(client.objectStructure).toHaveBeenLastCalledWith(dataDefinition.objectUrl, 'active')
+    expect(client.getObjectSource).toHaveBeenLastCalledWith(sourceUrl, { version: 'active' })
+  })
+
   it.each(cases)('previews and executes the complete $kind lifecycle', async testCase => {
     const client = clientFor(testCase)
     const adapter = new SourceObjectCreationAdapter(testCase.kind, client, policy)

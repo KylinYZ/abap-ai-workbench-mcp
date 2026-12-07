@@ -2,6 +2,8 @@ import { DataElementCreationAdapter, DomainCreationAdapter } from '../safe/adapt
 import type { ControlledCreationAdtClient } from '../safe/adapters/controlledCreationTools'
 import type { PreparedRepositoryCreation, RepositoryCreationPlan } from '../safe/repositoryCreationTypes'
 import { SafetyPolicy } from '../safe/SafetyPolicy'
+import type { AdtHTTP } from '../adt/AdtHTTP'
+import { setDataElementProperties } from '../adt/api/objectcontents'
 
 const policy = new SafetyPolicy({
   sapUrl: 'https://dev.example.test', sapClient: '300', sapUser: '068157', systemRole: 'DEV',
@@ -52,6 +54,25 @@ const dataElementProperties = {
 }
 
 describe('DdicPrimitiveCreationAdapter', () => {
+  it.each([
+    [751, 'application/vnd.sap.adt.dataelements.v1+xml'], [752, 'application/*'], [undefined, 'application/*']
+  ])('uses the expected data-element wire format on BASIS %s', async (basisRelease, contentType) => {
+    const request = jest.fn().mockResolvedValue({ status: 200 })
+    const http = { isStateful: true, request } as unknown as AdtHTTP
+    const url = '/sap/bc/adt/ddic/dataelements/zdata'
+    await setDataElementProperties(http, url, dataElementProperties, {
+      name: 'ZDATA', description: 'Test & data', language: 'DE', masterLanguage: 'DE',
+      masterSystem: 'Q21', responsible: 'DEVUSER', packageName: 'Z001'
+    }, 'LOCK-1', 'S4HK900009', basisRelease)
+    expect(request).toHaveBeenCalledWith(url, expect.objectContaining({
+      method: 'PUT', qs: { lockHandle: 'LOCK-1', corrNr: 'S4HK900009' }, headers: { 'content-type': contentType }
+    }))
+    const body = request.mock.calls[0][1].body
+    expect(body).toContain('adtcore:description="Test &amp; data"')
+    expect(body).toContain('<dtel:typeKind>predefinedAbapType</dtel:typeKind>')
+    expect(body).toMatch(/<dtel:deactivateBIDIFiltering>false<\/dtel:deactivateBIDIFiltering>\s*<\/dtel:dataElement>/)
+  })
+
   it('creates and verifies a DDIC domain through the property contract', async () => {
     const value = configured()
     ;(value.getDomainProperties as jest.Mock).mockResolvedValue({
@@ -79,7 +100,7 @@ describe('DdicPrimitiveCreationAdapter', () => {
     await expect(adapter.execute(plan(prepared), () => undefined)).rejects.toThrow('Activated DDIC properties do not match the confirmed plan.')
   })
 
-  it('creates and verifies a DDIC data element with bounded labels', async () => {
+  it.each([751, 752])('creates and verifies a DDIC data element with bounded labels on BASIS %s', async basisRelease => {
     const value = configured()
     ;(value.getDataElementProperties as jest.Mock).mockResolvedValue({
       metaData: { name: 'ZDATA' } as never,
@@ -99,9 +120,17 @@ describe('DdicPrimitiveCreationAdapter', () => {
       }
     })
     const adapter = new DataElementCreationAdapter(value, policy)
-    const prepared = await adapter.prepare({ objectKind: 'DATA_ELEMENT', name: 'ZDATA', description: 'Data element', packageName: 'Z001', transportRequest: 'S4HK900009', properties: dataElementProperties })
+    const prepared = await adapter.prepare({ objectKind: 'DATA_ELEMENT', name: 'ZDATA', description: 'Data element', packageName: 'Z001', transportRequest: 'S4HK900009', properties: dataElementProperties }, {
+      systemRole: 'DEV', toolProfile: 'development', basisRelease
+    })
     await expect(adapter.execute(plan(prepared), () => undefined)).resolves.toMatchObject({ actualResources: [{ type: 'DTEL/DE', name: 'ZDATA' }] })
-    expect(value.setDataElementProperties).toHaveBeenCalledWith(expect.stringContaining('/sap/bc/adt/ddic/dataelements/zdata'), dataElementProperties, expect.objectContaining({ packageName: 'Z001' }), 'LOCK-1', 'S4HK900009')
+    const objectUrl = '/sap/bc/adt/ddic/dataelements/zdata'
+    expect(value.setDataElementProperties).toHaveBeenCalledWith(objectUrl, dataElementProperties, expect.objectContaining({ packageName: 'Z001' }), 'LOCK-1', 'S4HK900009', ...(basisRelease === 751 ? [751] : []))
+    if (basisRelease === 751) {
+      expect(value.activate).toHaveBeenCalledWith({ 'adtcore:uri': objectUrl, 'adtcore:type': 'DTEL/DE', 'adtcore:name': 'ZDATA', 'adtcore:parentUri': '' }, true)
+    } else {
+      expect(value.activate).toHaveBeenCalledWith('ZDATA', objectUrl, undefined, true)
+    }
   })
 
   it('does not ignore non-default SAP data element flags during verification', async () => {

@@ -18,6 +18,7 @@ import {
 } from '../tableDefinition.js'
 import { compareSources } from '../sourceTools.js'
 import type { ControlledCreationAdtClient } from './controlledCreationTools.js'
+import { creationPreviewRead } from './creationPreviewDiagnostic.js'
 import {
   assertActivation,
   assertNoCheckErrors,
@@ -59,13 +60,13 @@ export class DatabaseTableCreationAdapter implements RepositoryObjectCreationAda
     const settings = normalizeSettings(request.technicalSettings)
 
     const [targetMatches, packageMatches] = await Promise.all([
-      this.client.searchObject(name, 'TABL/DT', 10),
-      this.client.searchObject(packageName, 'DEVC/K', 10)
+      creationPreviewRead('OBJECT_SEARCH', '/sap/bc/adt/repository/informationsystem/search', () => this.client.searchObject(name, 'TABL/DT', 10)),
+      creationPreviewRead('PACKAGE_SEARCH', '/sap/bc/adt/repository/informationsystem/search', () => this.client.searchObject(packageName, 'DEVC/K', 10))
     ])
     assertTargetAbsent(targetMatches, name, 'TABL/DT')
     const parent = packageMatches.find(item => item['adtcore:name'].toUpperCase() === packageName && item['adtcore:type'].toUpperCase() === 'DEVC/K')
     if (!parent) throw new Error(`Package ${packageName} was not found.`)
-    const packageMetadata = await this.client.readControlledPackage(packageName)
+    const packageMetadata = await creationPreviewRead('PACKAGE_METADATA', `/sap/bc/adt/packages/${encodeURIComponent(packageName.toLowerCase())}`, () => this.client.readControlledPackage(packageName))
     const shellIdentity = {
       language: packageMetadata.language || packageMetadata.masterLanguage,
       masterLanguage: packageMetadata.masterLanguage || packageMetadata.language,
@@ -75,10 +76,10 @@ export class DatabaseTableCreationAdapter implements RepositoryObjectCreationAda
     if (!shellIdentity.language || !shellIdentity.masterLanguage || !shellIdentity.masterSystem || !shellIdentity.responsible) {
       throw new Error(`Package ${packageName} did not expose the identity metadata required for controlled creation.`)
     }
-    assertValidation(await this.client.validateControlledTableShell({ name, description }), name)
+    assertValidation(await creationPreviewRead('OBJECT_VALIDATION', '/sap/bc/adt/ddic/tables/validation', () => this.client.validateControlledTableShell({ name, description })), name)
     const [transportInfo, transportDetails] = await Promise.all([
-      this.client.transportInfo(parent['adtcore:uri'], packageName, 'I'),
-      this.client.transportDetails(transportRequest)
+      creationPreviewRead('CTS_PREFLIGHT', '/sap/bc/adt/cts/transportchecks', () => this.client.transportInfo(parent['adtcore:uri'], packageName, 'I')),
+      creationPreviewRead('CTS_DETAILS', `/sap/bc/adt/cts/transportrequests/${transportRequest}`, () => this.client.transportDetails(transportRequest))
     ])
     assertTransportAvailable(transportInfo, transportDetails, transportRequest)
     return {

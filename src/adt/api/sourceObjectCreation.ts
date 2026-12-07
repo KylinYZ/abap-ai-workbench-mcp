@@ -38,6 +38,7 @@ export interface ControlledSourceObjectInput {
   description: string
   packageName: string
   transportRequest: string
+  basisRelease?: number
   language: string
   masterLanguage: string
   masterSystem: string
@@ -200,10 +201,16 @@ export async function createControlledSourceObjectShell(
   input: ControlledSourceObjectInput
 ): Promise<ControlledSourceObjectCreationResult> {
   const contract = contractFor(input)
+  // ED1 on Basis 7.51 rejects the generic create MIME for CDS definitions with
+  // HTTP 415. The tested 7.51 collection requires the unversioned DDL source
+  // representation; newer releases retain the existing generic contract.
+  const contentType = input.objectKind === 'CDS_DATA_DEFINITION' && input.basisRelease === 751
+    ? 'application/vnd.sap.adt.ddlsource+xml'
+    : contract.contentType
   const response = await h.request(contract.collectionPath, {
     method: 'POST',
     qs: { corrNr: input.transportRequest },
-    headers: { 'Content-Type': contract.contentType, Accept: contract.accept },
+    headers: { 'Content-Type': contentType, Accept: contract.accept },
     body: buildControlledSourceObjectXml(input)
   })
   const expectedLocation = controlledSourceObjectUrl(input.objectKind, input.name)

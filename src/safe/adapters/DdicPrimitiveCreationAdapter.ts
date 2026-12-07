@@ -9,6 +9,7 @@ import type {
 import { RepositoryCreationOutcomeUnknownError } from '../RepositoryObjectCreationWorkflow.js'
 import type {
   PreparedRepositoryCreation,
+  RepositoryCreationContext,
   RepositoryCreationExecutionResult,
   RepositoryCreationPlan,
   RepositoryObjectCreationAdapter,
@@ -23,6 +24,7 @@ import {
   repositoryName,
   requiredString
 } from './creationAdapterTools.js'
+import { readCreationPackageIdentity } from './creationPackageIdentity.js'
 
 type DdicPrimitiveKind = 'DDIC_DOMAIN' | 'DATA_ELEMENT'
 type DdicPrimitiveAdtType = 'DOMA/DD' | 'DTEL/DE'
@@ -41,6 +43,7 @@ interface DdicPrimitivePayload {
   contentType: string
   properties: PrimitiveProperties
   metadata: PrimitiveMetaData
+  basisRelease?: number
 }
 
 export class DdicPrimitiveCreationAdapter implements RepositoryObjectCreationAdapter {
@@ -54,7 +57,7 @@ export class DdicPrimitiveCreationAdapter implements RepositoryObjectCreationAda
     this.objectKind = kind
   }
 
-  async prepare(request: Record<string, unknown>): Promise<PreparedRepositoryCreation> {
+  async prepare(request: Record<string, unknown>, context?: RepositoryCreationContext): Promise<PreparedRepositoryCreation> {
     const definition = definitionFor(this.kind)
     const name = repositoryName(request, 'name', 30)
     const description = requiredString(request, 'description', 120)
@@ -73,7 +76,7 @@ export class DdicPrimitiveCreationAdapter implements RepositoryObjectCreationAda
       && item['adtcore:type'].toUpperCase() === 'DEVC/K')
     if (!packageObject) throw new Error(`Package ${packageName} was not found.`)
 
-    const packageMetadata = await this.client.readControlledPackage(packageName)
+    const packageMetadata = await readCreationPackageIdentity(this.client, packageName, this.policy.sapUser, context?.basisRelease)
     if (this.kind === 'DATA_ELEMENT' && (properties as DataElementProperties).typeName) {
       await assertDomainReference(this.client, (properties as DataElementProperties).typeName)
     }
@@ -102,7 +105,8 @@ export class DdicPrimitiveCreationAdapter implements RepositoryObjectCreationAda
         objectUrl: definition.objectUrl(name),
         contentType: 'application/*',
         properties,
-        metadata
+        metadata,
+        ...(this.kind === 'DATA_ELEMENT' && context?.basisRelease === 751 ? { basisRelease: 751 } : {})
       } satisfies DdicPrimitivePayload,
       review: {
         objectKind: this.objectKind,
@@ -186,7 +190,12 @@ export class DdicPrimitiveCreationAdapter implements RepositoryObjectCreationAda
 
     let activation
     try {
-      activation = await this.client.activate(payload.name, payload.objectUrl, undefined, true)
+      activation = payload.basisRelease === 751
+        ? await this.client.activate({
+            'adtcore:uri': payload.objectUrl, 'adtcore:type': payload.adtType,
+            'adtcore:name': payload.name, 'adtcore:parentUri': ''
+          }, true)
+        : await this.client.activate(payload.name, payload.objectUrl, undefined, true)
     } catch (error) {
       throw unknownWrite(`${definition.label} activation`, error)
     }
@@ -364,7 +373,8 @@ async function writeProperties(client: ControlledCreationAdtClient, payload: Ddi
     await client.setDomainProperties(payload.objectUrl, payload.properties as DomainProperties, payload.metadata as DomainMetaData, lockHandle, payload.transportRequest)
   } else {
     if (!client.setDataElementProperties) throw new Error('Controlled DDIC data element property writing is unavailable in this ADT client.')
-    await client.setDataElementProperties(payload.objectUrl, payload.properties as DataElementProperties, payload.metadata as DataElementMetaData, lockHandle, payload.transportRequest)
+    const release = payload.basisRelease === 751 ? [payload.basisRelease] as const : [] as const
+    await client.setDataElementProperties(payload.objectUrl, payload.properties as DataElementProperties, payload.metadata as DataElementMetaData, lockHandle, payload.transportRequest, ...release)
   }
 }
 

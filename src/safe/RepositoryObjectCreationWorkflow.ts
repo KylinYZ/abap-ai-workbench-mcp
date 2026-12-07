@@ -44,7 +44,8 @@ export class RepositoryObjectCreationWorkflow {
 
   async preview(request: Record<string, unknown>): Promise<Record<string, unknown>> {
     const objectKind = String(request.objectKind || '').trim().toUpperCase() as RepositoryObjectKind;
-    const capability = this.registry.describe(objectKind, await this.contextWithRelease());
+    const context = await this.contextWithRelease();
+    const capability = this.registry.describe(objectKind, context);
     if (!capability.available) {
       throw new SafeAbapError('POLICY_DENIED', 'capability', capability.unavailableReason || 'Repository creation is unavailable.');
     }
@@ -57,7 +58,7 @@ export class RepositoryObjectCreationWorkflow {
     if (!adapter) throw new SafeAbapError('VALIDATION_FAILED', 'adapter', `No controlled adapter is registered for ${objectKind}.`);
     let prepared: PreparedRepositoryCreation;
     try {
-      prepared = await adapter.prepare(request);
+      prepared = await adapter.prepare(request, context);
     } catch (error) {
       if (error instanceof SafeAbapError) throw error;
       throw new SafeAbapError('VALIDATION_FAILED', 'preview', `Repository creation preview failed: ${errorMessage(error)}`);

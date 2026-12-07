@@ -1,6 +1,10 @@
 import { MessageClassCreationAdapter } from '../safe/adapters/MessageClassCreationAdapter'
 import type { ControlledCreationAdtClient } from '../safe/adapters/controlledCreationTools'
-import { RepositoryCreationOutcomeUnknownError } from '../safe/RepositoryObjectCreationWorkflow'
+import { AdtErrorException } from '../adt/AdtException'
+import { RepositoryCreationOutcomeUnknownError, RepositoryObjectCreationWorkflow } from '../safe/RepositoryObjectCreationWorkflow'
+import { RepositoryObjectCreationRegistry } from '../safe/RepositoryObjectCreationRegistry'
+import { RepositoryObjectCreationPlanStore } from '../safe/RepositoryObjectCreationPlanStore'
+import { INITIAL_REPOSITORY_CREATION_CAPABILITIES } from '../safe/repositoryCreationCapabilities'
 import type { PreparedRepositoryCreation, RepositoryCreationPlan } from '../safe/repositoryCreationTypes'
 import { SafetyPolicy } from '../safe/SafetyPolicy'
 
@@ -8,10 +12,13 @@ const policy = new SafetyPolicy({
   sapUrl: 'https://dev.example.test', sapClient: '300', sapUser: '068157', systemRole: 'DEV',
   allowedHosts: 'dev.example.test', allowedClients: '300', allowedNamespaces: 'Z', auditPath: './audit', toolProfile: 'development'
 })
+const context = { systemRole: 'DEV', toolProfile: 'development' as const, systemHost: 'dev.example.test', client: '300', sapUser: '068157' }
+const packageEntry = { PGMID: 'R3TR', OBJECT: 'DEVC', OBJ_NAME: 'Z001', SRCSYSTEM: 'Q21', MASTERLANG: 'D' }
+const createRequest = { objectKind: 'MESSAGE_CLASS', name: 'ZMSG', description: 'Messages', packageName: 'Z001', transportRequest: 'S4HK900009' }
 
 function client(): jest.Mocked<ControlledCreationAdtClient> {
   return {
-    searchObject: jest.fn(), transportInfo: jest.fn(), transportDetails: jest.fn(), readControlledPackage: jest.fn(),
+    searchObject: jest.fn(), transportInfo: jest.fn(), transportDetails: jest.fn(), readControlledPackage: jest.fn(), runQuery: jest.fn(),
     validateNewObject: jest.fn(), createObject: jest.fn(), createObjectStateless: jest.fn(), objectStructure: jest.fn(), getObjectSource: jest.fn(), setObjectSource: jest.fn(),
     activate: jest.fn(), lock: jest.fn(), unLock: jest.fn(), deleteObject: jest.fn()
   } as unknown as jest.Mocked<ControlledCreationAdtClient>
@@ -42,6 +49,87 @@ function plan(prepared: PreparedRepositoryCreation): RepositoryCreationPlan {
 }
 
 describe('MessageClassCreationAdapter', () => {
+  it('uses the resolved 751 release to prove package identity before freezing an executable message class plan', async () => {
+    const value = configured()
+    value.readControlledPackage.mockRejectedValue(new AdtErrorException(404, {}, '', 'Resource not found'))
+    const query = value.runQuery as jest.Mock
+    query.mockResolvedValueOnce({ columns: [], values: [packageEntry] })
+      .mockResolvedValueOnce({ columns: [], values: [{ SPRAS: 'D', LAISO: 'DE' }] })
+    const workflow = new RepositoryObjectCreationWorkflow(
+      new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES), context,
+      new RepositoryObjectCreationPlanStore(60_000, () => 1000, () => 'legacy-message-plan'),
+      [new MessageClassCreationAdapter(value, policy)], async () => 751
+    )
+    await expect(workflow.preview(createRequest)).resolves.toMatchObject({ status: 'preview' })
+    expect(value.createObjectStateless).not.toHaveBeenCalled()
+    expect(query).toHaveBeenNthCalledWith(1, expect.stringContaining("WHERE pgmid = 'R3TR' AND object = 'DEVC' AND obj_name = 'Z001'"), 2, false)
+    expect(query).toHaveBeenNthCalledWith(2, "SELECT spras, laiso FROM t002 WHERE spras = 'D'", 2, false)
+    await expect(workflow.apply('legacy-message-plan')).resolves.toMatchObject({ status: 'success', plan: { status: 'APPLIED' } })
+    expect(value.createObjectStateless).toHaveBeenCalledWith(expect.objectContaining({ language: 'DE', masterLanguage: 'DE', masterSystem: 'Q21', responsible: context.sapUser }))
+  })
+
+  it.each([[752, 404, 'Resource not found'], [undefined, 404, 'Resource not found'], [751, 403, 'Forbidden'],
+    [751, 404, 'Not authorized'], [751, 500, 'Failure']])('keeps the package failure for release %s and HTTP %s (%s)', async (basisRelease, status, message) => {
+    const value = configured()
+    value.readControlledPackage.mockRejectedValue(new AdtErrorException(status, {}, '', message))
+    await expect(new MessageClassCreationAdapter(value, policy).prepare(createRequest, { ...context, basisRelease }))
+      .rejects.toMatchObject({ stage: 'PACKAGE_METADATA', details: { diagnostic: { httpStatus: status } } })
+    expect(value.runQuery).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { values: [] }, { values: [packageEntry, packageEntry] },
+    { values: [{ ...packageEntry, OBJ_NAME: 'ZOTHER' }] }, { values: [{ ...packageEntry, MASTERLANG: '' }] }
+  ])('rejects missing, ambiguous or mismatched package evidence %#', async ({ values }) => {
+      const value = configured()
+      value.readControlledPackage.mockRejectedValue(new AdtErrorException(404, {}, '', 'Resource not found'))
+      ;(value.runQuery as jest.Mock).mockResolvedValue({ columns: [], values })
+      await expect(new MessageClassCreationAdapter(value, policy).prepare(createRequest, { ...context, basisRelease: 751 }))
+        .rejects.toMatchObject({ stage: 'PACKAGE_METADATA', details: { diagnostic: { category: 'PACKAGE_IDENTITY_UNPROVEN' } } })
+      expect(value.transportInfo).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([
+    ['OBJECT_SEARCH', 'searchObject', '/sap/bc/adt/repository/informationsystem/search'],
+    ['PACKAGE_METADATA', 'readControlledPackage', '/sap/bc/adt/packages/z001'],
+    ['OBJECT_VALIDATION', 'validateNewObject', '/sap/bc/adt/messageclass/validation'],
+    ['CTS_PREFLIGHT', 'transportInfo', '/sap/bc/adt/cts/transportchecks'],
+    ['CTS_DETAILS', 'transportDetails', '/sap/bc/adt/cts/transportrequests/S4HK900009']
+  ])('reports %s with its actual endpoint and retains the failure boundary', async (stage, method, endpoint) => {
+    const value = configured()
+    ;(value[method as keyof typeof value] as jest.Mock).mockRejectedValue({ response: { status: 404, body: 'SECRET_BODY' } })
+    const adapter = new MessageClassCreationAdapter(value, policy)
+    const error = await adapter.prepare({ name: 'ZMSG', description: 'Messages', packageName: 'Z001', transportRequest: 'S4HK900009' }).catch(failure => failure)
+    expect(error).toMatchObject({ code: 'VALIDATION_FAILED', stage, details: { diagnostic: { stage, endpoint, category: 'HTTP_ERROR', httpStatus: 404 } } })
+    expect(JSON.stringify(error.toResponse())).not.toMatch(/SECRET|UNSUPPORTED_ON_RELEASE/)
+    expect(value.createObjectStateless).not.toHaveBeenCalled()
+  })
+
+  it('distinguishes package search from target search and preserves authorization classification', async () => {
+    const value = configured()
+    value.searchObject.mockImplementation(async name => {
+      if (name === 'Z001') throw { response: { status: 403, body: 'SECRET_BODY' } }
+      return []
+    })
+    const adapter = new MessageClassCreationAdapter(value, policy)
+    await expect(adapter.prepare({ name: 'ZMSG', description: 'Messages', packageName: 'Z001', transportRequest: 'S4HK900009' }))
+      .rejects.toMatchObject({ stage: 'PACKAGE_SEARCH', details: { diagnostic: { category: 'AUTHORIZATION_DENIED', httpStatus: 403 } } })
+  })
+
+  it('rejects an already released CTS request inside the legacy user request tree', async () => {
+    const value = configured()
+    value.transportDetails.mockResolvedValue({
+      detailsResponse: {
+        shape: 'USER_WORKBENCH_TREE', requestedNumber: 'S4HK900009',
+        matchingRequests: [{ number: 'S4HK900009', status: 'R', released: true, type: 'K' }]
+      }
+    } as never)
+    await expect(new MessageClassCreationAdapter(value, policy).prepare(createRequest, { ...context, basisRelease: 751 }))
+      .rejects.toMatchObject({ code: 'TRANSPORT_INVALID' })
+    expect(value.createObjectStateless).not.toHaveBeenCalled()
+  })
+
   it('creates a shell, writes bounded message XML, activates, and verifies active content', async () => {
     const value = configured()
     const adapter = new MessageClassCreationAdapter(value, policy)

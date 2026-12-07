@@ -50,6 +50,7 @@ import type {
   DomainMetaData,
   DomainProperties,
   NewObjectOptions,
+  QueryResult,
   ValidateOptions,
   SearchResult,
   SyntaxCheckResult,
@@ -67,6 +68,7 @@ export interface ControlledCreationAdtClient {
     input: Pick<ControlledPackageInput, 'name' | 'parentPackageName' | 'softwareComponent'>
   ): Promise<string>
   readControlledPackage(packageName: string): Promise<ControlledPackageDocument>
+  runQuery?(sqlQuery: string, rowNumber?: number, decode?: boolean): Promise<QueryResult>
   createControlledPackage(input: ControlledPackageInput): Promise<ControlledPackageCreationResult>
   validateControlledSourceObject(input: ControlledSourceObjectInput): Promise<ValidationResult>
   createControlledSourceObjectShell(input: ControlledSourceObjectInput): Promise<ControlledSourceObjectCreationResult>
@@ -148,7 +150,7 @@ export interface ControlledCreationAdtClient {
   getDomainProperties?(domainUrl: string, version?: 'active' | 'inactive' | 'workingArea'): Promise<{ metaData: DomainMetaData; properties: DomainProperties }>
   setDomainProperties?(domainUrl: string, properties: DomainProperties, metaData: DomainMetaData, lockHandle: string, transport?: string): Promise<void>
   getDataElementProperties?(dataElementUrl: string, version?: 'active' | 'inactive' | 'workingArea'): Promise<{ metaData: DataElementMetaData; properties: DataElementProperties }>
-  setDataElementProperties?(dataElementUrl: string, properties: DataElementProperties, metaData: DataElementMetaData, lockHandle: string, transport?: string): Promise<void>
+  setDataElementProperties?(dataElementUrl: string, properties: DataElementProperties, metaData: DataElementMetaData, lockHandle: string, transport?: string, basisRelease?: number): Promise<void>
   lock(objectUrl: string, accessMode?: string): Promise<AdtLock>
   unLock(objectUrl: string, lockHandle: string): Promise<string>
   deleteObject(objectUrl: string, lockHandle: string, transport?: string): Promise<void>

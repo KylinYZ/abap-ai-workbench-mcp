@@ -209,6 +209,21 @@ describe('controlled source-object ADT contract', () => {
     expect(responseXml(contracts[1])).not.toContain('class:superClassRef')
   })
 
+  it('keeps the existing CDS media contract and switches only the verified Basis 751 DDL create MIME', async () => {
+    const contract = contracts.find(item => item.objectKind === 'CDS_DATA_DEFINITION')!
+    const genericInput = input(contract)
+    const release751Input = { ...genericInput, basisRelease: 751 as const }
+
+    const client = http({ body: responseXml(contract), status: 201, headers: { location: `${contract.collectionPath}/${contract.name.toLowerCase()}` } })
+    await createControlledSourceObjectShell(client, genericInput)
+    expect((client.request as jest.Mock).mock.calls[0][1].headers['Content-Type']).toBe('application/*')
+
+    const release751Client = http({ body: responseXml(contract), status: 201, headers: { location: `${contract.collectionPath}/${contract.name.toLowerCase()}` } })
+    await createControlledSourceObjectShell(release751Client, release751Input)
+    expect((release751Client.request as jest.Mock).mock.calls[0][1].headers['Content-Type']).toBe('application/vnd.sap.adt.ddlsource+xml')
+    expect((release751Client.request as jest.Mock).mock.calls[0][1].headers.Accept).toBe('application/*')
+  })
+
   it('uses the ADT 3.60.2 DDLX model for metadata-extension shell creation', () => {
     const xml = responseXml(contracts[5])
     expect(xml).toContain('<ddlx:ddlxSource')

@@ -370,7 +370,8 @@ export async function setDataElementProperties(
   properties: DataElementProperties,
   metaData: DataElementMetaData,
   lockHandle: string,
-  transport?: string
+  transport?: string,
+  basisRelease?: number
 ) {
   ValidateObjectUrl(dataElementUrl)
   ValidateStateful(h)
@@ -467,9 +468,16 @@ export async function setDataElementProperties(
   const qs: any = { lockHandle }
   if (transport) qs.corrNr = transport
 
+  // Basis 7.51 resets the dtel subtree when the generic MIME updates only the
+  // adtcore metadata. The tested release requires the plural, version 1 data
+  // element representation; newer releases retain the existing generic MIME.
+  const contentType = basisRelease === 751
+    ? "application/vnd.sap.adt.dataelements.v1+xml"
+    : "application/*"
+
   await h.request(dataElementUrl, {
     body,
-    headers: { "content-type": "application/*" },
+    headers: { "content-type": contentType },
     method: "PUT",
     qs
   })

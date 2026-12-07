@@ -9,6 +9,7 @@ import { ADTClient, controlledSourceObjectUrl, isClassStructure } from '../../ad
 import { RepositoryCreationOutcomeUnknownError } from '../RepositoryObjectCreationWorkflow.js'
 import type {
   PreparedRepositoryCreation,
+  RepositoryCreationContext,
   RepositoryCreationExecutionResult,
   RepositoryCreationPlan,
   RepositoryObjectCreationAdapter,
@@ -17,6 +18,7 @@ import type {
 import type { SafetyPolicy } from '../SafetyPolicy.js'
 import { compareAbapClassSources, compareSources, sourceHash } from '../sourceTools.js'
 import type { ControlledCreationAdtClient } from './controlledCreationTools.js'
+import { readCreationPackageIdentity } from './creationPackageIdentity.js'
 import {
   assertActivation,
   assertNoCheckErrors,
@@ -56,7 +58,7 @@ export class SourceObjectCreationAdapter implements RepositoryObjectCreationAdap
     this.objectKind = objectKind
   }
 
-  async prepare(request: Record<string, unknown>): Promise<PreparedRepositoryCreation> {
+  async prepare(request: Record<string, unknown>, context?: RepositoryCreationContext): Promise<PreparedRepositoryCreation> {
     const name = repositoryName(request, 'name', this.objectKind === 'CDS_TYPE' ? 40 : 30)
     const description = requiredString(request, 'description', 120)
     const packageName = repositoryName(request, 'packageName', 30)
@@ -92,7 +94,10 @@ export class SourceObjectCreationAdapter implements RepositoryObjectCreationAdap
       throw new Error(`Referenced object ${referencedObjectName} was not found for ${this.objectKind}.`)
     }
     if (reference) await assertActiveReference(this.client, reference, this.objectKind)
-    const packageMetadata = await this.client.readControlledPackage(packageName)
+    const legacyDdl = this.objectKind === 'CDS_DATA_DEFINITION' && context?.basisRelease === 751
+    const packageMetadata = this.objectKind === 'CDS_DATA_DEFINITION'
+      ? await readCreationPackageIdentity(this.client, packageName, this.policy.sapUser, context?.basisRelease)
+      : await this.client.readControlledPackage(packageName)
     const language = packageMetadata.language || packageMetadata.masterLanguage
     const masterLanguage = packageMetadata.masterLanguage || language
     const masterSystem = packageMetadata.masterSystem
@@ -102,7 +107,8 @@ export class SourceObjectCreationAdapter implements RepositoryObjectCreationAdap
     }
     const input: ControlledSourceObjectInput = {
       objectKind: this.objectKind, adtType, name, description, packageName, transportRequest,
-      language, masterLanguage, masterSystem, responsible
+      language, masterLanguage, masterSystem, responsible,
+      ...(legacyDdl ? { basisRelease: 751 } : {})
     }
     assertValidation(await this.client.validateControlledSourceObject(input), name)
     const [transportInfo, transportDetails] = await Promise.all([
@@ -182,7 +188,8 @@ export class SourceObjectCreationAdapter implements RepositoryObjectCreationAdap
       assertStructureIdentity(createdStructure, input)
     }
     plan.actualResources = [{ type: input.adtType, name: input.name }]
-    const sourceUrl = sourceUrlFromStructure(createdStructure, objectUrl)
+    const legacyDdl = input.objectKind === 'CDS_DATA_DEFINITION' && input.basisRelease === 751
+    const sourceUrl = legacyDdl ? `${objectUrl}/source/main` : sourceUrlFromStructure(createdStructure, objectUrl)
     recordStage('RESOLVE_CREATED_OBJECT', true, sourceUrl)
 
     const lock = await this.client.lock(objectUrl, 'MODIFY')
@@ -223,17 +230,18 @@ export class SourceObjectCreationAdapter implements RepositoryObjectCreationAdap
         'adtcore:uri': objectUrl,
         'adtcore:type': input.adtType,
         'adtcore:name': input.name,
-        'adtcore:parentUri': payload.packageUrl
+        'adtcore:parentUri': legacyDdl ? '' : payload.packageUrl
       }, true)
     } catch (error) {
       throw unknownWrite('Source object activation', error)
     }
     assertActivation(activation, 'ACTIVATE_OBJECT')
     recordStage('ACTIVATE_OBJECT', true)
-    const active = await artifactClient.objectStructure(objectUrl, 'workingArea')
+    const readbackVersion = legacyDdl ? 'active' : 'workingArea'
+    const active = await artifactClient.objectStructure(objectUrl, readbackVersion)
     assertStructureIdentity(active, input)
-    const activeSourceUrl = sourceUrlFromStructure(active, objectUrl)
-    const actualSource = await artifactClient.getObjectSource(activeSourceUrl, { version: 'workingArea' })
+    const activeSourceUrl = legacyDdl ? sourceUrl : sourceUrlFromStructure(active, objectUrl)
+    const actualSource = await artifactClient.getObjectSource(activeSourceUrl, { version: readbackVersion })
     const comparison = input.objectKind === 'ABAP_CLASS'
       ? compareAbapClassSources(source, actualSource)
       : compareSources(source, actualSource)

@@ -147,7 +147,7 @@ export interface RepositoryCreationExecutionResult {
 
 export interface RepositoryObjectCreationAdapter {
   readonly objectKind: RepositoryObjectKind;
-  prepare(request: Record<string, unknown>): Promise<PreparedRepositoryCreation>;
+  prepare(request: Record<string, unknown>, context?: RepositoryCreationContext): Promise<PreparedRepositoryCreation>;
   execute(
     plan: RepositoryCreationPlan,
     recordStage: (stage: string, success: boolean, message?: string) => void
@@ -195,6 +195,8 @@ export interface RepositoryCreationCapabilityView {
   available: boolean;
   writable: boolean;
   unavailableReason?: string;
+  currentTargetReleaseState?: 'NOT_VERIFIED_ON_RELEASE';
+  currentTargetReleaseNote?: string;
   evidenceSources: RepositoryCreationEvidenceSource[];
   requirements: RepositoryCreationRequirements;
 }

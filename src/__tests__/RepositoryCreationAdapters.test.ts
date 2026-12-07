@@ -42,6 +42,24 @@ function plan(prepared: PreparedRepositoryCreation): RepositoryCreationPlan {
 }
 
 describe('controlled repository creation adapters', () => {
+  it.each([
+    ['OBJECT_SEARCH', 'searchObject', '/sap/bc/adt/repository/informationsystem/search'],
+    ['PACKAGE_METADATA', 'readControlledPackage', '/sap/bc/adt/packages/z001'],
+    ['OBJECT_VALIDATION', 'validateControlledTableShell', '/sap/bc/adt/ddic/tables/validation'],
+    ['CTS_PREFLIGHT', 'transportInfo', '/sap/bc/adt/cts/transportchecks'],
+    ['CTS_DETAILS', 'transportDetails', '/sap/bc/adt/cts/transportrequests/S4HK900009']
+  ])('reports table preview %s without inferring unsupported creation from 404', async (stage, method, endpoint) => {
+    const client = tableClient()
+    ;(client[method as keyof typeof client] as jest.Mock).mockRejectedValue({ response: { status: 404, body: 'SECRET_BODY' } })
+    const adapter = new DatabaseTableCreationAdapter(client, policy)
+    const error = await adapter.prepare({
+      name: 'ZZIF_MCP_TEST', description: 'Test table', packageName: 'Z001', transportRequest: 'S4HK900009',
+      fields: [{ name: 'CLIENT', key: true, type: 'CLNT' }]
+    }).catch(failure => failure)
+    expect(error).toMatchObject({ code: 'VALIDATION_FAILED', stage, details: { diagnostic: { stage, endpoint, category: 'HTTP_ERROR', httpStatus: 404 } } })
+    expect(JSON.stringify(error.toResponse())).not.toMatch(/SECRET|UNSUPPORTED_ON_RELEASE/)
+    expect(client.createControlledTableShell).not.toHaveBeenCalled()
+  })
   it('prepares and executes a package using parent-package identity instead of hard-coded values', async () => {
     const client = baseClient()
     client.searchObject.mockImplementation(async name => name === 'ZPARENT' ? [{

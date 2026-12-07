@@ -1,9 +1,11 @@
 import type { NewObjectOptions, ValidateOptions } from '../../adt/index.js'
 import { RepositoryCreationOutcomeUnknownError } from '../RepositoryObjectCreationWorkflow.js'
-import type { PreparedRepositoryCreation, RepositoryCreationExecutionResult, RepositoryCreationPlan, RepositoryObjectCreationAdapter } from '../repositoryCreationTypes.js'
+import type { PreparedRepositoryCreation, RepositoryCreationContext, RepositoryCreationExecutionResult, RepositoryCreationPlan, RepositoryObjectCreationAdapter } from '../repositoryCreationTypes.js'
 import type { SafetyPolicy } from '../SafetyPolicy.js'
 import type { ControlledCreationAdtClient } from './controlledCreationTools.js'
 import { assertTargetAbsent, assertTransportAvailable, assertValidation, repositoryName, requiredString } from './creationAdapterTools.js'
+import { creationPreviewRead } from './creationPreviewDiagnostic.js'
+import { readCreationPackageIdentity } from './creationPackageIdentity.js'
 
 interface MessageInput { number: string; text: string }
 interface MessageClassPayload {
@@ -16,7 +18,7 @@ export class MessageClassCreationAdapter implements RepositoryObjectCreationAdap
 
   constructor(private readonly client: ControlledCreationAdtClient, private readonly policy: SafetyPolicy) {}
 
-  async prepare(request: Record<string, unknown>): Promise<PreparedRepositoryCreation> {
+  async prepare(request: Record<string, unknown>, context?: RepositoryCreationContext): Promise<PreparedRepositoryCreation> {
     const name = repositoryName(request, 'name', 20)
     const description = requiredString(request, 'description', 120)
     const packageName = repositoryName(request, 'packageName', 30)
@@ -25,22 +27,23 @@ export class MessageClassCreationAdapter implements RepositoryObjectCreationAdap
     this.policy.assertMutationAllowed(name)
     this.policy.assertTransportablePackage(packageName)
     const [targetMatches, packageMatches] = await Promise.all([
-      this.client.searchObject(name, 'MSAG/N', 10),
-      this.client.searchObject(packageName, 'DEVC/K', 10)
+      creationPreviewRead('OBJECT_SEARCH', '/sap/bc/adt/repository/informationsystem/search', () => this.client.searchObject(name, 'MSAG/N', 10)),
+      creationPreviewRead('PACKAGE_SEARCH', '/sap/bc/adt/repository/informationsystem/search', () => this.client.searchObject(packageName, 'DEVC/K', 10))
     ])
     assertTargetAbsent(targetMatches, name, 'MSAG/N')
     const packageObject = packageMatches.find(item => item['adtcore:name'].toUpperCase() === packageName && item['adtcore:type'].toUpperCase() === 'DEVC/K')
     if (!packageObject) throw new Error(`Package ${packageName} was not found.`)
-    const packageMetadata = await this.client.readControlledPackage(packageName)
+    const packageMetadata = await readCreationPackageIdentity(this.client, packageName, this.policy.sapUser, context?.basisRelease)
     const language = packageMetadata.language || packageMetadata.masterLanguage
     const masterLanguage = packageMetadata.masterLanguage || language
     const responsible = packageMetadata.responsible || this.policy.sapUser
     if (!language || !masterLanguage || !packageMetadata.masterSystem || !responsible) throw new Error(`Package ${packageName} did not expose the identity metadata required for controlled creation.`)
     if (!this.client.validateNewObject || !this.client.createObjectStateless) throw new Error('Controlled stateless message class creation is unavailable in this ADT client.')
-    assertValidation(await this.client.validateNewObject({ objtype: 'MSAG/N', objname: name, description, packagename: packageName } satisfies ValidateOptions), name)
+    const validateNewObject = this.client.validateNewObject.bind(this.client)
+    assertValidation(await creationPreviewRead('OBJECT_VALIDATION', '/sap/bc/adt/messageclass/validation', () => validateNewObject({ objtype: 'MSAG/N', objname: name, description, packagename: packageName } satisfies ValidateOptions)), name)
     const [transportInfo, transportDetails] = await Promise.all([
-      this.client.transportInfo(packageObject['adtcore:uri'], packageName, 'I'),
-      this.client.transportDetails(transportRequest)
+      creationPreviewRead('CTS_PREFLIGHT', '/sap/bc/adt/cts/transportchecks', () => this.client.transportInfo(packageObject['adtcore:uri'], packageName, 'I')),
+      creationPreviewRead('CTS_DETAILS', `/sap/bc/adt/cts/transportrequests/${transportRequest}`, () => this.client.transportDetails(transportRequest))
     ])
     assertTransportAvailable(transportInfo, transportDetails, transportRequest)
     const objectUrl = `/sap/bc/adt/messageclass/${name.toLowerCase()}`
