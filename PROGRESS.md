@@ -1,13 +1,13 @@
 # 当前进度
 
-更新时间：2026-10-16（文档同步与维护仓库迁移轮）
+更新于 2026-12-07。
 
 本文件只保留当前结论与索引。逐轮过程记录一律不进本文件：历史细节在 [`CHANGELOG.md`](CHANGELOG.md)、[`docs/evidence/`](docs/evidence/) 与 git 提交历史中，VSP 对齐逐行状态在 [`docs/功能矩阵推进看板.md`](docs/功能矩阵推进看板.md)。
 
 ## 结论
 
-- 代码版本：`0.10.1`（npm 包 `abap-ai-workbench-mcp@0.10.1`，2026-10-17 发布）。0.10.1 = 工具响应 JSON 格式化开关 `SAP_MCP_JSON_PRETTY`（默认压缩省 token，true=2 空格缩进）+ `tableContents`/`runQuery` rowNumber 客户端裁剪（datapreview 服务端 +1 口径）。0.10.0 = S/4HANA 低版本适配（BASIS 7.50/7.51）：`SAP_MCP_BASIS_RELEASE`/RFC 指纹懒探测的版本能力协商、RAP 面 11 工具与 AMDP kind 的 753/755 版本门控（双保留）、readRfcTable 72 字符 OPTIONS 引号感知切行、受控创建 31 类 kind 收窄。0.9.x 主线 = MCP v2 双栈、VSP 能力收编 64/71、受控导入三件套。逐版本细节见 CHANGELOG。
-- 自动化门禁：202 个 Jest suites / 2259 tests 全绿（2026-10-17 基线；此后每轮以当次全量 `npm test -- --runInBand` 结果为准更新本行）；`npm run build` 通过。
+- 代码版本 `0.11.0` 支持文件源码应用、DEV 源码默认 auto、已有 CTS 请求兼容和定向激活。历史版本见 [`CHANGELOG.md`](CHANGELOG.md)。本版 ED1 真机验收待执行，步骤见 [ED1 验证手册](docs/ED1验证手册.md)。
+- 自动化门禁通过 210 套 Jest 测试、2,569 个用例及 TypeScript 构建。
 - VSP 能力对齐：**64/71**（MCP_SUPERSET=13、EQUIVALENT=51、PARTIAL=3、INTENTIONAL_RESTRICTION=4）。剩余：`ui5.write` PARTIAL（需具备可写 filestore 控制器的目标 DEV，双系统 405 定性留档）；RESTRICTION 行中 `transport.merge-move` 与 `debug.amdp-helper` 建议永久维持，`install.zadt-vsp`/`install.abapgit` 为终态边界声明。逐行解除条件见看板。
 - S/4 低版本适配：全链完成，外部用户 ED1（S/4HANA 1610 / BASIS 751）端到端验收通过（指纹 rfc-probe/751、11 个 RAP 工具隐藏、85 字符长 IN 切行返 5 行）。遗留尾项（AMDP 工作流实测、SICF apc 人工步骤）挂在 [`docs/S4低版本适配规划.md`](docs/S4低版本适配规划.md) M5。
 - 维护仓库（2026-10-16）：`KylinYZ/abap-ai-workbench-mcp`，原仓库 `KylinYZ/mcp-abap-adt` 停更留档；上游 `mario-andreschak/mcp-abap-abap-adt-api` 以 upstream remote 保留备查，本项目为其二次开发维护版。GitHub 推送走本机代理 `127.0.0.1:7890`。

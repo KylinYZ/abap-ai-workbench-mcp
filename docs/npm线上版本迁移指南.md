@@ -1,10 +1,10 @@
-# 迁移到 npm `0.10.1`
+# 迁移到 `0.11.0`
 
-本文只替换 MCP 的启动来源，不改变 SAP 连接、Profile、System Role 或安全白名单。目标包固定为 `abap-ai-workbench-mcp@0.10.1`。
+目标版本为 `0.11.0`。从 [GitHub Release](https://github.com/KylinYZ/abap-ai-workbench-mcp/releases/tag/v0.11.0) 获取安装包，并保留现有连接配置。DEV 未显式设置 `SAP_MCP_CONFIRMATION_MODE` 时，源码应用默认 auto。需要继续手工审批时，在原私有环境文件中显式设为 `native`。
 
 ## 迁移原则
 
-1. 使用带作用域、固定版本的包；不要使用不带作用域的上游包或 `@latest`。
+1. 使用固定版本的 `abap-ai-workbench-mcp`。
 2. 保留现有别名、`SAP_MCP_ENV_FILE`、Profile、System Role、白名单、审计目录和资源限制。
 3. 验证新版本前保留旧本地安装，不执行 SAP 写入、调试控制、质量检查或发布。
 4. 不在命令输出、聊天或截图中暴露环境文件、密码或令牌。
@@ -22,7 +22,7 @@ Codex TOML：
 enabled = true
 startup_timeout_sec = 120
 command = 'C:\Program Files\nodejs\npx.cmd'
-args = ['-y', 'abap-ai-workbench-mcp@0.10.1']
+args = ['-y', 'D:\sap-mcp-config\abap-ai-workbench-mcp-0.11.0.tgz']
 
 [mcp_servers.sap-dev.env]
 SAP_MCP_ENV_FILE = 'D:\sap-mcp-config\sap-dev.env'
@@ -35,7 +35,7 @@ JSON/JSONC：
   "mcpServers": {
     "sap-dev": {
       "command": "npx",
-      "args": ["-y", "abap-ai-workbench-mcp@0.10.1"],
+      "args": ["-y", "D:/sap-mcp-config/abap-ai-workbench-mcp-0.11.0.tgz"],
       "env": { "SAP_MCP_ENV_FILE": "D:\\sap-mcp-config\\sap-dev.env" }
     }
   }
@@ -43,6 +43,8 @@ JSON/JSONC：
 ```
 
 多环境或多 Profile 别名逐个替换启动参数，不要合并进程，也不要把 QAS/PRD 改成 DEV。
+
+将示例中的 `.tgz` 替换为下载文件的绝对路径。若 npm 已提供目标版本，也可把该路径替换为 `abap-ai-workbench-mcp@0.11.0`。
 
 ## 只读验证
 
@@ -57,23 +59,23 @@ where.exe npx
 需要访问 npm 时验证目标包：
 
 ```powershell
-npm view abap-ai-workbench-mcp@0.10.1 version
-npm view abap-ai-workbench-mcp@0.10.1 bin
+npm view abap-ai-workbench-mcp@0.11.0 version
+npm view abap-ai-workbench-mcp@0.11.0 bin
 ```
 
-预期版本为 `0.10.1`，bin 为 `abap-ai-workbench-mcp`。若解析失败，停止并保留旧配置。
+预期版本为 `0.11.0`，bin 为 `abap-ai-workbench-mcp`。若解析失败，可使用同版 `.tgz` 并保留旧配置备份。
 
 修改后完整退出并重启 MCP 客户端，然后按顺序确认：进程启动、工具列表加载、Profile 工具数、`healthcheck` 身份（如可用）和一次最小只读调用。
 
-当前工具数基线（0.10.1，与 `ToolCatalogIntegrity.test.ts` 对齐）：
+当前工具数基线与 `ToolCatalogIntegrity.test.ts` 对齐：
 
 | Profile | 工具数 |
 | --- | ---: |
 | `safe` | 7 |
-| `development` | 208 |
+| `development` | 211 |
 | `diagnostic-readonly` | 150 |
 | `legacy-full` | 220 |
-| `development-workbench` | 185 |
+| `development-workbench` | 188 |
 | `business-readonly` | 18 |
 | `operations-readonly` | 58 |
 

@@ -331,7 +331,7 @@ export class AbapAdtServer extends Server {
     super(
       {
         name: "abap-ai-workbench-mcp",
-        version: "0.10.1",
+        version: "0.11.0",
       },
       {
         capabilities: {
