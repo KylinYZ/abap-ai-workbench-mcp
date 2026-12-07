@@ -279,10 +279,41 @@ describe('ApplicationLogApi readApplicationLog (read-only BAL log headers)', () 
     ]);
   });
 
-  it('propagates upstream HTTP errors unchanged', async () => {
-    const failure = new Error('HTTP 500');
+  it('wraps query failure with sanitized stage diagnostics', async () => {
+    const failure = Object.assign(new Error('SELECT secret FROM balhdr password=secret'), { status: 500 });
     const client = { request: jest.fn().mockRejectedValue(failure) } as unknown as AdtHTTP;
-    await expect(readApplicationLog(client, { object: 'ZSALES' })).rejects.toBe(failure);
+    await expect(readApplicationLog(client, { object: 'ZSALES' })).rejects.toMatchObject({
+      message: 'datapreview failed at application-log-headers (QUERY_FAILED).',
+      diagnostic: { stage: 'application-log-headers', endpoint: '/sap/bc/adt/datapreview/freestyle', category: 'QUERY_FAILED', httpStatus: 500 }
+    });
+    expect(client.request).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a recognized parser rejection with a single-line wire body and identical literals, ordering and row cap', async () => {
+    const client = http(TWO_ROWS_XML);
+    (client.request as jest.Mock).mockRejectedValueOnce(new Error('"OR" is not allowed here. "." is expected.'));
+    await readApplicationLog(client, { externalId: "O'BRIEN 含 空格", maxResults: 7 });
+    const calls = (client.request as jest.Mock).mock.calls;
+    expect(calls).toHaveLength(2);
+    expect(String(calls[0][1].body)).toContain('\n');
+    expect(String(calls[1][1].body)).not.toMatch(/[\r\n]/);
+    expect(calls[1][0]).toBe('/sap/bc/adt/datapreview/freestyle');
+    expect(calls[1][1].qs).toEqual({ rowNumber: 7 });
+    expect(calls[1][1].body).toBe(flattenSql(calls[0][1].body));
+    expect(calls[1][1].body).toContain("extnumber = 'O''BRIEN 含 空格'");
+    expect(calls[1][1].body).toMatch(/ORDER BY aldate DESCENDING, altime DESCENDING$/);
+  });
+
+  it.each([
+    new Error('network failure'), new Error('no access: SQL syntax error'),
+    Object.assign(new Error('SQL syntax error'), { status: 401 }),
+    Object.assign(new Error('SQL syntax error'), { status: 403 }),
+    Object.assign(new Error('SQL syntax error'), { code: 'ECONNRESET' }),
+    new Error('HTTP 500')
+  ])('does not retry authentication, transport or unrecognized errors %#', async error => {
+    const client = { request: jest.fn().mockRejectedValue(error) } as unknown as AdtHTTP;
+    await expect(readApplicationLog(client)).rejects.toBeInstanceOf(Error);
+    expect(client.request).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -1,5 +1,6 @@
 import type { AdtHTTP } from './AdtHTTP'
 import { runQuery } from './api/tablecontents'
+import { DatapreviewQueryError } from './SpoolJobApi.js'
 
 /**
  * ============================================================================
@@ -25,9 +26,7 @@ import { runQuery } from './api/tablecontents'
  *       SELECT lognumber, log_handle, object, subobject, extnumber, aldate,
  *              altime, aluser, alprog, almode, msg_cnt_al FROM balhdr
  *       ... ORDER BY aldate DESCENDING, altime DESCENDING
- *   - SQL 行宽处理对齐 VSP client.go 第 1274-1309 行 wrapSQL：数据预览服务
- *     会把请求体塞进 255 字符的 ABAP 源代码行，超长行中的字面量/列名被硬切
- *     即成语法错误，因此必须在空白处（引号外）主动换行。
+ *   - SQL 优先沿用行宽折行；解析器明确拒绝后以单行兼容 SAP_BASIS 7.51。
  *
  * 设计规则（业务约束）：
  *   - 只读：仅发一条 SELECT 数据预览请求，不涉及任何 SAP 写操作、锁、传输；
@@ -310,53 +309,34 @@ function sqlQuote(value: string): string {
   return value.replace(/'/g, "''")
 }
 
-/**
- * 按空白折行自由 SQL（逐行移植 VSP client.go wrapSQL，第 1274-1309 行）：
- * 数据预览服务把请求体装进 255 字符的 ABAP 源代码行，被硬切开的字面量或
- * 列名会成为语法错误；因此超过 200 字符（预留安全余量）在引号外的空白处
- * 换行，引号内的空白（字面量内容）绝不折行。行长按 UTF-8 字节数估算，避免
- * 多字节字符（如中文外部标识）低估实际行长。
- */
 function wrapSqlAtBlank(query: string): string {
   const limit = 200
-  const byteLength = (text: string): number => {
-    // UTF-8 字节数估算：0x80 以下 1 字节，其余按 BMP/增补平面分别 2/3/4 字节
-    let bytes = 0
-    for (const ch of text) {
-      const code = ch.codePointAt(0) ?? 0
-      bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4
-    }
-    return bytes
-  }
-
   let out = ''
-  let lineLen = 0
+  let lineLength = 0
   let inQuote = false
   let start = 0
   const emit = (word: string): void => {
     if (!word) return
-    if (lineLen > 0 && lineLen + 1 + byteLength(word) > limit) {
+    if (lineLength > 0 && lineLength + 1 + Buffer.byteLength(word, 'utf8') > limit) {
       out += '\n'
-      lineLen = 0
-    } else if (lineLen > 0) {
+      lineLength = 0
+    } else if (lineLength > 0) {
       out += ' '
-      lineLen += 1
+      lineLength += 1
     }
     out += word
-    lineLen += byteLength(word)
+    lineLength += Buffer.byteLength(word, 'utf8')
   }
-  for (let i = 0; i < query.length; i++) {
-    const ch = query[i]
-    if (ch === "'") {
-      // 单引号在字面量进出与翻倍转义间切换；成对出现时状态回到原位
+  for (let index = 0; index < query.length; index++) {
+    const character = query[index]
+    if (character === "'") {
       inQuote = !inQuote
-    } else if (ch === ' ' || ch === '\n') {
-      if (inQuote) continue
-      emit(query.slice(start, i))
-      start = i + 1
-      if (ch === '\n') {
+    } else if ((character === ' ' || character === '\n') && !inQuote) {
+      emit(query.slice(start, index))
+      start = index + 1
+      if (character === '\n') {
         out += '\n'
-        lineLen = 0
+        lineLength = 0
       }
     }
   }
@@ -367,7 +347,7 @@ function wrapSqlAtBlank(query: string): string {
 /**
  * 拼装 BALHDR 查询 SQL（列清单/排序逐字对齐 VSP applog.go 第 80/84 行，
  * WHERE 语义对齐第 116-140 行 appLogWhere；本项目按任务参数表增加 VSP 没有
- * 的 extnumber 等值条件）并做行宽折行。
+ * 的 extnumber 等值条件）。
  */
 function buildApplicationLogQuery(filter: NormalizedApplicationLogFilter): string {
   let query =
@@ -389,7 +369,7 @@ function buildApplicationLogQuery(filter: NormalizedApplicationLogFilter): strin
   if (terms.length > 0) query += ` WHERE ${terms.join(' AND ')}`
   // 最新日志在前（与 SLG1 的查看习惯一致）
   query += ' ORDER BY aldate DESCENDING, altime DESCENDING'
-  return wrapSqlAtBlank(query)
+  return query
 }
 
 /**
@@ -407,17 +387,23 @@ export async function readApplicationLog(
   // 校验与规范化在发请求前完成：非法输入在本地拒绝，不产生任何 SAP 调用
   const normalized = normalizeApplicationLogFilter(filter)
   const sql = buildApplicationLogQuery(normalized)
+  const foldedSql = wrapSqlAtBlank(sql)
 
   // decode=false：保留 ALDATE/ALTIME 等原始字符串，由本模块自行合并时间戳
   // （runQuery 的自动解码会把 DATS 转成 Date，粒度不受控，见 tablecontents.ts）
-  const response = await runQuery(h, sql, normalized.maxResults, false)
-
   try {
+    let response
+    try {
+      response = await runQuery(h, foldedSql, normalized.maxResults, false)
+    } catch (error) {
+      const failure = new DatapreviewQueryError('application-log-headers', error)
+      if (foldedSql === sql || failure.diagnostic.category === 'QUERY_FAILED') throw failure
+      response = await runQuery(h, sql, normalized.maxResults, false)
+    }
     return toApplicationLogResult(response?.values ?? [], normalized)
   } catch (error) {
-    throw new Error(
-      `failed to read the application log: ${error instanceof Error ? error.message : String(error)}`
-    )
+    if (error instanceof DatapreviewQueryError) throw error
+    throw new DatapreviewQueryError('application-log-headers', error)
   }
 }
 

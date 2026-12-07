@@ -1,5 +1,7 @@
 import { AdtHTTP } from './AdtHTTP'
+import { isAdtError, isHttpError } from './AdtException'
 import { nodeContents } from './api/nodeContents'
+import { XMLParser, XMLValidator } from 'fast-xml-parser'
 
 /**
  * ============================================================================
@@ -227,7 +229,8 @@ export function matchesTypeFilter(objectType: string, filters: string[]): boolea
 
 /**
  * 由对象主 URI 与类型推导实际 GET 的源码 URL：
- * - CDS DDL 源码挂在对象 URI 本身（GET + Accept: text/plain 直接返回 DDL 文本）；
+ * - CDS DDL 优先读取对象 URI（现代系统直接返回 DDL 文本）；7.51 的格式差异
+ *   由共享读取流程识别后，最多回退一次到固定的 /source/main 子资源；
  * - ABAP 源对象的主源码在 <对象URI>/source/main（对齐 VSP GrepObject 的
  *   sourceURL 规则：不以 /source/main 结尾则追加）。
  */
@@ -351,6 +354,54 @@ const GREP_OBJECT_URI_TEMPLATES: Record<SourceGrepObjectType, (name: string) => 
  * 核心匹配逻辑：单对象源码读取 + 逐行正则匹配
  * ========================================================================== */
 
+/** 只认可 SAP DDL 元数据根节点，忽略其中的链接，不从响应推导请求地址。 */
+function isDdlsMetadata(source: string): boolean {
+  if (!source.trimStart().startsWith('<') || XMLValidator.validate(source) !== true) return false
+  const parsed = new XMLParser({ ignoreAttributes: false, processEntities: false }).parse(source)
+  const roots = Object.keys(parsed).filter(key => !key.startsWith('?'))
+  if (roots.length !== 1) return false
+  const rootName = roots[0]
+  const parts = rootName.split(':')
+  if (parts[parts.length - 1] !== 'ddlSource') return false
+  const namespaceAttribute = parts.length === 2 ? `@_xmlns:${parts[0]}` : '@_xmlns'
+  const namespace = parsed[rootName]?.[namespaceAttribute]
+  return namespace === 'http://www.sap.com/adt/ddic/ddlsources'
+    || namespace === 'http://www.sap.com/adt/ddic/ddl'
+}
+
+/** DDLS 格式兼容只适用于本地固定对象路径，权限和网络失败沿原路径报告。 */
+async function readGrepSource(h: AdtHTTP, candidate: GrepCandidate): Promise<string> {
+  const ddls = /^DDLS(\/|$)/.test(candidate.objectType.toUpperCase())
+  const ddlsPath = candidate.sourceUrl.match(/^\/sap\/bc\/adt\/ddic\/ddl\/sources\/(.+)$/)
+  const ddlsName = ddlsPath ? decodeURIComponent(ddlsPath[1]) : ''
+  if (ddls && (!ddlsName || !/^[a-z0-9_/]+$/i.test(ddlsName))) {
+    throw new Error('Invalid DDLS source path')
+  }
+  const canFallback = ddls
+    && !ddlsName.endsWith('/source/main')
+    && !ddlsName.endsWith('/')
+  const options = { method: 'GET' as const, headers: { Accept: 'text/plain' } }
+  let source = ''
+  let fallback = false
+  try {
+    const response = await h.request(candidate.sourceUrl, options)
+    source = String(response?.body ?? '')
+    fallback = canFallback && isDdlsMetadata(source)
+  } catch (error) {
+    const notAcceptable = (isAdtError(error) && error.err === 406)
+      || (isHttpError(error) && error.status === 406)
+    if (!canFallback || !notAcceptable) throw error
+    fallback = true
+  }
+  if (fallback) {
+    const response = await h.request(`${candidate.sourceUrl}/source/main`, options)
+    source = String(response?.body ?? '')
+  }
+  // 元数据、HTML 登录页及其它 XML 不可算作已搜索源码，包括回退后的响应。
+  if (ddls && source.trimStart().startsWith('<')) throw new Error('DDLS source text unavailable')
+  return source
+}
+
 /** 行文本截断：去除行尾 CR 后限制回显长度（对超长源码行保持输出有界）。 */
 function truncateLine(line: string): string {
   const cleaned = line.endsWith('\r') ? line.slice(0, -1) : line
@@ -416,11 +467,7 @@ async function grepSingleObject(
   contextLines: number
 ): Promise<SourceGrepObjectResult | undefined> {
   try {
-    const response = await h.request(candidate.sourceUrl, {
-      method: 'GET',
-      headers: { Accept: 'text/plain' }
-    })
-    const source = String(response?.body ?? '')
+    const source = await readGrepSource(h, candidate)
     const { matches, matchCount, matchesTruncated } = matchSourceLines(source, regex, contextLines)
     return {
       objectName: candidate.objectName,
@@ -604,7 +651,7 @@ export async function grepObjects(h: AdtHTTP, input: GrepObjectsInput): Promise<
     }
     // URI 由服务端从对象名+类型推导；ADT 对象 URL 惯例用小写。
     // 源码 URL 与 grepPackage 同规则：ABAP 源对象读 <URI>/source/main，
-    // DDLS 源码直接挂在对象 URI 上
+    // DDLS 优先读对象 URI，旧版格式由共享读取流程兼容
     const objectUri = GREP_OBJECT_URI_TEMPLATES[objectType](name)
     return {
       objectName: name,

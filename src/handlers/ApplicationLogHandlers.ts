@@ -11,6 +11,7 @@ import {
   sapDateWindowFromIso
 } from '../adt/ApplicationLogApi.js';
 import { serializeJsonText } from '../lib/jsonResponse';
+import { DatapreviewQueryError } from '../adt/SpoolJobApi.js';
 
 /**
  * ============================================================================
@@ -89,6 +90,12 @@ export class ApplicationLogHandlers {
       throw new McpError(ErrorCode.MethodNotFound, `Unknown application log tool: ${toolName}`);
     } catch (error) {
       if (error instanceof McpError) throw error;
+      if (error instanceof DatapreviewQueryError) {
+        const structuredContent = { status: 'error', error: {
+          code: 'DATAPREVIEW_QUERY_FAILED', message: error.message, diagnostic: error.diagnostic
+        } };
+        return { content: [{ type: 'text', text: serializeJsonText(structuredContent) }], structuredContent, isError: true };
+      }
       // 底层 ADT 响应可能包含目标系统细节；对外只报告工具级失败
       throw new McpError(ErrorCode.InternalError, `${toolName} failed.`);
     }

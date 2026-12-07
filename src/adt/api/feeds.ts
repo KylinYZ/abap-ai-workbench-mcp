@@ -164,15 +164,32 @@ export async function feeds(h: AdtHTTP) {
   return parseFeeds(response.body)
 }
 
+export class RuntimeDumpFeedError extends Error {
+  readonly endpoint = '/sap/bc/adt/runtime/dumps'
+
+  constructor(readonly stage: 'DUMP_FEED_REQUEST' | 'DUMP_FEED_PARSE', readonly cause: unknown) {
+    super('Runtime dump feed read failed.')
+    this.name = 'RuntimeDumpFeedError'
+  }
+}
+
 export async function dumps(h: AdtHTTP, query: string = "") {
   const headers = { Accept: "application/atom+xml;type=feed" }
   const qs: any = {}
   if (query) qs["$query"] = query
-  const response = await h.request("/sap/bc/adt/runtime/dumps", {
-    method: "GET",
-    qs,
-    headers
-  })
-
-  return parseDumps(response.body)
+  let response
+  try {
+    response = await h.request("/sap/bc/adt/runtime/dumps", {
+      method: "GET",
+      qs,
+      headers
+    })
+  } catch (error) {
+    throw new RuntimeDumpFeedError('DUMP_FEED_REQUEST', error)
+  }
+  try {
+    return parseDumps(response.body)
+  } catch (error) {
+    throw new RuntimeDumpFeedError('DUMP_FEED_PARSE', error)
+  }
 }

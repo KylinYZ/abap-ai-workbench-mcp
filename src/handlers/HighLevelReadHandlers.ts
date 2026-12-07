@@ -4,6 +4,7 @@ import { RuntimeDumpReader, type RuntimeDumpInput } from '../read/RuntimeDumpRea
 import { ClassicTableInspector } from '../read/ClassicTableInspector.js';
 import { SystemInspector } from '../read/SystemInspector.js';
 import { AbapMemberSourceReader, type AbapMemberSourceInput } from '../read/AbapMemberSourceReader.js';
+import { RuntimeDumpDiagnosticError, runtimeDumpFailure } from '../read/RuntimeDumpDiagnostics.js';
 import { serializeJsonText } from '../lib/jsonResponse';
 
 type HighLevelReadToolDefinition = ToolDefinition & {
@@ -113,6 +114,7 @@ export class HighLevelReadHandlers {
       }
       throw new McpError(ErrorCode.MethodNotFound, `Unknown high-level read tool: ${toolName}`);
     } catch (error) {
+      if (error instanceof RuntimeDumpDiagnosticError) return runtimeDumpFailure(error);
       if (error instanceof McpError) throw error;
       // Raw ADT responses may contain target details, headers, or values; expose none of them.
       throw new McpError(ErrorCode.InternalError, `${toolName} failed.`);

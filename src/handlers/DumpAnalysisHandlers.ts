@@ -20,6 +20,7 @@ import { ErrorCode, McpError } from '../lib/McpErrorCompat.js';
 import type { ToolDefinition } from '../types/tools.js';
 import { RuntimeDumpReader, type RuntimeDumpInput } from '../read/RuntimeDumpReader.js';
 import { findSimilarDumps, groupRuntimeDumps } from '../read/DumpAnalytics.js';
+import { RuntimeDumpDiagnosticError, runtimeDumpFailure } from '../read/RuntimeDumpDiagnostics.js';
 import { serializeJsonText } from '../lib/jsonResponse';
 
 const DUMP_ANALYSIS_TOOL_NAMES = new Set(['groupRuntimeDumps', 'findSimilarDumps']);
@@ -130,6 +131,7 @@ export class DumpAnalysisHandlers {
       }
       throw new McpError(ErrorCode.MethodNotFound, `Unknown dump analysis tool: ${toolName}`);
     } catch (error) {
+      if (error instanceof RuntimeDumpDiagnosticError) return runtimeDumpFailure(error);
       if (error instanceof McpError) throw error;
       // Raw ADT responses may contain target details, headers, or values; expose none of them.
       throw new McpError(ErrorCode.InternalError, `${toolName} failed.`);

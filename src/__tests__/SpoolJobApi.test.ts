@@ -99,7 +99,7 @@ describe('listSpoolRequests (VSP spool.go SpoolRequests port)', () => {
     });
     await listSpoolRequests(runner, {});
     // VSP padSpoolIDs L151-157：10 位补零
-    expect(sqlAt(runner, 1)).toContain("listident IN (\n'0000000042' )");
+    expect(sqlAt(runner, 1)).toContain("listident IN ( '0000000042' )");
   });
 
   it('resolves the job filter via TBTCP and skips TSP01 when nothing matches', async () => {
@@ -206,10 +206,10 @@ describe('listJobs (VSP jobs.go Jobs port)', () => {
       ];
     }), { calls });
     const result = await listJobs(runner, { from: '2026-09-10', to: '2026-09-17', limit: 50 });
-    // 第一次尝试带 ORDER BY，回退查询只含 WHERE
+    // 四键排序失败后先尝试双键排序，再回退为无排序。
     expect(calls[0]).toContain('ORDER BY strtdate DESCENDING');
-    expect(calls[1]).not.toContain('ORDER BY');
-    expect(result.notes.some(n => n.includes('sorted client-side'))).toBe(true);
+    expect(calls[1]).toContain('ORDER BY strtdate DESCENDING, strttime DESCENDING');
+    expect(calls[2]).not.toContain('ORDER BY');
     // 客户端按实际开始时间倒序
     expect(result.jobs.map(j => j.name)).toEqual(['JOB_A', 'JOB_B']);
   });
@@ -229,6 +229,117 @@ describe('listJobs (VSP jobs.go Jobs port)', () => {
     await expect(listJobs(runner, { name: 'A\nB' })).rejects.toThrow(/not a repository name/);
     await expect(listJobs(runner, { from: 'not-a-date' })).rejects.toThrow(/must be a date/);
     expect(runner.calls).toHaveLength(0);
+  });
+});
+
+describe('SAP_BASIS 7.51 SQL compatibility', () => {
+  const headers = Array.from({ length: 9 }, (_, index) => ({
+    ...TBCO_ROW, JOBNAME: `JOB_${index}`, JOBCOUNT: String(index).padStart(8, '0')
+  }));
+
+  it('preserves four-key primary ordering and batches step enrichment 4/4/1 with proportional row budgets', async () => {
+    const calls: Array<{ sql: string; limit: number }> = [];
+    const runner: SpoolJobQueryRunner = async (sql, limit) => {
+      calls.push({ sql, limit });
+      if (sql.includes('FROM tbtco')) return headers;
+      const keys = [...sql.matchAll(/jobname = '([^']+)' AND jobcount = '([^']+)'/g)];
+      return keys.flatMap(([, name, count]) => [2, 1].map(step => ({
+        JOBNAME: name, JOBCOUNT: count, STEPCOUNT: String(step), PROGNAME: 'ZPROG'
+      })));
+    };
+    const result = await listJobs(runner, {});
+    expect(calls[0].sql).toContain('ORDER BY strtdate DESCENDING, strttime DESCENDING, sdldate DESCENDING, sdltime DESCENDING');
+    expect(calls.slice(1).map(call => call.limit)).toEqual([80, 80, 20]);
+    for (const call of calls.slice(1)) {
+      expect((call.sql.match(/jobname = /g) ?? []).length).toBeLessThanOrEqual(4);
+      expect(call.sql).not.toMatch(/[\r\n]/);
+      expect(call.sql).not.toContain('WHERE ( (');
+    }
+    expect(result.jobs).toHaveLength(9);
+    expect(result.jobs.every(job => job.steps?.map(step => step.step).join(',') === '1,2')).toBe(true);
+  });
+
+  it('uses two-key compatibility ordering only after recognizable syntax rejection and discloses LIMIT ties', async () => {
+    const calls: string[] = [];
+    const runner: SpoolJobQueryRunner = async sql => {
+      calls.push(sql);
+      if (sql.includes('FROM tbtcp')) return [];
+      if (sql.includes('strttime DESCENDING, sdldate')) throw new Error('"DES" is not allowed here. "." is expected.');
+      return [
+        { ...headers[0], SDLTIME: '060000' },
+        { ...headers[1], SDLTIME: '090000' }
+      ];
+    };
+    const result = await listJobs(runner, { limit: 2 });
+    expect(calls[1]).toMatch(/ORDER BY strtdate DESCENDING, strttime DESCENDING$/);
+    expect(result.jobs.map(job => job.name)).toEqual(['JOB_1', 'JOB_0']);
+    expect(result.notes.join(' ')).toMatch(/At LIMIT.*equally started.*degraded/);
+  });
+
+  it.each([
+    new Error('HTTP 500'), new Error('network failure'),
+    new Error('not authorized: ORDER BY syntax'),
+    Object.assign(new Error('ORDER BY syntax'), { status: 403 }),
+    Object.assign(new Error('ORDER BY syntax'), { code: 'ETIMEDOUT' }),
+    new Error('no access')
+  ])('does not retry unrelated failure %#', async failure => {
+    const runner = jest.fn().mockRejectedValue(failure);
+    await expect(listJobs(runner, {})).rejects.toMatchObject({ diagnostic: {
+      stage: 'jobs-main', category: 'QUERY_FAILED'
+    } });
+    expect(runner).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry unrelated SQL syntax errors', async () => {
+    const runner = jest.fn().mockRejectedValue(new Error('SQL syntax error in WHERE'));
+    await expect(listJobs(runner, {})).rejects.toMatchObject({ diagnostic: { category: 'SQL_SYNTAX' } });
+    expect(runner).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves capped scheduled program preselection, deduplicates keys, merges all main batches before the global limit', async () => {
+    const calls: Array<{ sql: string; limit: number }> = [];
+    const runner: SpoolJobQueryRunner = async (sql, limit) => {
+      calls.push({ sql, limit });
+      if (sql.startsWith('SELECT jobname, jobcount FROM tbtcp')) return [...headers.slice(0, 7), headers[0]];
+      if (sql.includes('FROM tbtcp')) return [];
+      const keys = [...sql.matchAll(/jobname = '([^']+)' AND jobcount = '([^']+)'/g)];
+      return keys.map(([, name, count]) => ({ ...headers[0], JOBNAME: name, JOBCOUNT: count,
+        STRTTIME: `0${Number(count) + 1}0000` })).reverse().slice(0, limit);
+    };
+    const result = await listJobs(runner, { program: 'zprog', status: 'F', limit: 2 });
+    expect(calls[0]).toEqual({ sql: "SELECT jobname, jobcount FROM tbtcp WHERE progname = 'ZPROG' ORDER BY sdldate DESCENDING, sdltime DESCENDING", limit: 8 });
+    expect(calls.filter(call => call.sql.includes('FROM tbtco'))).toHaveLength(2);
+    for (const call of calls.filter(call => call.sql.includes('FROM tbtco'))) {
+      expect((call.sql.match(/jobname = /g) ?? []).length).toBeLessThanOrEqual(4);
+      expect((call.sql.match(/status IN/g) ?? []).length).toBe((call.sql.match(/jobname = /g) ?? []).length);
+      expect(call.limit).toBe(2);
+    }
+    expect(result.jobs.map(job => job.name)).toEqual(['JOB_6', 'JOB_5']);
+    expect(result.notes.join(' ')).toContain('Program preselection reached limit * 4');
+    expect(calls.every(call => !/[\r\n]/.test(call.sql))).toBe(true);
+  });
+
+  it('reports potentially truncated steps without issuing additional pages', async () => {
+    const runner = jest.fn(async (sql: string) => sql.includes('FROM tbtco') ? [headers[0]] :
+      Array.from({ length: 20 }, (_, index) => ({ ...headers[0], STEPCOUNT: String(index + 1) })));
+    const result = await listJobs(runner, {});
+    expect(runner).toHaveBeenCalledTimes(2);
+    expect(result.jobs[0].steps).toHaveLength(20);
+    expect(result.notes.join(' ')).toContain('steps may be truncated');
+  });
+
+  it('sends single-line SQL through spool job filtering, references and TemSe enrichment', async () => {
+    const runner = runnerRouter({
+      tsp01: [{ RQIDENT: '42', RQO1NAME: 'TEMSE01' }, { RQIDENT: '43', RQO1NAME: 'TEMSE02' }],
+      tst01: [], tbtcp: [{ JOBNAME: 'NIGHTJOB', LISTIDENT: '42' }, { JOBNAME: 'NIGHTJOB', LISTIDENT: '43' }]
+    });
+    await listSpoolRequests(runner, { job: 'NIGHTJOB' });
+    expect(runner.calls.every(call => !/[\r\n]/.test(call.sql))).toBe(true);
+    expect(runner.calls.find(call => call.sql.includes('FROM tst01'))?.sql).toContain("IN ( 'TEMSE02', 'TEMSE01' )");
+    const unfiltered = runnerRouter({ tsp01: [{ RQIDENT: '42' }, { RQIDENT: '43' }], tbtcp: [] });
+    await listSpoolRequests(unfiltered, {});
+    expect(unfiltered.calls[1].sql).toContain("IN ( '0000000043', '0000000042' )");
+    expect(unfiltered.calls[1].sql).not.toMatch(/[\r\n]/);
   });
 });
 

@@ -1,5 +1,6 @@
 import { SpoolJobHandlers } from '../handlers/SpoolJobHandlers.js';
 import type { SpoolJobClient } from '../adt/SpoolJobApi.js';
+import { DatapreviewQueryError } from '../adt/SpoolJobApi.js';
 import { ErrorCode, McpError } from '../lib/McpErrorCompat.js';
 
 /**
@@ -95,6 +96,22 @@ describe('SpoolJobHandlers dispatch and validation', () => {
         code: ErrorCode.InternalError,
         message: expect.stringContaining('listSpoolRequests failed.')
       });
+  });
+
+  it.each(['listJobs', 'listSpoolRequests'] as const)('returns serializable stage diagnostics as an isError tool result for %s', async toolName => {
+    const client = clientMock();
+    const failure = new DatapreviewQueryError('jobs-steps', Object.assign(
+      new Error('SELECT private FROM tbtcp password=SECRET_HOST'), { status: 403 }
+    ));
+    (client[toolName] as jest.Mock).mockRejectedValueOnce(failure);
+    const result = await new SpoolJobHandlers(client).handle(toolName, {});
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toEqual({ status: 'error', error: {
+      code: 'DATAPREVIEW_QUERY_FAILED', message: failure.message,
+      diagnostic: { stage: 'jobs-steps', endpoint: '/sap/bc/adt/datapreview/freestyle', category: 'QUERY_FAILED', httpStatus: 403 }
+    } });
+    expect(JSON.parse(result.content[0].text)).toEqual(result.structuredContent);
+    expect(JSON.stringify(result)).not.toMatch(/SELECT|password|SECRET_HOST/);
   });
 
   it('rejects unknown tool names with MethodNotFound', async () => {

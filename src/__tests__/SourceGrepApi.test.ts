@@ -7,12 +7,14 @@ import {
   sourceReadUrl
 } from '../adt/SourceGrepApi.js';
 import type { AdtHTTP } from '../adt/AdtHTTP.js';
+import { HttpClientException } from '../adt/AdtHTTP.js';
+import { AdtErrorException, fromError } from '../adt/AdtException.js';
 
 /**
  * SourceGrepApi 只读契约测试（mock HTTP 层，绝不连接真实 SAP）。
  * 覆盖对齐 VSP workflows_grep.go（GrepPackage/GrepObjects/GrepObject）的语义：
  *   1. 请求契约：包枚举 nodestructure 端点、逐对象源码 GET（text/plain、
- *      /source/main 规则、DDLS 直接读对象 URI）；
+ *      /source/main 规则、现代 DDLS 对象 URI 与 7.51 子资源兼容）；
  *   2. 匹配语义：逐行正则、大小写开关、上下文行、行截断、单对象命中上限；
  *   3. 有界与容错：非源码对象/子包过滤、objectTypes 过滤、枚举 200 上限、
  *      maxResults 截断、单对象读取失败聚合进 skipped、正则非法友好失败。
@@ -435,6 +437,183 @@ describe('SourceGrepApi helpers (VSP isSourceObject parity)', () => {
     expect(sourceReadUrl('/sap/bc/adt/ddic/ddl/sources/zview', 'DDLS/DDLS')).toBe(
       '/sap/bc/adt/ddic/ddl/sources/zview'
     );
+  });
+});
+
+describe.each(['grepObjects', 'grepPackage'] as const)('SourceGrepApi %s DDLS compatibility', scope => {
+  const objectUri = '/sap/bc/adt/ddic/ddl/sources/zddl_hit';
+  const metadata = `<?xml version="1.0" encoding="UTF-8"?>
+<ddl:ddlSource xmlns:ddl="http://www.sap.com/adt/ddic/ddlsources"
+  xmlns:atom="http://www.w3.org/2005/Atom" name="ZDDL_HIT">
+  <atom:link href="https://untrusted.example/source" rel="source"/>
+</ddl:ddlSource>`;
+  const notAcceptable = () => AdtErrorException.create(406, {}, 'not acceptable', 'private server details');
+  const response = (body: string) => ({ body, status: 200, headers: {} });
+
+  function clientFor(sourceRequest: jest.Mock, tree = PACKAGE_TREE_XML): AdtHTTP {
+    return {
+      request: jest.fn(async (url, options) => {
+        if (url === '/sap/bc/adt/repository/nodestructure') return response(tree);
+        return sourceRequest(url, options);
+      })
+    } as unknown as AdtHTTP;
+  }
+
+  function search(client: AdtHTTP) {
+    return scope === 'grepObjects'
+      ? grepObjects(client, { objects: [{ name: 'ZDDL_HIT', objectType: 'DDLS' }], pattern: 'define view|ddlSource' })
+      : grepPackage(client, { packageName: 'ZPKG', objectTypes: ['DDLS'], pattern: 'define view|ddlSource' });
+  }
+
+  function expectReadUrls(request: jest.Mock, urls: string[]) {
+    expect(request.mock.calls).toEqual(urls.map(url => [url, { method: 'GET', headers: { Accept: 'text/plain' } }]));
+  }
+
+  it('keeps modern object URI source text working without an extra request', async () => {
+    const request = jest.fn().mockResolvedValue(response(SOURCE_ZDDL));
+    const result = await search(clientFor(request));
+    expectReadUrls(request, [objectUri]);
+    expect(result).toMatchObject({ searchedObjects: 1, totalMatches: 1, skipped: [] });
+    expect(result.objects[0]).toMatchObject({ objectUri, matches: [{ lineNumber: 2, matchedLine: 'define view ZDDL_HIT as select from ztab { key a }' }] });
+  });
+
+  it.each([
+    ['ADT 406', () => Promise.reject(notAcceptable())],
+    ['HTTP wrapper 406', () => Promise.reject(fromError(new HttpClientException('not acceptable', undefined, 406, undefined, { url: objectUri })))],
+    ['namespaced DDL metadata', () => Promise.resolve(response(metadata))],
+    ['default namespace DDL metadata', () => Promise.resolve(response('<ddlSource xmlns="http://www.sap.com/adt/ddic/ddl"/>'))]
+  ])('reads the fixed 7.51 source subresource after %s', async (_label, firstRead) => {
+    const request = jest.fn().mockImplementationOnce(firstRead).mockResolvedValueOnce(response(SOURCE_ZDDL));
+    const result = await search(clientFor(request));
+    expectReadUrls(request, [objectUri, `${objectUri}/source/main`]);
+    expect(result).toMatchObject({ searchedObjects: 1, totalMatches: 1, skipped: [] });
+    expect(result.objects[0].objectUri).toBe(objectUri);
+    expect(JSON.stringify(result)).not.toContain('atom:link');
+  });
+
+  it.each(['modern', '7.51'])('preserves namespaced object names on %s', async version => {
+    const name = '/ACME/ZDDL_HIT';
+    const uri = '/sap/bc/adt/ddic/ddl/sources//acme/zddl_hit';
+    const tree = PACKAGE_TREE_XML.replace(objectUri, uri).replace('<OBJECT_NAME>ZDDL_HIT</OBJECT_NAME>', `<OBJECT_NAME>${name}</OBJECT_NAME>`);
+    const request = jest.fn();
+    if (version === '7.51') request.mockRejectedValueOnce(notAcceptable());
+    request.mockResolvedValue(response(SOURCE_ZDDL));
+    const client = clientFor(request, tree);
+    const result = scope === 'grepObjects'
+      ? await grepObjects(client, { objects: [{ name, objectType: 'DDLS' }], pattern: 'define view' })
+      : await search(client);
+    expectReadUrls(request, version === '7.51' ? [uri, `${uri}/source/main`] : [uri]);
+    expect(result.objects[0]).toMatchObject({ objectName: name, objectUri: uri });
+    expect(result.skipped).toEqual([]);
+  });
+
+  it.each([401, 403, 404, 500])('does not retry HTTP %s even when the error mentions a format', async status => {
+    const request = jest.fn().mockRejectedValue(AdtErrorException.create(status, {}, '', 'not acceptable 406 private details'));
+    const result = await search(clientFor(request));
+    expectReadUrls(request, [objectUri]);
+    expect(result).toMatchObject({ searchedObjects: 0, totalMatches: 0, skipped: [{ objectName: 'ZDDL_HIT', reason: 'failed to read source' }] });
+    expect(result.message).toContain('skipped 1 object(s)');
+    expect(JSON.stringify(result)).not.toContain('private details');
+  });
+
+  it.each(['ETIMEDOUT', 'ECONNRESET', 'ERR_CANCELED'])('does not retry %s', async code => {
+    const failure = fromError(new HttpClientException('private details', code, undefined, undefined, { url: objectUri }));
+    const request = jest.fn().mockRejectedValue(failure);
+    const result = await search(clientFor(request));
+    expectReadUrls(request, [objectUri]);
+    expect(result.searchedObjects).toBe(0);
+    expect(result.skipped).toHaveLength(1);
+  });
+
+  it.each([
+    '<html><body>login</body></html>',
+    '<ddl:ddlSource xmlns:ddl="https://untrusted.example"/>',
+    '<ddlSource/>',
+    '<ddl:ddlSource xmlns:ddl="http://www.sap.com/adt/ddic/ddlsources">',
+    '<error><ddlSource xmlns="http://www.sap.com/adt/ddic/ddl"/></error>'
+  ])('reports an unrecognized XML response as unreadable without retrying', async body => {
+    const request = jest.fn().mockResolvedValue(response(body));
+    const result = await search(clientFor(request));
+    expectReadUrls(request, [objectUri]);
+    expect(result).toMatchObject({ searchedObjects: 0, objects: [], totalMatches: 0 });
+    expect(result.skipped).toHaveLength(1);
+  });
+
+  it.each(['metadata', '406', '403', 'timeout'])('reports fallback failure (%s) and stops after two reads', async failure => {
+    const request = jest.fn().mockRejectedValueOnce(notAcceptable());
+    if (failure === 'metadata') request.mockResolvedValueOnce(response(metadata));
+    else if (failure === 'timeout') request.mockRejectedValueOnce(fromError(new HttpClientException('private details', 'ETIMEDOUT', undefined, undefined, { url: `${objectUri}/source/main` })));
+    else request.mockRejectedValueOnce(AdtErrorException.create(Number(failure), {}, '', 'private details'));
+    const result = await search(clientFor(request));
+    expectReadUrls(request, [objectUri, `${objectUri}/source/main`]);
+    expect(result).toMatchObject({ searchedObjects: 0, objects: [], totalMatches: 0 });
+    expect(result.skipped).toHaveLength(1);
+    expect(result.message).toContain('skipped 1 object(s)');
+    expect(JSON.stringify(result)).not.toContain('private details');
+  });
+
+  if (scope === 'grepPackage') {
+    it('preserves an encoded namespace when deriving the fixed fallback', async () => {
+      const uri = '/sap/bc/adt/ddic/ddl/sources/%2FACME%2FZDDL_HIT';
+      const request = jest.fn().mockRejectedValueOnce(notAcceptable()).mockResolvedValueOnce(response(SOURCE_ZDDL));
+      const result = await search(clientFor(request, PACKAGE_TREE_XML.replace(objectUri, uri)));
+      expectReadUrls(request, [uri, `${uri}/source/main`]);
+      expect(result).toMatchObject({ searchedObjects: 1, totalMatches: 1, skipped: [] });
+      expect(result.objects[0].objectUri).toBe(uri);
+    });
+
+    it.each(['source', '406', 'metadata'])('reads an enumerated source/main URL once (%s), without duplicate suffixes', async kind => {
+      const tree = PACKAGE_TREE_XML.replace(objectUri, `${objectUri}/source/main`);
+      const request = jest.fn();
+      if (kind === '406') request.mockRejectedValue(notAcceptable());
+      else request.mockResolvedValue(response(kind === 'source' ? SOURCE_ZDDL : metadata));
+      const result = await search(clientFor(request, tree));
+      expectReadUrls(request, [`${objectUri}/source/main`]);
+      expect(result.searchedObjects).toBe(kind === 'source' ? 1 : 0);
+      expect(result.skipped).toHaveLength(kind === 'source' ? 0 : 1);
+    });
+
+    it.each([
+      'https://untrusted.example/source',
+      '//untrusted.example/source',
+      '/sap/bc/adt/ddic/ddl/sources/%2e%2e/other',
+      '/sap/bc/adt/ddic/ddl/sources/zddl_hit?target=other',
+      '/sap/bc/adt/ddic/ddl/sources/zddl_hit%3ftarget',
+      '/sap/bc/adt/ddic/ddl/sources/%invalid'
+    ])('rejects a noncanonical DDLS source path before reading it (%s)', async path => {
+      const tree = PACKAGE_TREE_XML.replace(objectUri, path);
+      const request = jest.fn().mockResolvedValue(response(metadata));
+      const result = await search(clientFor(request, tree));
+      expect(request).not.toHaveBeenCalled();
+      expect(result.searchedObjects).toBe(0);
+      expect(result.skipped).toHaveLength(1);
+    });
+  }
+});
+
+describe('SourceGrepApi DDLS fallback boundaries', () => {
+  it('does not retry a non-DDLS format error and continues after an unreadable DDLS', async () => {
+    const request = jest.fn()
+      .mockRejectedValueOnce(AdtErrorException.create(406, {}, '', 'private details'))
+      .mockRejectedValueOnce(AdtErrorException.create(406, {}, '', 'private details'))
+      .mockRejectedValueOnce(AdtErrorException.create(403, {}, '', 'private details'))
+      .mockResolvedValueOnce({ body: 'define view ZGOOD as select from ztab {}', status: 200, headers: {} });
+    const result = await grepObjects({ request } as unknown as AdtHTTP, {
+      objects: [{ name: 'ZPROG', objectType: 'PROG' }, { name: 'ZBAD', objectType: 'DDLS' }, { name: 'ZGOOD', objectType: 'DDLS' }],
+      pattern: 'define view'
+    });
+    expect(request.mock.calls.map(call => call[0])).toEqual([
+      '/sap/bc/adt/programs/programs/zprog/source/main',
+      '/sap/bc/adt/ddic/ddl/sources/zbad',
+      '/sap/bc/adt/ddic/ddl/sources/zbad/source/main',
+      '/sap/bc/adt/ddic/ddl/sources/zgood'
+    ]);
+    expect(result).toMatchObject({ searchedObjects: 1, totalMatches: 1 });
+    expect(result.skipped).toEqual([
+      { objectName: 'ZPROG', objectType: 'PROG', reason: 'failed to read source' },
+      { objectName: 'ZBAD', objectType: 'DDLS', reason: 'failed to read source' }
+    ]);
+    expect(result.message).toContain('skipped 2 object(s)');
   });
 });
 

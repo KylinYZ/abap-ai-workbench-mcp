@@ -1,5 +1,6 @@
 import type { ADTClient, Dump } from '../adt/index.js';
 import { ErrorCode, McpError } from '../lib/McpErrorCompat.js';
+import { RuntimeDumpDiagnosticError } from './RuntimeDumpDiagnostics.js';
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 50;
@@ -48,7 +49,12 @@ export class RuntimeDumpReader {
     // 服务端查询只带时间窗；其余过滤在客户端（先取窗口内最新 limit 条再筛，
     // 读取量有界；窗口内更早的匹配项不回溯——limit 语义即读取预算）
     const query = buildRuntimeDumpQuery(input);
-    const feed = await this.client.dumps(query);
+    let feed;
+    try {
+      feed = await this.client.dumps(query);
+    } catch (error) {
+      throw new RuntimeDumpDiagnosticError(error);
+    }
     const summaries = feed.dumps
       .slice(0, limit)
       .map(toSummary)

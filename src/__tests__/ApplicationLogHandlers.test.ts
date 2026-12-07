@@ -1,6 +1,7 @@
 import { ErrorCode, McpError } from '../lib/McpErrorCompat.js';
 import { ApplicationLogHandlers } from '../handlers/ApplicationLogHandlers';
 import type { ApplicationLogClient, ApplicationLogResult } from '../adt/ApplicationLogApi.js';
+import { DatapreviewQueryError } from '../adt/SpoolJobApi.js';
 
 /**
  * ApplicationLogHandlers 工具层测试（mock 注入客户端，绝不连接真实 SAP）。
@@ -153,6 +154,22 @@ describe('ApplicationLogHandlers dispatch and validation', () => {
         code: ErrorCode.InternalError,
         message: expect.not.stringContaining('SECRET_REMOTE_BODY')
       });
+  });
+
+  it('preserves sanitized query diagnostics in structuredContent and serialized text', async () => {
+    const client = mockClient();
+    const failure = new DatapreviewQueryError('application-log-headers', Object.assign(
+      new Error('SELECT private FROM balhdr password=SECRET_HOST'), { status: 500 }
+    ));
+    (client.readApplicationLog as jest.Mock).mockRejectedValueOnce(failure);
+    const result = await new ApplicationLogHandlers(client).handle('readApplicationLog');
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toEqual({ status: 'error', error: {
+      code: 'DATAPREVIEW_QUERY_FAILED', message: failure.message,
+      diagnostic: { stage: 'application-log-headers', endpoint: '/sap/bc/adt/datapreview/freestyle', category: 'QUERY_FAILED', httpStatus: 500 }
+    } });
+    expect(JSON.parse(result.content[0].text)).toEqual(result.structuredContent);
+    expect(JSON.stringify(result)).not.toMatch(/SELECT|password|SECRET_HOST/);
   });
 
   it('rejects unknown tool names with MethodNotFound', async () => {

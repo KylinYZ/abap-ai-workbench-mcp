@@ -1,5 +1,8 @@
 import { RuntimeDumpReader, buildRuntimeDumpQuery } from '../read/RuntimeDumpReader';
 import type { Dump, DumpsFeed } from '../adt/index.js';
+import { dumps } from '../adt/api/feeds.js';
+import { HighLevelReadHandlers } from '../handlers/HighLevelReadHandlers.js';
+import { DumpAnalysisHandlers } from '../handlers/DumpAnalysisHandlers.js';
 
 const baseInput = {
   from: '2026-08-16T00:00:00+08:00',
@@ -29,6 +32,52 @@ function dump(index: number): Dump {
 }
 
 describe('RuntimeDumpReader', () => {
+  it.each(['readRuntimeDumps', 'groupRuntimeDumps', 'findSimilarDumps'])(
+    '%s returns sanitized diagnostics through the actual ADT request path', async toolName => {
+      const request = jest.fn().mockRejectedValue({
+        response: { status: 404, body: 'SECRET_BODY https://user:password@private-host/?token=SECRET_TOKEN' },
+        config: { headers: { Authorization: 'SECRET_HEADER' } }
+      });
+      const reader = new RuntimeDumpReader({ dumps: query => dumps({ request } as never, query) });
+      const handlers = toolName === 'readRuntimeDumps'
+        ? new HighLevelReadHandlers(reader, {} as never)
+        : new DumpAnalysisHandlers(reader);
+      const result = await handlers.handle(toolName, { ...baseInput, runtimeError: 'MESSAGE_TYPE_X' });
+
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request).toHaveBeenCalledWith('/sap/bc/adt/runtime/dumps', expect.objectContaining({ method: 'GET' }));
+      expect(result).toMatchObject({ isError: true, structuredContent: {
+        status: 'error', error: { code: 'RUNTIME_DUMP_READ_FAILED', diagnostic: {
+          stage: 'DUMP_FEED_REQUEST', endpoint: '/sap/bc/adt/runtime/dumps', category: 'HTTP_ERROR', httpStatus: 404
+        } }
+      } });
+      expect(JSON.parse(result.content[0].text)).toEqual(result.structuredContent);
+      expect(JSON.stringify(result)).not.toMatch(/SECRET|private-host|password|20260816/);
+    }
+  );
+
+  it.each([
+    [403, 'AUTHORIZATION_DENIED'],
+    [504, 'TIMEOUT']
+  ])('classifies request status %s without exposing backend text', async (status, category) => {
+    const request = jest.fn().mockRejectedValue({ response: { status, body: 'SECRET_BODY' } });
+    const reader = new RuntimeDumpReader({ dumps: query => dumps({ request } as never, query) });
+    const handlers = new HighLevelReadHandlers(reader, {} as never);
+    const result = await handlers.handle('readRuntimeDumps', baseInput);
+    expect(result.structuredContent.error.diagnostic).toMatchObject({ category, httpStatus: status });
+    expect(JSON.stringify(result)).not.toContain('SECRET');
+  });
+
+  it('identifies a feed parsing failure after a successful request', async () => {
+    const request = jest.fn().mockResolvedValue({ body: '<error>SECRET_BODY</error>' });
+    const reader = new RuntimeDumpReader({ dumps: query => dumps({ request } as never, query) });
+    const handlers = new DumpAnalysisHandlers(reader);
+    const result = await handlers.handle('groupRuntimeDumps', baseInput);
+    expect(result.structuredContent.error.diagnostic).toEqual({
+      stage: 'DUMP_FEED_PARSE', endpoint: '/sap/bc/adt/runtime/dumps', category: 'UNCLASSIFIED_FAILURE'
+    });
+    expect(JSON.stringify(result)).not.toContain('SECRET');
+  });
   it('builds only the time-window feed predicate (filters are client-side; the feed rejects search predicates)', () => {
     // 缺陷修复（2026-09-18）：该 ADT feed 只支持 between datetime，其余谓词
     // 真机 InternalError——user/objectName/runtimeError/exception 一律客户端过滤
