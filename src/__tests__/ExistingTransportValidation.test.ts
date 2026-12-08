@@ -258,6 +258,13 @@ describe.each(['single', 'batch'] as const)('ED1 request tree %s validation', mo
     expect(test.query).toHaveBeenCalledTimes(4);
   });
 
+  it.each([DIRECT_WORKBENCH_TREE_XML, TARGET_WORKBENCH_TREE_XML])('uses the ED1 cts/adt/tm namespace variant with full SQL evidence %#', async xml => {
+    const test = treeHarness(xml.replace('http://www.sap.com/cts/transportorganizer', 'http://www.sap.com/cts/adt/tm'));
+    const evidence = { channel: 'CURRENT_USER_TASK', transportRequest: 'DEVK900001', task: 'DEVK900002' };
+    await expect(test.validate()).resolves.toEqual(mode === 'single' ? evidence : [evidence, evidence]);
+    expect(test.query).toHaveBeenCalledTimes(4);
+  });
+
   it('requires SQL proof even with positive ADT availability and positive tree rows', async () => {
     const test = treeHarness();
     test.client.transportInfo.mockResolvedValue({ DEVCLASS: 'ZPKG', TRANSPORTS: [{ TRKORR: 'DEVK900001' }] });

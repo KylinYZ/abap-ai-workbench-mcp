@@ -79,7 +79,7 @@ describe('MessageClassCreationAdapter', () => {
 
   it.each([
     { values: [] }, { values: [packageEntry, packageEntry] },
-    { values: [{ ...packageEntry, OBJ_NAME: 'ZOTHER' }] }, { values: [{ ...packageEntry, MASTERLANG: '' }] }
+    { values: [{ ...packageEntry, OBJ_NAME: 'ZOTHER' }] }, { values: [{ ...packageEntry, SRCSYSTEM: '' }] }
   ])('rejects missing, ambiguous or mismatched package evidence %#', async ({ values }) => {
       const value = configured()
       value.readControlledPackage.mockRejectedValue(new AdtErrorException(404, {}, '', 'Resource not found'))
@@ -89,6 +89,90 @@ describe('MessageClassCreationAdapter', () => {
       expect(value.transportInfo).not.toHaveBeenCalled()
     }
   )
+
+  it('falls back to the configured language when a 751 package has an empty master language', async () => {
+    const originalLanguage = process.env.SAP_LANGUAGE
+    process.env.SAP_LANGUAGE = 'ZH'
+    try {
+      const value = configured()
+      value.readControlledPackage.mockRejectedValue(new AdtErrorException(404, {}, '', 'Resource not found'))
+      ;(value.runQuery as jest.Mock).mockResolvedValueOnce({ columns: [], values: [{ ...packageEntry, MASTERLANG: '' }] })
+      const workflow = new RepositoryObjectCreationWorkflow(
+        new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES), context,
+        new RepositoryObjectCreationPlanStore(60_000, () => 1000, () => 'legacy-masterlang-plan'),
+        [new MessageClassCreationAdapter(value, policy)], async () => 751
+      )
+      await expect(workflow.preview(createRequest)).resolves.toMatchObject({ status: 'preview' })
+      expect(value.runQuery).toHaveBeenCalledTimes(1)
+      expect(value.createObjectStateless).not.toHaveBeenCalled()
+      await expect(workflow.apply('legacy-masterlang-plan')).resolves.toMatchObject({ status: 'success' })
+      expect(value.createObjectStateless).toHaveBeenCalledWith(expect.objectContaining({
+        language: 'ZH', masterLanguage: 'ZH', masterSystem: 'Q21', responsible: context.sapUser
+      }))
+    } finally {
+      if (originalLanguage === undefined) delete process.env.SAP_LANGUAGE
+      else process.env.SAP_LANGUAGE = originalLanguage
+    }
+  })
+
+  it('rejects an empty master language without a valid configured language', async () => {
+    const originalLanguage = process.env.SAP_LANGUAGE
+    delete process.env.SAP_LANGUAGE
+    try {
+      const value = configured()
+      value.readControlledPackage.mockRejectedValue(new AdtErrorException(404, {}, '', 'Resource not found'))
+      ;(value.runQuery as jest.Mock).mockResolvedValueOnce({ columns: [], values: [{ ...packageEntry, MASTERLANG: '' }] })
+      await expect(new MessageClassCreationAdapter(value, policy).prepare(createRequest, { ...context, basisRelease: 751 }))
+        .rejects.toMatchObject({ stage: 'PACKAGE_METADATA', details: { diagnostic: { category: 'PACKAGE_IDENTITY_UNPROVEN' } } })
+      expect(value.runQuery).toHaveBeenCalledTimes(1)
+    } finally {
+      if (originalLanguage === undefined) delete process.env.SAP_LANGUAGE
+      else process.env.SAP_LANGUAGE = originalLanguage
+    }
+  })
+
+  it('rejects a malformed non-string master language before using the configured language', async () => {
+    const value = configured()
+    value.readControlledPackage.mockRejectedValue(new AdtErrorException(404, {}, '', 'Resource not found'))
+    ;(value.runQuery as jest.Mock).mockResolvedValueOnce({ columns: [], values: [{ ...packageEntry, MASTERLANG: 42 }] })
+    await expect(new MessageClassCreationAdapter(value, policy).prepare(createRequest, { ...context, basisRelease: 751 }))
+      .rejects.toMatchObject({ stage: 'PACKAGE_METADATA', details: { diagnostic: { category: 'PACKAGE_IDENTITY_UNPROVEN' } } })
+    expect(value.transportInfo).not.toHaveBeenCalled()
+  })
+
+  const { MASTERLANG: originalMasterLang, ...entryWithoutLanguage } = packageEntry
+
+  it.each([
+    { ...entryWithoutLanguage, MASTERLANG: null },
+    entryWithoutLanguage,
+    { ...entryWithoutLanguage, MASTERLANG: '   ' }
+  ])('allows an initial projected master language to use the configured language %#', async row => {
+    const originalLanguage = process.env.SAP_LANGUAGE
+    process.env.SAP_LANGUAGE = 'ZH'
+    try {
+      const value = configured()
+      value.readControlledPackage.mockRejectedValue(new AdtErrorException(404, {}, '', 'Resource not found'))
+      ;(value.runQuery as jest.Mock).mockResolvedValueOnce({ columns: [{ name: 'TADIR.MASTERLANG' }], values: [row] })
+      const adapter = new MessageClassCreationAdapter(value, policy)
+      const prepared = await adapter.prepare(createRequest, { ...context, basisRelease: 751 })
+      expect(prepared.payload).toMatchObject({ language: 'ZH', masterLanguage: 'ZH', masterSystem: 'Q21' })
+      expect(value.runQuery).toHaveBeenCalledTimes(1)
+    } finally {
+      if (originalLanguage === undefined) delete process.env.SAP_LANGUAGE
+      else process.env.SAP_LANGUAGE = originalLanguage
+    }
+  })
+
+  it.each([
+    entryWithoutLanguage, { ...packageEntry, MASTERLANG: 'ZZ' }
+  ])('rejects a missing projection or a malformed non-empty master language %#', async row => {
+    const value = configured()
+    value.readControlledPackage.mockRejectedValue(new AdtErrorException(404, {}, '', 'Resource not found'))
+    ;(value.runQuery as jest.Mock).mockResolvedValueOnce({ columns: [], values: [row] })
+    await expect(new MessageClassCreationAdapter(value, policy).prepare(createRequest, { ...context, basisRelease: 751 }))
+      .rejects.toMatchObject({ stage: 'PACKAGE_METADATA', details: { diagnostic: { category: 'PACKAGE_IDENTITY_UNPROVEN' } } })
+    expect(value.transportInfo).not.toHaveBeenCalled()
+  })
 
   it.each([
     ['OBJECT_SEARCH', 'searchObject', '/sap/bc/adt/repository/informationsystem/search'],

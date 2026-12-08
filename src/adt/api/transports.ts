@@ -268,10 +268,17 @@ const parseTargets = (s: any) => ({
   released: xmlArray(s, "tm:released", "tm:request").map(parseRequest)
 })
 
+// ED1 7.51 实测返回 `cts/adt/tm` 变体命名空间；较高版本沿用
+// `cts/transportorganizer`。两者都只是工作台树容器，不构成请求本身的精确证据。
+const USER_WORKBENCH_TREE_NAMESPACES = new Set([
+  "http://www.sap.com/cts/transportorganizer",
+  "http://www.sap.com/cts/adt/tm"
+])
+
 function userWorkbenchTreeResponse(parsed: any, body: string, transportNumber: string): TransportRequest["detailsResponse"] {
   const root = parsed?.["tm:root"]
   if (!root || Array.isArray(root) || root["tm:request"] !== undefined
-    || root["@_xmlns:tm"] !== "http://www.sap.com/cts/transportorganizer") return
+    || !USER_WORKBENCH_TREE_NAMESPACES.has(root["@_xmlns:tm"])) return
   const workbench = root["tm:workbench"]
   if (!workbench || typeof workbench !== "object" || Array.isArray(workbench)) return
   const containers = [workbench, ...xmlArray<any>(workbench, "tm:target")]

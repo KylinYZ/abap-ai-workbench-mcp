@@ -165,6 +165,13 @@ export const MAX_LIST_LIMIT = 500
 /** TBTCP 反查的行数上限（VSP spool.go L99：按作业名反查时给 5000）。 */
 const JOB_REF_LIMIT = 5000
 const JOB_KEY_BATCH_SIZE = 4
+/** ED1/7.51 datapreview 的 SQL 全文上限实测约 255；兼容模式预留安全余量。 */
+const LEGACY_MAX_SQL_LENGTH = 250
+/** 长投影降级为 key 查询时仍保留客户端排序所需字段。 */
+const JOB_KEY_SELECT = 'SELECT jobname, jobcount, strtdate, strttime, sdldate, sdltime FROM tbtco'
+/** 751 长投影降级：joblog 不用于输出，可从 legacy 全投影中省略。 */
+const JOB_DETAIL_CORE_SELECT = 'SELECT jobname, jobcount, status, reldate, reltime, enddate, endtime, sdluname, reaxserver, execserver, periodic, jobclass FROM tbtco'
+const LEGACY_JOB_ORDER = 'strtdate DESCENDING, strttime DESCENDING'
 
 export class DatapreviewQueryError extends Error {
   readonly diagnostic: Readonly<{
@@ -173,13 +180,15 @@ export class DatapreviewQueryError extends Error {
     category: 'ORDER_SYNTAX' | 'SQL_SYNTAX' | 'QUERY_FAILED'
     httpStatus?: number
   }>
+  /** 非用户拒绝的 HTTP 400 才代表语句被端点拒绝；U5 折行回退专用内部信号。 */
+  readonly statementRejected: boolean
 
   constructor(stage: string, error?: unknown) {
     const failure = error as any
     const status = failure?.response?.status ?? failure?.status ?? failure?.err ?? failure?.parent?.response?.status
     const httpStatus = Number.isInteger(status) && status >= 100 && status <= 599 ? status as number : undefined
     const message = String(failure?.message ?? '')
-    const forbidden = /authoriz|forbidden|access denied|no access|permission|csrf|login|session|timeout|network|ECONN|ETIMEDOUT|ENOTFOUND|cancel/i.test(message)
+    const forbidden = /authoriz|authenticat|forbidden|access denied|no access|permission|csrf|login|session|timeout|network|ECONN|ETIMEDOUT|ENOTFOUND|cancel/i.test(message)
       || [401, 403, 404, 408, 429, 502, 503, 504].includes(httpStatus ?? 0)
       || /ECONN|ETIMEDOUT|ENOTFOUND|CANCEL/i.test(String(failure?.code ?? ''))
     const parserFailure = !forbidden && (httpStatus === undefined || httpStatus === 400 || httpStatus === 500)
@@ -187,6 +196,9 @@ export class DatapreviewQueryError extends Error {
     const sqlSyntax = parserFailure && /(?:is not allowed here.*is expected|(?:Open SQL|SQL).*(?:syntax error|parse error)|(?:syntax error|parse error).*SQL)/i.test(message)
     const category = orderSyntax ? 'ORDER_SYNTAX' : sqlSyntax ? 'SQL_SYNTAX' : 'QUERY_FAILED'
     super(`datapreview failed at ${stage} (${category}).`)
+    const backendMessage = `${failure?.localizedMessage ?? ''} ${failure?.response?.body ?? ''}`
+    this.statementRejected = !forbidden && httpStatus === 400
+      && !/authoriz|authenticat|forbidden|access denied|no access|permission|csrf|login|session|timeout|network|cancel|权限|授权|认证|登录|会话|超时|取消|Berechtigung/i.test(backendMessage)
     this.diagnostic = Object.freeze({ stage, endpoint: '/sap/bc/adt/datapreview/freestyle', category, ...(httpStatus ? { httpStatus } : {}) })
   }
 }
@@ -273,8 +285,8 @@ function normalizeLimit(value: unknown): number {
 }
 
 /**
- * 后台作业查询按 SQL 子句和条件分行，避免 ADT 截断长单行。
- * 旧版端点仍可能拒绝排序语法，保留原有的兼容重试。
+ * 现代版本保持 HEAD 的逐子句换行契约；ED1/7.51 使用单行 SQL，因为 datapreview
+ * 按 SQL 全文限制长度。旧版端点仍可能拒绝排序语法，保留既有的受控重试。
  */
 async function runWithOrderFallback(
   runQuery: SpoolJobQueryRunner,
@@ -283,11 +295,15 @@ async function runWithOrderFallback(
   orderBy: string,
   limit: number,
   notes: string[],
-  stage = 'jobs-main'
+  stage = 'jobs-main',
+  legacy = false
 ): Promise<readonly SpoolJobRow[]> {
-  const separator = stage.startsWith('jobs-') ? '\n' : ' '
+  const separator = !legacy && stage.startsWith('jobs-') ? '\n' : ' '
   const withoutOrder = baseSql + (where ? `${separator}WHERE ${where}` : '')
   const withOrder = withoutOrder + (orderBy ? `${separator}ORDER BY ${orderBy}` : '')
+  if (legacy && !fitsLegacyJobQuery(withOrder)) {
+    throw new Error(`listJobs: SQL exceeds the ${LEGACY_MAX_SQL_LENGTH}-character datapreview limit at ${stage}.`)
+  }
   const query = async (sql: string) => {
     try {
       return await runDatapreviewStage(runQuery, sql, limit, stage)
@@ -300,8 +316,9 @@ async function runWithOrderFallback(
   try {
     return await query(withOrder)
   } catch (firstError) {
-    if (!(firstError instanceof DatapreviewQueryError) || firstError.diagnostic.category !== 'ORDER_SYNTAX' || !orderBy) throw firstError
-    if (stage === 'jobs-main') {
+    if (!(firstError instanceof DatapreviewQueryError) || !orderBy
+      || !(firstError.diagnostic.category === 'ORDER_SYNTAX' || (legacy && firstError.statementRejected))) throw firstError
+    if (!legacy && stage === 'jobs-main') {
       try {
         const rows = await query(withoutOrder + `${separator}ORDER BY strtdate DESCENDING, strttime DESCENDING`)
         if (rows.length >= limit) {
@@ -642,29 +659,128 @@ function jobRowKey(row: SpoolJobRow): string {
   return `${cell(row, 'JOBNAME')}\u0000${cell(row, 'JOBCOUNT')}`
 }
 
-async function boundedJobSteps(runQuery: SpoolJobQueryRunner, jobs: readonly Job[], notes: string[]): Promise<SpoolJobRow[]> {
+/**
+ * 按实际传输 SQL 长度动态分批。现代版本沿用固定 4 key 批；751 批次必须
+ * 包含 SELECT、完整 WHERE、OR 和 ORDER BY，且单批至少一个作业 key。
+ */
+function fitsLegacyJobQuery(sql: string): boolean {
+  return sql.length <= LEGACY_MAX_SQL_LENGTH && !/[\r\n]/.test(sql)
+}
+
+function buildJobKeyBatches(
+  jobs: readonly SpoolJobRow[],
+  renderSql?: (predicates: readonly string[]) => string
+): string[][] {
+  if (!renderSql) {
+    return Array.from({ length: Math.ceil(jobs.length / JOB_KEY_BATCH_SIZE) }, (_, index) =>
+      jobs.slice(index * JOB_KEY_BATCH_SIZE, index * JOB_KEY_BATCH_SIZE + JOB_KEY_BATCH_SIZE).map(jobKeyPredicate))
+  }
+  const batches: string[][] = []
+  let batch: string[] = []
+  for (const job of jobs) {
+    const predicate = jobKeyPredicate(job)
+    if (!fitsLegacyJobQuery(renderSql([predicate]))) {
+      throw new Error(`listJobs: a single job key query exceeds the ${LEGACY_MAX_SQL_LENGTH}-character datapreview limit.`)
+    }
+    if (batch.length && !fitsLegacyJobQuery(renderSql([...batch, predicate]))) {
+      batches.push(batch)
+      batch = []
+    }
+    batch.push(predicate)
+  }
+  if (batch.length > 0) batches.push(batch)
+  return batches
+}
+
+async function boundedJobSteps(
+  runQuery: SpoolJobQueryRunner,
+  jobs: readonly Job[],
+  notes: string[],
+  legacy: boolean
+): Promise<SpoolJobRow[]> {
   const collected: SpoolJobRow[] = []
   const select = 'SELECT jobname, jobcount, stepcount, progname, variant, authcknam, language, status, listident, xpgprog, extcmd FROM tbtcp'
-  for (let offset = 0; offset < jobs.length; offset += JOB_KEY_BATCH_SIZE) {
-    const batch = jobs.slice(offset, offset + JOB_KEY_BATCH_SIZE)
-    const keys = batch.map(job => ({ JOBNAME: job.name, JOBCOUNT: job.count }))
-    const pageSize = batch.length * 20
-    const rows = await runWithOrderFallback(runQuery, select, keys.map(jobKeyPredicate).join('\nOR '),
-      'jobname, jobcount, stepcount', pageSize, notes, 'jobs-steps')
+  const orderBy = legacy ? 'stepcount' : 'jobname, jobcount, stepcount'
+  const batches = buildJobKeyBatches(
+    jobs.map(job => ({ JOBNAME: job.name, JOBCOUNT: job.count })),
+    legacy ? predicates => `${select} WHERE ${predicates.join(' OR ')} ORDER BY ${orderBy}` : undefined
+  )
+  for (const predicates of batches) {
+    const pageSize = predicates.length * 20
+    const rows = await runWithOrderFallback(runQuery, select, predicates.join(legacy ? ' OR ' : '\nOR '),
+      orderBy, pageSize, notes, 'jobs-steps', legacy)
     collected.push(...rows)
     if (rows.length >= pageSize) notes.push('Step enrichment reached the per-batch row budget (20 rows per selected job); steps may be truncated within that batch.')
   }
   return collected
 }
 
+async function readLegacyJobRows(
+  runQuery: SpoolJobQueryRunner,
+  mainSql: string,
+  terms: readonly string[],
+  programKeys: readonly SpoolJobRow[] | undefined,
+  limit: number,
+  notes: string[]
+): Promise<SpoolJobRow[]> {
+  const where = terms.join(' AND ')
+  let selected: readonly SpoolJobRow[]
+  if (programKeys) {
+    const keyedWhere = (keys: readonly string[]) => where ? `${where} AND ( ${keys.join(' OR ')} )` : keys.join(' OR ')
+    const candidates: SpoolJobRow[] = []
+    for (const keys of buildJobKeyBatches(programKeys, keys => `${JOB_KEY_SELECT} WHERE ${keyedWhere(keys)}`)) {
+      candidates.push(...await runWithOrderFallback(runQuery, JOB_KEY_SELECT, keyedWhere(keys), '', keys.length, notes, 'jobs-main-keys', true))
+    }
+    candidates.sort(compareJobRows)
+    selected = candidates.slice(0, limit)
+  } else {
+    const filter = where ? ` WHERE ${where}` : ''
+    const suffix = `${filter} ORDER BY ${LEGACY_JOB_ORDER}`
+    const select = fitsLegacyJobQuery(mainSql + suffix) ? mainSql : JOB_KEY_SELECT
+    const orderBy = fitsLegacyJobQuery(select + suffix) ? LEGACY_JOB_ORDER : ''
+    selected = await runWithOrderFallback(runQuery, select, where, orderBy, limit, notes, 'jobs-main', true)
+    if (selected.length >= limit) {
+      notes.push(orderBy
+        ? 'At LIMIT, jobs with the same start date/time may be omitted before client-side tie sorting.'
+        : 'ORDER BY exceeded the datapreview SQL limit. At LIMIT, latest matching selection is not guaranteed.')
+    }
+    if (select === mainSql) return [...selected]
+  }
+
+  const details = new Map<string, SpoolJobRow>()
+  for (const keys of buildJobKeyBatches(selected, keys => `${JOB_DETAIL_CORE_SELECT} WHERE ${keys.join(' OR ')}`)) {
+    const rows = await runWithOrderFallback(runQuery, JOB_DETAIL_CORE_SELECT, keys.join(' OR '), '', keys.length, notes, 'jobs-main-details', true)
+    for (const row of rows) details.set(jobRowKey(row), row)
+  }
+  const rows: SpoolJobRow[] = []
+  for (const key of selected) {
+    const detail = details.get(jobRowKey(key))
+    if (detail) rows.push({ ...detail, ...key })
+  }
+  if (rows.length < selected.length) notes.push('Some selected jobs were missing when their details were retrieved.')
+  return rows
+}
+
+function compareJobRows(left: SpoolJobRow, right: SpoolJobRow): number {
+  const byStarted = (parseSapStamp(right.STRTDATE, cell(right, 'STRTTIME')) ?? '').localeCompare(parseSapStamp(left.STRTDATE, cell(left, 'STRTTIME')) ?? '')
+  if (byStarted !== 0) return byStarted
+  const byScheduled = (parseSapStamp(right.SDLDATE, cell(right, 'SDLTIME')) ?? '').localeCompare(parseSapStamp(left.SDLDATE, cell(left, 'SDLTIME')) ?? '')
+  return byScheduled || cell(left, 'JOBNAME').localeCompare(cell(right, 'JOBNAME'))
+}
+
 /**
  * 列出后台作业，实际开始时间倒序，附步骤清单（VSP jobs.go L69-191）。
  * 步骤增补与作业日志边界说明随结果返回——日志本体在 VSP 也走 RFC/XBP。
  */
-export async function listJobs(runQuery: SpoolJobQueryRunner, input: JobFilterInput): Promise<JobListResult> {
+export async function listJobs(
+  runQuery: SpoolJobQueryRunner,
+  input: JobFilterInput,
+  basisRelease?: number
+): Promise<JobListResult> {
   const capability = 'listJobs'
   const limit = normalizeLimit(input?.limit)
   const notes = jobNotes()
+  const legacy = basisRelease === 751
   const terms: string[] = []
 
   if (input?.name !== undefined && String(input.name).trim() !== '') {
@@ -699,7 +815,7 @@ export async function listJobs(runQuery: SpoolJobQueryRunner, input: JobFilterIn
     const program = normalizeRepositoryName(String(input.program).trim().toUpperCase(), `${capability}.program`)
     const stepRows = await runWithOrderFallback(runQuery, 'SELECT jobname, jobcount FROM tbtcp',
       `progname = ${quoteLiteral(program, capability)}`, 'sdldate DESCENDING, sdltime DESCENDING',
-      limit * 4, notes, 'jobs-program-keys')
+      limit * 4, notes, 'jobs-program-keys', legacy)
     if (stepRows.length >= limit * 4) {
       notes.push('Program preselection reached limit * 4 step rows; matching jobs outside this scheduled-time candidate window may be omitted, including ties at the boundary.')
     }
@@ -709,12 +825,14 @@ export async function listJobs(runQuery: SpoolJobQueryRunner, input: JobFilterIn
     }
   }
 
-  const mainSql = 'SELECT jobname, jobcount, status, sdldate, sdltime, reldate, reltime, strtdate, strttime, enddate, endtime, sdluname, reaxserver, execserver, periodic, jobclass, joblog FROM tbtco'
+  const mainColumns = 'jobname, jobcount, status, sdldate, sdltime, reldate, reltime, strtdate, strttime, enddate, endtime, sdluname, reaxserver, execserver, periodic, jobclass'
+  const mainSql = `SELECT ${mainColumns}${legacy ? '' : ', joblog'} FROM tbtco`
   const orderBy = 'strtdate DESCENDING, strttime DESCENDING, sdldate DESCENDING, sdltime DESCENDING'
   const rows: SpoolJobRow[] = []
-  if (programKeys) {
-    for (let offset = 0; offset < programKeys.length; offset += JOB_KEY_BATCH_SIZE) {
-      const keys = programKeys.slice(offset, offset + JOB_KEY_BATCH_SIZE).map(jobKeyPredicate)
+  if (legacy) {
+    rows.push(...await readLegacyJobRows(runQuery, mainSql, terms, programKeys, limit, notes))
+  } else if (programKeys) {
+    for (const keys of buildJobKeyBatches(programKeys)) {
       const where = keys.map(key => [...terms, key].join('\nAND ')).join('\nOR ')
       rows.push(...await runWithOrderFallback(runQuery, mainSql, where, orderBy, limit, notes))
     }
@@ -761,7 +879,7 @@ export async function listJobs(runQuery: SpoolJobQueryRunner, input: JobFilterIn
   jobs.splice(limit)
 
   if (jobs.length > 0) {
-    const stepRows = await boundedJobSteps(runQuery, jobs, notes)
+    const stepRows = await boundedJobSteps(runQuery, jobs, notes, legacy)
     const index = new Map(jobs.map((j, i) => [`${j.name}\u0000${j.count}`, i]))
     const sorted = [...(stepRows ?? [])].sort((a, b) => {
       const key = (row: SpoolJobRow) =>
@@ -825,10 +943,16 @@ export function bindSpoolJobQueryRunner(client: AdtFreestyleQueryCapability): Sp
 }
 
 /** 把查询通道绑定成处理器可注入的窄客户端。 */
-export function createSpoolJobClient(runner: SpoolJobQueryRunner): SpoolJobClient {
+export function createSpoolJobClient(
+  runner: SpoolJobQueryRunner,
+  resolveBasisRelease?: () => Promise<number | undefined>
+): SpoolJobClient {
   return {
     listSpoolRequests: input => listSpoolRequests(runner, input),
-    listJobs: input => listJobs(runner, input),
+    listJobs: async input => {
+      const basisRelease = await resolveBasisRelease?.()
+      return listJobs(runner, input, basisRelease)
+    },
     readSpoolContent: requestNumber => readSpoolContent(runner, requestNumber)
   }
 }

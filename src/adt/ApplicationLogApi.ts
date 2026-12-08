@@ -374,15 +374,15 @@ function buildApplicationLogQuery(filter: NormalizedApplicationLogFilter): strin
 
 /**
  * 读取 BAL 应用日志头（readApplicationLog 工具的底层实现）。
- * 发一条只读 SELECT 数据预览请求并解析为精简条目数组；HTTP 层错误原样
- * 向上传播，行解析失败不抛错（空结果容错，对齐 CdsDependencyApi 语义）。
+ * 发只读 SELECT 数据预览请求并解析为精简条目数组。查询失败保留阶段诊断。
  *
  * @param h 已登录的 AdtHTTP 会话（窄接口注入，绝不接受调用方传入的任意 URL）
  * @param filter 可选过滤条件，全部有界（见 ApplicationLogFilter 注释）
  */
 export async function readApplicationLog(
   h: AdtHTTP,
-  filter: ApplicationLogFilter = {}
+  filter: ApplicationLogFilter = {},
+  basisRelease?: number
 ): Promise<ApplicationLogResult> {
   // 校验与规范化在发请求前完成：非法输入在本地拒绝，不产生任何 SAP 调用
   const normalized = normalizeApplicationLogFilter(filter)
@@ -397,7 +397,8 @@ export async function readApplicationLog(
       response = await runQuery(h, foldedSql, normalized.maxResults, false)
     } catch (error) {
       const failure = new DatapreviewQueryError('application-log-headers', error)
-      if (foldedSql === sql || failure.diagnostic.category === 'QUERY_FAILED') throw failure
+      const legacyStatementRejection = basisRelease === 751 && failure.statementRejected
+      if (foldedSql === sql || (failure.diagnostic.category === 'QUERY_FAILED' && !legacyStatementRejection)) throw failure
       response = await runQuery(h, sql, normalized.maxResults, false)
     }
     return toApplicationLogResult(response?.values ?? [], normalized)
@@ -493,13 +494,11 @@ export interface ApplicationLogClient {
   readApplicationLog(filter?: ApplicationLogFilter): Promise<ApplicationLogResult>
 }
 
-/**
- * 把 AdtHTTP 会话绑定成 ApplicationLogClient。
- * 集成任务接线方式：createApplicationLogClient(client.h)（AdtClient 通过公开
- * getter `h` 暴露内部 AdtHTTP 会话）；风格对齐 CdsDependencyApi.createCdsAnalysisClient。
- */
-export function createApplicationLogClient(h: AdtHTTP): ApplicationLogClient {
+export function createApplicationLogClient(
+  h: AdtHTTP,
+  resolveBasisRelease?: () => Promise<number | undefined>
+): ApplicationLogClient {
   return {
-    readApplicationLog: filter => readApplicationLog(h, filter)
+    readApplicationLog: async filter => readApplicationLog(h, filter, await resolveBasisRelease?.())
   }
 }

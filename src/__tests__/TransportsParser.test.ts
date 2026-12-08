@@ -88,7 +88,6 @@ describe('transportDetails user workbench tree classification', () => {
     '', '<tm:root xmlns:tm="http://www.sap.com/cts/transportorganizer"/>',
     DIRECT_WORKBENCH_TREE_XML.replace(/tm:workbench/g, 'tm:customizing'),
     DIRECT_WORKBENCH_TREE_XML.replace('http://www.sap.com/cts/transportorganizer', 'urn:unknown'),
-    DIRECT_WORKBENCH_TREE_XML.replace('http://www.sap.com/cts/transportorganizer', 'http://www.sap.com/cts/adt/tm'),
     DIRECT_WORKBENCH_TREE_XML.replace(/tm:root/g, 'tm:wrapper'),
     DIRECT_WORKBENCH_TREE_XML.replace('tm:status="D"', 'tm:unknown="D"'),
     DIRECT_WORKBENCH_TREE_XML.replace('</tm:workbench>', ''),
@@ -108,6 +107,16 @@ describe('transportDetails user workbench tree classification', () => {
       { number: 'DEVK900001', status: 'D', type: 'K', released: false },
       { number: 'DEVK900001', status: 'R', type: 'K', released: true }
     ]);
+  });
+
+  it.each([DIRECT_WORKBENCH_TREE_XML, TARGET_WORKBENCH_TREE_XML])('accepts the ED1 7.51 cts/adt/tm namespace variant %#', async xml => {
+    const details = await parseDetails(xml.replace('http://www.sap.com/cts/transportorganizer', 'http://www.sap.com/cts/adt/tm'));
+    expect(details.detailsResponse).toMatchObject({
+      shape: 'USER_WORKBENCH_TREE',
+      requestedNumber: 'DEVK900001',
+      matchingRequests: [{ number: 'DEVK900001', status: 'D', type: 'K', released: false }]
+    });
+    expect(details).not.toHaveProperty('tm:status');
   });
 });
 

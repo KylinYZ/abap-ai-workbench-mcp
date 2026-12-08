@@ -35,9 +35,21 @@ export async function readCreationPackageIdentity(
       const repositoryEntry = packageRows.values[0]
       const masterSystem = column(repositoryEntry, 'SRCSYSTEM')
       const languageKey = column(repositoryEntry, 'MASTERLANG')
+      const projectedLanguage = projectedColumnValue(repositoryEntry, 'MASTERLANG')
       if (packageRows.values.length !== 1 || column(repositoryEntry, 'PGMID') !== 'R3TR'
         || column(repositoryEntry, 'OBJECT') !== 'DEVC' || column(repositoryEntry, 'OBJ_NAME') !== packageName
-        || !/^[A-Z0-9]{3}$/.test(masterSystem) || !/^[A-Z0-9]$/.test(languageKey)) {
+        || !/^[A-Z0-9]{3}$/.test(masterSystem)) {
+        throw incompletePackageIdentity()
+      }
+      if (languageKey === '') {
+        const languageInitial = typeof projectedLanguage === 'string'
+          || (projectedLanguage == null && packageRows.columns?.some(({ name }) => columnNameMatches(name, 'MASTERLANG')))
+        if (!languageInitial) throw incompletePackageIdentity()
+        const configuredLanguage = configuredSapLanguage()
+        if (!configuredLanguage) throw incompletePackageIdentity()
+        return { name: packageName, language: configuredLanguage, masterLanguage: configuredLanguage, masterSystem, responsible: sapUser }
+      }
+      if (!/^[A-Z0-9]$/.test(languageKey)) {
         throw incompletePackageIdentity()
       }
       const languageRows = await query(`SELECT spras, laiso FROM t002 WHERE spras = '${languageKey}'`, 2, false)
@@ -51,10 +63,23 @@ export async function readCreationPackageIdentity(
   })
 }
 
+function configuredSapLanguage(): string | undefined {
+  const language = process.env.SAP_LANGUAGE?.trim().toUpperCase()
+  return /^[A-Z]{2}$/.test(language ?? '') ? language : undefined
+}
+
 function column(row: unknown, name: string): string {
-  if (!row || typeof row !== 'object') return ''
-  const entry = Object.entries(row).find(([key]) => key.toUpperCase().split(/[.~]/).pop() === name)
-  return typeof entry?.[1] === 'string' ? entry[1].trim().toUpperCase() : ''
+  const value = projectedColumnValue(row, name)
+  return typeof value === 'string' ? value.trim().toUpperCase() : ''
+}
+
+function projectedColumnValue(row: unknown, name: string): unknown {
+  if (!row || typeof row !== 'object') return undefined
+  return Object.entries(row).find(([key]) => columnNameMatches(key, name))?.[1]
+}
+
+function columnNameMatches(key: string, name: string): boolean {
+  return key.toUpperCase().split(/[.~]/).pop() === name
 }
 
 function incompletePackageIdentity(): SafeAbapError {

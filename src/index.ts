@@ -515,6 +515,9 @@ export class AbapAdtServer extends Server {
     // ADT 会话；仅 DEV + development-workbench（policy 门控）。
     const bridgeTarget = createGitBridgeTarget(sapUrl, sapClient, sapUser, sapPassword);
     this.gitBridgeHandlers = new GitBridgeHandlers(bridgeTarget);
+    const knownBasisRelease = async () => resolveConfiguredBasisRelease(process.env.SAP_MCP_BASIS_RELEASE)
+      ?? this.basisReleaseProbeResult?.value;
+    const spoolJobClient = createSpoolJobClient(bindSpoolJobQueryRunner(readClient), knownBasisRelease);
     // 报表执行面（report.run/async/variants 收编，2026-10-07 所有者放开）：
     // variants=纯 ADT SQL（readClient）；runReport=桥 report 域（同 git 桥目标）；
     // submitReportJob=受控执行核包装 JOB_OPEN/SUBMIT/JOB_CLOSE（写域主会话）。
@@ -523,7 +526,7 @@ export class AbapAdtServer extends Server {
       createReportJobClient(
         createExecuteAbapClient(this.adtClient.httpClient),
         async (sql, rowLimit) => (await readClient.runQuery(sql, rowLimit, true)) ?? { values: [] },
-        createSpoolJobClient(bindSpoolJobQueryRunner(readClient)),
+        spoolJobClient,
         this.sessionResilience.statelessReads ? this.executionGate.run.bind(this.executionGate) : undefined,
         this.sessionResilience.statelessReads ? this.readExecutionGate.run.bind(this.readExecutionGate) : undefined
       ),
@@ -534,7 +537,7 @@ export class AbapAdtServer extends Server {
     // analyzeLint（analysis.lint 收编，2026-10-10）：本地 abaplint 引擎（@abaplint/core），
     // 纯客户端执行——无 SAP 交互，全角色/全环境可见
     this.analyzeLintHandlers = new AnalyzeLintHandlers();
-    this.applicationLogHandlers = new ApplicationLogHandlers(createApplicationLogClient(readClient.httpClient));
+    this.applicationLogHandlers = new ApplicationLogHandlers(createApplicationLogClient(readClient.httpClient, knownBasisRelease));
     this.crossReferenceHandlers = new CrossReferenceHandlers(
       createCrossReferenceClient(bindRunSqlToAdtQuery(readClient))
     );
@@ -548,7 +551,7 @@ export class AbapAdtServer extends Server {
     // SPOOL/后台作业只读二工具（diagnostics.spool-jobs 只读子集）：自由 SQL 通道
     // 查询 TSP01/TST01/TBTCP/TBTCO（与 getCallees 的 bindRunSqlToAdtQuery 同底座，
     // decode=true，补零标识依赖解码），逐次查询传入各自行数限额。
-    this.spoolJobHandlers = new SpoolJobHandlers(createSpoolJobClient(bindSpoolJobQueryRunner(readClient)));
+    this.spoolJobHandlers = new SpoolJobHandlers(spoolJobClient);
     // AMDP 调试可用性探测（debug.amdp-adt 的 discovery 前置）：无状态只读 GET，
     // 复用 readClient 会话（discovery 不受 AMDP 调试的会话保持约束）。
     this.amdpDiscoveryHandlers = new AmdpDiscoveryHandlers(createAmdpDiscoveryClient(readClient.httpClient));

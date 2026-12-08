@@ -1,3 +1,4 @@
+import { AdtErrorException } from '../adt/AdtException'
 import type { AbapObjectStructure, ControlledSourceObjectKind, SearchResult } from '../adt/index.js'
 import { SourceObjectCreationAdapter } from '../safe/adapters/SourceObjectCreationAdapter'
 import type { ControlledCreationAdtClient } from '../safe/adapters/controlledCreationTools'
@@ -150,6 +151,25 @@ function plan(prepared: PreparedRepositoryCreation): RepositoryCreationPlan {
 }
 
 describe('CDS SourceObjectCreationAdapter', () => {
+  it('falls back to the configured language when a 751 package has an empty master language', async () => {
+    const originalLanguage = process.env.SAP_LANGUAGE
+    process.env.SAP_LANGUAGE = 'ZH'
+    try {
+      const testCase = cases[0]
+      const client = clientFor(testCase)
+      client.readControlledPackage.mockRejectedValue(new AdtErrorException(404, {}, '', 'Resource not found'))
+      ;(client.runQuery as jest.Mock) = jest.fn()
+        .mockResolvedValueOnce({ columns: [], values: [{ PGMID: 'R3TR', OBJECT: 'DEVC', OBJ_NAME: 'Z001', SRCSYSTEM: 'Q21', MASTERLANG: '' }] })
+      const adapter = new SourceObjectCreationAdapter(testCase.kind, client, policy)
+      const prepared = await adapter.prepare({ ...request(testCase) }, { systemRole: 'DEV', toolProfile: 'development', basisRelease: 751 })
+      expect((prepared.payload as Record<string, unknown>).input).toMatchObject({ language: 'ZH', masterLanguage: 'ZH', masterSystem: 'Q21' })
+      expect(client.runQuery).toHaveBeenCalledTimes(1)
+    } finally {
+      if (originalLanguage === undefined) delete process.env.SAP_LANGUAGE
+      else process.env.SAP_LANGUAGE = originalLanguage
+    }
+  })
+
   it('uses the 751 CDS main subresource and verifies the active source even without a source link on the shell', async () => {
     const dataDefinition = cases[0]
     const source = "@AbapCatalog.sqlViewName: 'ZMCPSQLVIEW'\ndefine view ZI_MCP_TEST as select from t000 { key mandt }\n"

@@ -2,6 +2,7 @@ import { DataElementCreationAdapter, DomainCreationAdapter } from '../safe/adapt
 import type { ControlledCreationAdtClient } from '../safe/adapters/controlledCreationTools'
 import type { PreparedRepositoryCreation, RepositoryCreationPlan } from '../safe/repositoryCreationTypes'
 import { SafetyPolicy } from '../safe/SafetyPolicy'
+import { AdtErrorException } from '../adt/AdtException'
 import type { AdtHTTP } from '../adt/AdtHTTP'
 import { setDataElementProperties } from '../adt/api/objectcontents'
 
@@ -54,6 +55,27 @@ const dataElementProperties = {
 }
 
 describe('DdicPrimitiveCreationAdapter', () => {
+  it('falls back to the configured language when a 751 package has an empty master language', async () => {
+    const originalLanguage = process.env.SAP_LANGUAGE
+    process.env.SAP_LANGUAGE = 'ZH'
+    try {
+      const value = configured()
+      value.readControlledPackage.mockRejectedValue(new AdtErrorException(404, {}, '', 'Resource not found'))
+      ;(value.runQuery as jest.Mock) = jest.fn()
+        .mockResolvedValueOnce({ columns: [], values: [{ PGMID: 'R3TR', OBJECT: 'DEVC', OBJ_NAME: 'Z001', SRCSYSTEM: 'Q21', MASTERLANG: '' }] })
+      const adapter = new DomainCreationAdapter(value, policy)
+      const prepared = await adapter.prepare({
+        objectKind: 'DDIC_DOMAIN', name: 'ZDOMAIN', description: 'Domain', packageName: 'Z001',
+        transportRequest: 'S4HK900009', properties: domainProperties
+      }, { systemRole: 'DEV', toolProfile: 'development', basisRelease: 751 })
+      expect((prepared.payload as Record<string, unknown>).metadata).toMatchObject({ language: 'ZH', masterLanguage: 'ZH', masterSystem: 'Q21' })
+      expect(value.runQuery).toHaveBeenCalledTimes(1)
+    } finally {
+      if (originalLanguage === undefined) delete process.env.SAP_LANGUAGE
+      else process.env.SAP_LANGUAGE = originalLanguage
+    }
+  })
+
   it.each([
     [751, 'application/vnd.sap.adt.dataelements.v1+xml'], [752, 'application/*'], [undefined, 'application/*']
   ])('uses the expected data-element wire format on BASIS %s', async (basisRelease, contentType) => {

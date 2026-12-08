@@ -370,6 +370,116 @@ describe('SAP_BASIS 7.51 SQL compatibility', () => {
     expect(unfiltered.calls[1].sql).toContain("IN ( '0000000043', '0000000042' )");
     expect(unfiltered.calls[1].sql).not.toMatch(/[\r\n]/);
   });
+
+  it('keeps modern default behavior unchanged and enables 751 compatibility only for basisRelease 751', async () => {
+    const runner = runnerRouter({ tbtco: [TBCO_ROW], tbtcp: [] });
+    await listJobs(runner, { user: 'DEVUSER' });
+    expect(sqlAt(runner, 0)).toContain('\nWHERE');
+
+    const legacyRunner = runnerRouter({ tbtco: [TBCO_ROW], tbtcp: [] });
+    await listJobs(legacyRunner, {}, 751);
+    expect(sqlAt(legacyRunner, 0)).not.toMatch(/[\r\n]/);
+    expect(sqlAt(legacyRunner, 0)).toContain('ORDER BY strtdate DESCENDING, strttime DESCENDING');
+    expect(sqlAt(legacyRunner, 0).length).toBeLessThanOrEqual(250);
+  });
+
+  it('reads and enriches all 50 default jobs across the legacy SQL length boundary', async () => {
+    const rows = Array.from({ length: 50 }, (_, index) => ({
+      ...TBCO_ROW, JOBNAME: `JOB_${index}_${'X'.repeat(index % 24)}`, JOBCOUNT: String(index).padStart(8, '0')
+    }));
+    const runner = jest.fn(async (sql: string, limit: number) => {
+      if (sql.length > 255 || /[\r\n]/.test(sql)) throw Object.assign(new Error('Datapreview rejected SQL'), { status: 400 });
+      if (sql.includes('FROM tbtco')) return rows.slice(0, limit);
+      return [...sql.matchAll(/jobname = '([^']+)' AND jobcount = '([^']+)'/g)].map(([, name, count]) => ({
+        JOBNAME: name, JOBCOUNT: count, STEPCOUNT: '0001', PROGNAME: 'ZPROG'
+      }));
+    });
+    const result = await listJobs(runner, {}, 751);
+    expect(result.count).toBe(50);
+    expect(new Set(result.jobs.map(job => job.count))).toEqual(new Set(rows.map(row => row.JOBCOUNT)));
+    expect(result.jobs.every(job => job.steps?.[0]?.program === 'ZPROG' && job.statusText === 'finished'
+      && typeof job.durationSeconds === 'number')).toBe(true);
+    expect(runner.mock.calls.every(([sql]) => sql.length <= 250 && !/[\r\n]/.test(sql))).toBe(true);
+  });
+
+  it('retries a legacy ordered HTTP 400 once without ordering and reports limited selection', async () => {
+    const runner = jest.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('Statement rejected'), { status: 400 }))
+      .mockResolvedValueOnce([TBCO_ROW])
+      .mockResolvedValueOnce([]);
+    const result = await listJobs(runner, { limit: 1 }, 751);
+    expect(runner.mock.calls[1][0]).toBe(runner.mock.calls[0][0].split(' ORDER BY ')[0]);
+    expect(result.notes.join(' ')).toContain('latest matching selection is not guaranteed');
+  });
+
+  it.each([
+    Object.assign(new Error('No authorization for table'), { status: 400 }),
+    Object.assign(new Error('Bad Request'), { status: 400, localizedMessage: '没有权限' }),
+    Object.assign(new Error('Request timed out'), { code: 'ETIMEDOUT' }),
+    Object.assign(new Error('Connection reset'), { code: 'ECONNRESET' })
+  ])('preserves the first legacy failure when retrying would not fix the query %#', async failure => {
+    const runner = jest.fn().mockRejectedValue(failure);
+    await expect(listJobs(runner, {}, 751)).rejects.toMatchObject({ diagnostic: { stage: 'jobs-main', category: 'QUERY_FAILED' } });
+    expect(runner).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses exact key/detail queries when filtered full projection exceeds the 751 wire limit', async () => {
+    const runner = jest.fn(async (sql: string) => {
+      if (sql.length > 250 || /[\r\n]/.test(sql)) throw Object.assign(new Error('SQL rejected'), { status: 400 });
+    if (sql.includes('FROM tbtco') && sql.includes('jobclass')) {
+        return [{ ...TBCO_ROW, JOBNAME: 'JOB_A', JOBCOUNT: '00000001' }];
+      }
+      if (sql.includes('FROM tbtco')) {
+        return [{ JOBNAME: 'JOB_A', JOBCOUNT: '00000001', STRTDATE: '20260917', STRTTIME: '070005', SDLDATE: '20260917', SDLTIME: '070000' }];
+      }
+      return [];
+    }) as unknown as SpoolJobQueryRunner & jest.Mock;
+    const result = await listJobs(runner, { user: 'DEVUSER', status: 'F', from: '2026-09-17', to: '2026-09-17' }, 751);
+    const calls = runner.mock.calls.map(call => call[0] as string);
+    expect(calls[0]).toContain('SELECT jobname, jobcount, strtdate, strttime, sdldate, sdltime FROM tbtco');
+    expect(calls[0]).toContain("sdluname = 'DEVUSER' AND status IN ( 'F' ) AND sdldate >= '20260917' AND sdldate <= '20260917'");
+    expect(calls[1]).toContain("WHERE ( jobname = 'JOB_A' AND jobcount = '00000001' )");
+    expect(calls[1]).not.toContain('ORDER BY');
+    expect(calls.every(sql => sql.length <= 250 && !/[\r\n]/.test(sql))).toBe(true);
+    expect(result.jobs[0]).toMatchObject({ name: 'JOB_A', count: '00000001', statusText: 'finished' });
+  });
+
+  it('dynamically batches program-filtered main queries and step enrichment by transmitted SQL length', async () => {
+    const longNames = Array.from({ length: 9 }, (_, index) => `LONG_JOB_${index}_${'X'.repeat(49)}`);
+    const programKeys = longNames.map((name, index) => ({ JOBNAME: name, JOBCOUNT: String(index).padStart(8, '0') }));
+    const runner = jest.fn(async (sql: string) => {
+      if (sql.length > 250 || /[\r\n]/.test(sql)) throw Object.assign(new Error('SQL rejected'), { status: 400 });
+      if (sql.startsWith('SELECT jobname, jobcount FROM tbtcp')) return programKeys;
+      const keys = [...sql.matchAll(/jobname = '([^']+)' AND jobcount = '([^']+)'/g)];
+      if (sql.includes('FROM tbtco')) return keys.map(([, name, count]) => ({ ...TBCO_ROW, JOBNAME: name, JOBCOUNT: count }));
+      return keys.flatMap(([, name, count]) => [1, 2].map(step => ({ JOBNAME: name, JOBCOUNT: count, STEPCOUNT: String(step), PROGNAME: 'ZPROG' })));
+    }) as unknown as SpoolJobQueryRunner & jest.Mock;
+    const result = await listJobs(runner, { program: 'ZPROG', user: 'DEVUSER', status: 'F' }, 751);
+    const calls = runner.mock.calls.map(call => call[0] as string);
+    expect(calls[0]).toContain('SELECT jobname, jobcount FROM tbtcp');
+    const mainCalls = calls.filter(sql => sql.includes('FROM tbtco'));
+    expect(mainCalls.length).toBeGreaterThan(1);
+    expect(mainCalls.filter(sql => sql.includes("sdluname = 'DEVUSER'"))).toHaveLength(9);
+    for (const sql of calls) {
+      expect(sql.length).toBeLessThanOrEqual(250);
+      expect(sql).not.toMatch(/[\r\n]/);
+    }
+    expect(result.jobs).toHaveLength(9);
+    expect(result.jobs.every(job => job.steps?.length === 2)).toBe(true);
+  });
+
+  it('fails safe when a single filtered key query cannot fit the 751 wire limit', async () => {
+    const names = Array.from({ length: 9 }, (_, index) => `LONG_JOB_${index}_${'X'.repeat(25)}`);
+    const runner = jest.fn(async (sql: string) => {
+      if (sql.length > 250 || /[\r\n]/.test(sql)) throw Object.assign(new Error('SQL rejected'), { status: 400 });
+      if (sql.startsWith('SELECT jobname, jobcount FROM tbtcp')) {
+        return names.map((name, index) => ({ JOBNAME: name, JOBCOUNT: String(index).padStart(8, '0') }));
+      }
+      return [];
+    }) as unknown as SpoolJobQueryRunner & jest.Mock;
+    await expect(listJobs(runner, { program: 'ZPROG', user: 'DEVUSER', status: 'F', from: '2026-09-17', to: '2026-09-17' }, 751))
+      .rejects.toThrow(/exceeds the 250-character/);
+  });
 });
 
 /* ==========================================================================
@@ -391,6 +501,17 @@ describe('binding and guards', () => {
     expect(jobs.count).toBe(1);
     const spools = await client.listSpoolRequests({ limit: 5 });
     expect(spools.requests).toEqual([]);
+  });
+
+  it('createSpoolJobClient resolves basis release lazily for listJobs only', async () => {
+    const resolveBasisRelease = jest.fn(async () => 751);
+    const runner = runnerRouter({ tbtco: [TBCO_ROW], tbtcp: [], tsp01: [] });
+    const client = createSpoolJobClient(runner, resolveBasisRelease);
+    await client.listJobs({});
+    expect(resolveBasisRelease).toHaveBeenCalledTimes(1);
+    expect(sqlAt(runner, 0)).not.toMatch(/[\r\n]/);
+    await client.listSpoolRequests({ owner: 'DEVUSER', limit: 1 });
+    expect(resolveBasisRelease).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the repository-name guard in place for name inputs', () => {

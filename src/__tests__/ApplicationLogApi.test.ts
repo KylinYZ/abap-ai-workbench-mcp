@@ -289,6 +289,66 @@ describe('ApplicationLogApi readApplicationLog (read-only BAL log headers)', () 
     expect(client.request).toHaveBeenCalledTimes(1);
   });
 
+  it('retries a folded HTTP 400 on BASIS 751 with the original single-line SQL', async () => {
+    const client = http(TWO_ROWS_XML);
+    (client.request as jest.Mock).mockRejectedValueOnce(
+      Object.assign(new Error('Datapreview rejected the folded statement'), { status: 400 })
+    );
+    const result = await readApplicationLog(client, {
+      externalId: 'X'.repeat(55)
+    }, 751);
+
+    const calls = (client.request as jest.Mock).mock.calls;
+    expect(calls).toHaveLength(2);
+    expect(String(calls[0][1].body)).toContain('\n');
+    expect(calls[1][1].body).toBe(flattenSql(calls[0][1].body));
+    expect(calls[1][1].body).not.toMatch(/[\r\n]/);
+    expect(calls[1][1].body.length).toBeLessThanOrEqual(255);
+    expect(calls[1][1].qs).toEqual({ rowNumber: 100 });
+    expect(result.entries).toHaveLength(2);
+  });
+
+  it.each([
+    [757, { status: 400 }, 'Datapreview rejected the statement'],
+    [undefined, { status: 400 }, 'Datapreview rejected the statement'],
+    [751, { status: 401 }, 'Authentication failed'],
+    [751, { status: 403 }, 'Forbidden'],
+    [751, { status: 400 }, 'No authorization for table'],
+    [751, { status: 400 }, 'CSRF token validation failed'],
+    [751, { status: 500 }, 'Server failure'],
+    [751, { code: 'ETIMEDOUT' }, 'Request timeout'],
+    [751, { code: 'ECONNRESET' }, 'Connection reset'],
+    [751, { code: 'ERR_CANCELED' }, 'Request cancelled']
+  ] as const)('keeps the original failed call at BASIS %s (%p, %s)', async (release, fields, message) => {
+    const client = http(TWO_ROWS_XML);
+    (client.request as jest.Mock).mockRejectedValueOnce(Object.assign(new Error(message), fields));
+    await expect(readApplicationLog(client, { externalId: 'X'.repeat(55) }, release))
+      .rejects.toMatchObject({ diagnostic: { stage: 'application-log-headers', category: 'QUERY_FAILED' } });
+    expect(client.request).toHaveBeenCalledTimes(1);
+    expect((client.request as jest.Mock).mock.calls[0][1].body).toContain('\n');
+  });
+
+  it('keeps sanitized diagnostics when both folded and single-line queries fail', async () => {
+    const client = { request: jest.fn().mockRejectedValueOnce(
+      Object.assign(new Error('Datapreview rejected the folded statement'), { status: 400 })
+    ).mockRejectedValueOnce(
+      Object.assign(new Error('SELECT secret FROM balhdr password=secret'), { status: 500 })
+    ) } as unknown as AdtHTTP;
+    await expect(readApplicationLog(client, {
+      externalId: 'X'.repeat(55)
+    }, 751)).rejects.toMatchObject({
+      message: 'datapreview failed at application-log-headers (QUERY_FAILED).',
+      diagnostic: {
+        stage: 'application-log-headers',
+        endpoint: '/sap/bc/adt/datapreview/freestyle',
+        category: 'QUERY_FAILED',
+        httpStatus: 500
+      }
+    });
+    expect(client.request).toHaveBeenCalledTimes(2);
+    expect(String((client.request as jest.Mock).mock.calls[1][1].body)).not.toMatch(/[\r\n]/);
+  });
+
   it('retries a recognized parser rejection with a single-line wire body and identical literals, ordering and row cap', async () => {
     const client = http(TWO_ROWS_XML);
     (client.request as jest.Mock).mockRejectedValueOnce(new Error('"OR" is not allowed here. "." is expected.'));
