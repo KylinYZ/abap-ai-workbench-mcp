@@ -19,6 +19,7 @@ describe('tiered execution gate (read/write slots + read domain isolation)', () 
     expect(selector('searchObject')).toBe(readGate);
     expect(selector('runQuery')).toBe(readGate);
     expect(selector('getObjectSource')).toBe(readGate);
+    expect(selector('inspectAbapObject')).toBe(readGate);
     // 写类 → 写槽
     expect(selector('setObjectSource')).toBe(writeGate);
     expect(selector('lockObject')).toBe(writeGate);

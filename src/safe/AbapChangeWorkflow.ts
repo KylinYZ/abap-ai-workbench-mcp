@@ -1,5 +1,6 @@
 import { performance } from 'perf_hooks';
 import type { SyntaxCheckResult } from '../adt/index.js';
+import { sourceCache } from '../lib/sourceCache.js';
 import { summarizeActivation } from './ActivationDiagnostics.js';
 import { AbapObjectResolver } from './AbapObjectResolver.js';
 import type { AuditEvent } from './AuditLogger.js';
@@ -67,7 +68,9 @@ export class AbapChangeWorkflow {
     private readonly resolver: AbapObjectResolver,
     private readonly policy: SafetyPolicy,
     private readonly plans: ChangePlanStore,
-    private readonly audit: AuditSink
+    private readonly audit: AuditSink,
+    private readonly readClient: SafeAdtClient = client,
+    private readonly readResolver: AbapObjectResolver = resolver
   ) {}
 
   async inspect(
@@ -78,8 +81,14 @@ export class AbapChangeWorkflow {
     this.policy.assertReadAllowed(objectName);
     const startLine = inspectPageValue(page.startLine, 'startLine', 10_000_000) ?? 1;
     const maxLines = inspectPageValue(page.maxLines, 'maxLines', 1_000);
-    const object = await this.resolver.resolve(objectType, objectName, page.classInclude);
-    const fullSource = await this.client.getObjectSource(object.sourceUrl);
+    const object = await this.readResolver.resolve(objectType, objectName, page.classInclude);
+    const hasPaging = page.startLine !== undefined || page.maxLines !== undefined;
+    let fullSource = hasPaging ? sourceCache.get(object.sourceUrl) : undefined;
+    if (fullSource === undefined) {
+      const cacheGeneration = sourceCache.generation;
+      fullSource = await this.readClient.getObjectSource(object.sourceUrl);
+      sourceCache.set(object.sourceUrl, fullSource, cacheGeneration);
+    }
     const lines = splitSourceLines(fullSource);
     const totalLines = lines.length;
     if (startLine > totalLines) {
@@ -90,7 +99,6 @@ export class AbapChangeWorkflow {
       );
     }
 
-    const hasPaging = page.startLine !== undefined || page.maxLines !== undefined;
     if (!hasPaging) {
       return {
         status: 'success',
@@ -126,6 +134,7 @@ export class AbapChangeWorkflow {
 
     const object = await this.resolver.resolve(input.objectType, input.objectName, input.classInclude);
     const transportValidation = await this.validateTransport(object, transportRequest);
+    // Write-chain baselines and verification require live reads on the write session.
     const originalSource = await this.client.getObjectSource(object.sourceUrl);
     const originalHash = sourceHash(originalSource);
     const targetSource = input.newSource !== undefined
@@ -247,6 +256,7 @@ export class AbapChangeWorkflow {
           sourceWritten = true;
           plan.executionPhase = undefined;
         } finally {
+          sourceCache.delete(plan.object.sourceUrl);
           if (!sourceWritten) plan.executionPhase = 'OUTCOME_UNKNOWN';
         }
       } catch (error) {
@@ -331,12 +341,16 @@ export class AbapChangeWorkflow {
             await this.recordStage(plan, 'ROLLBACK_OBJECT_LOCKED', true, undefined, false);
           }
 
-          await this.client.setObjectSource(
-            plan.object.sourceUrl,
-            plan.originalSource,
-            lockHandle as string,
-            plan.transportRequest
-          );
+          try {
+            await this.client.setObjectSource(
+              plan.object.sourceUrl,
+              plan.originalSource,
+              lockHandle as string,
+              plan.transportRequest
+            );
+          } finally {
+            sourceCache.delete(plan.object.sourceUrl);
+          }
           await this.recordStage(plan, 'ROLLBACK_SOURCE_RESTORED', true, undefined, false);
 
           try {
@@ -399,6 +413,10 @@ export class AbapChangeWorkflow {
             };
           }
         }
+      }
+      if (sourceWritten || plan.executionPhase === 'OUTCOME_UNKNOWN') {
+        // A concurrent read may have cached the old active source before activation.
+        sourceCache.delete(plan.object.sourceUrl);
       }
     }
 

@@ -1,5 +1,8 @@
 import { AbapAdtServer } from '../index';
+import type { ADTClient } from '../adt/index.js';
 import { createGitBridgeTarget } from '../handlers/GitBridgeHandlers';
+import { sourceCache } from '../lib/sourceCache';
+import { RfcConnectionPool } from '../rfc/pool';
 import {
   CONTROLLED_ADVANCED_MUTATION_TOOL_NAMES,
   RAW_ADVANCED_MUTATION_TOOL_NAMES,
@@ -26,6 +29,9 @@ function configureServer(role: string, profile: string, overrides: NodeJS.Proces
 }
 
 describe('tool catalog integrity and raw advanced role policy', () => {
+  beforeEach(() => sourceCache.clear());
+  afterEach(() => sourceCache.clear());
+
   afterAll(() => {
     process.env = originalEnvironment;
   });
@@ -174,12 +180,17 @@ describe('tool catalog integrity and raw advanced role policy', () => {
     else process.env.SAP_MCP_AUDIT_PATH = previousAuditPath;
     const workflow = server.safeAbapHandlers.workflow;
     jest.spyOn(server.objectHandlers.readDomain, 'searchObject').mockResolvedValue([{ name: 'ZTEST' }]);
-    jest.spyOn(workflow.resolver, 'resolve').mockResolvedValue({
+    const resolved = {
       objectType: 'PROGRAM', objectName: 'ZTEST', packageName: 'ZPKG',
       sourceUrl: '/sap/bc/adt/programs/programs/ztest/source/main',
       activationUrl: '/sap/bc/adt/programs/programs/ztest'
-    });
+    };
+    jest.spyOn(workflow.resolver, 'resolve').mockResolvedValue(resolved);
     jest.spyOn(workflow.client, 'getObjectSource').mockResolvedValue('REPORT ztest.');
+    if (workflow.readResolver !== workflow.resolver) {
+      jest.spyOn(workflow.readResolver, 'resolve').mockResolvedValue(resolved);
+      jest.spyOn(workflow.readClient, 'getObjectSource').mockResolvedValue('REPORT ztest.');
+    }
     jest.spyOn(workflow.client, 'transportInfo').mockResolvedValue({ DEVCLASS: 'ZPKG', TRANSPORTS: [{ TRKORR: 'DEVK900001' }] });
     jest.spyOn(workflow.client, 'transportDetails').mockResolvedValue({ 'tm:status': 'D' });
     jest.spyOn(workflow.client, 'syntaxCheck').mockResolvedValue([]);
@@ -207,17 +218,64 @@ describe('tool catalog integrity and raw advanced role policy', () => {
     expect(target.authorization).toBe(`Basic ${Buffer.from('TEST_USER:fixture-secret').toString('base64')}`);
   });
 
-  it('serializes reads and writes when the separate read session is disabled', () => {
+  it.each(['true', 'false'])('uses the configured client and gate for inspectAbapObject with stateless reads %s', async stateless => {
     const previous = process.env.SAP_MCP_STATELESS_READS;
-    process.env.SAP_MCP_STATELESS_READS = 'false';
     try {
-      const server = configureServer('DEV', 'focused') as any;
-      expect(server.gateSelector('previewAbapChange')).toBeDefined();
-      expect(server.gateSelector('getObjectSource')).toBe(server.gateSelector('previewAbapChange'));
+      const server = configureServer('DEV', 'focused', { SAP_MCP_STATELESS_READS: stateless }) as any;
+      const primary: ADTClient = server.adtClient;
+      const useClone = stateless === 'true';
+      const client = useClone ? primary.statelessClone : primary;
+      const gate = server.readExecutionGate;
+      const workflow = server.safeAbapHandlers.workflow;
+      expect(workflow.readClient).toBe(client);
+      expect(workflow.readResolver.client).toBe(client);
+      expect(workflow.readResolver === workflow.resolver).toBe(!useClone);
+      expect(gate === server.executionGate).toBe(!useClone);
+      expect(server.gateSelector('inspectAbapObject')).toBe(gate);
+      expect(server.gateSelector('previewAbapChange')).toBe(server.executionGate);
+      const run = jest.spyOn(gate, 'run');
+      const objectUrl = '/sap/bc/adt/programs/programs/ztest';
+      const sourceUrl = `${objectUrl}/source/main`;
+      const source = 'REPORT ztest.';
+      const search = jest.spyOn(client, 'searchObject').mockResolvedValue([{
+        'adtcore:name': 'ZTEST', 'adtcore:type': 'PROG/P', 'adtcore:uri': objectUrl
+      }]);
+      const structure = jest.spyOn(client, 'objectStructure').mockResolvedValue({
+        objectUrl,
+        metaData: {
+          'abapsource:sourceUri': 'source/main',
+          'adtcore:changedAt': 0, 'adtcore:changedBy': 'TEST_USER', 'adtcore:createdAt': 0,
+          'adtcore:language': 'EN', 'adtcore:name': 'ZTEST', 'adtcore:responsible': 'TEST_USER',
+          'adtcore:type': 'PROG/P', 'adtcore:version': 'active'
+        },
+        links: []
+      });
+      const getSource = jest.spyOn(client, 'getObjectSource').mockResolvedValue(source);
+      if (useClone) {
+        jest.spyOn(primary, 'searchObject').mockRejectedValue(new Error('Unexpected write-session search'));
+        jest.spyOn(primary, 'getObjectSource').mockRejectedValue(new Error('Unexpected write-session source read'));
+      }
+
+      const result = await server.executeToolRequest({
+        name: 'inspectAbapObject', arguments: { objectType: 'PROGRAM', objectName: 'ZTEST' }
+      });
+      expect(JSON.parse(result.content[0].text)).toMatchObject({ status: 'success', source });
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(search).toHaveBeenCalledWith('ZTEST', undefined, 50);
+      expect(structure).toHaveBeenCalledWith(objectUrl, 'active');
+      expect(getSource).toHaveBeenCalledWith(sourceUrl);
     } finally {
       if (previous === undefined) delete process.env.SAP_MCP_STATELESS_READS;
       else process.env.SAP_MCP_STATELESS_READS = previous;
     }
+  });
+
+  it('wires RFC probes to a lazy connection pool without an interval timer', () => {
+    const server = configureServer('DEV', 'focused') as any;
+    const pool = server.rfcProbeHandlers.pool;
+    expect(pool).toBeInstanceOf(RfcConnectionPool);
+    expect(pool.stats()).toEqual({ total: 0, idle: 0, busy: 0 });
+    expect(pool.autoTickTimer).toBeUndefined();
   });
 
   it('keeps healthcheck local and shares an in-flight BASIS probe', async () => {
@@ -384,6 +442,27 @@ describe('tool catalog integrity and raw advanced role policy', () => {
     await expect((server as any).dispatchTool('listRepositoryObjectCreationCapabilities', {}))
       .rejects.toMatchObject({ code: 'POLICY_DENIED' });
     expect(handle).not.toHaveBeenCalled();
+  });
+
+  it.each(['QAS', 'PRD', '', 'UNKNOWN'])('hides and rejects ABAP change and creation chains for role %p', async role => {
+    const chainTools = [
+      'previewAbapChange', 'applyAbapChange', 'getAbapChangeStatus',
+      'previewAbapObjectCreation', 'applyAbapObjectCreation', 'getAbapObjectCreationStatus'
+    ];
+    for (const profile of [
+      'focused', 'safe', 'development', 'development-workbench', 'legacy-full',
+      'diagnostic-readonly', 'business-readonly', 'operations-readonly'
+    ]) {
+      const server = configureServer(role, profile);
+      const handle = jest.spyOn((server as any).safeAbapHandlers, 'handle');
+      const catalog = server.getConfiguredToolCatalog();
+      for (const name of chainTools) {
+        expect(catalog.some(tool => tool.name === name)).toBe(false);
+        await expect((server as any).dispatchTool(name, {}))
+          .rejects.toMatchObject({ code: 'POLICY_DENIED', stage: 'policy' });
+      }
+      expect(handle).not.toHaveBeenCalled();
+    }
   });
 
   it('exposes the controlled repository import chain only in DEV development profiles', () => {

@@ -194,16 +194,21 @@ export async function analyzeLint(input: LintInput): Promise<LintResult> {
     return findings;
   })();
 
+  let timeoutHandle: NodeJS.Timeout | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
-    setTimeout(() => reject(new McpError(ErrorCode.InternalError, `analyzeLint: analysis timed out after ${LINT_TIMEOUT_MS}ms.`)), LINT_TIMEOUT_MS);
+    timeoutHandle = setTimeout(() => reject(new McpError(ErrorCode.InternalError, `analyzeLint: analysis timed out after ${LINT_TIMEOUT_MS}ms.`)), LINT_TIMEOUT_MS);
+    timeoutHandle.unref?.();
   });
 
   let findings: LintFinding[];
   try {
+    // The race observes lint rejections even when the timeout settles first.
     findings = await Promise.race([lintPromise, timeoutPromise]);
   } catch (error) {
     if (error instanceof McpError) throw error;
     throw new McpError(ErrorCode.InternalError, `analyzeLint failed: ${error instanceof Error ? error.message.slice(0, 160) : String(error).slice(0, 160)}`);
+  } finally {
+    if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
   }
 
   const truncated = findings.length > maxFindings;

@@ -115,7 +115,7 @@ export function isClassStructure(
 }
 const convertIncludes = (i: any): ClassInclude => {
   const imeta = xmlNodeAttr(i)
-  const links = i["atom:link"].map(xmlNodeAttr)
+  const links = xmlArray(i, "atom:link").map(xmlNodeAttr)
   return { ...imeta, links }
 }
 

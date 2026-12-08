@@ -77,12 +77,13 @@ export class ObjectSourceHandlers extends BaseHandler {
       const hasPaging = args.startLine !== undefined || args.maxLines !== undefined;
       const cachedSource = hasPaging ? sourceCache.get(args.objectSourceUrl) : undefined;
       const sourceOrigin = cachedSource === undefined ? 'sap' : 'cache';
+      const cacheGeneration = sourceCache.generation;
       const fullSource = cachedSource === undefined
         ? await this.readDomain.getObjectSource(args.objectSourceUrl, args.options)
         : cachedSource;
       // Remember the source so a later syntaxCheckCode on the same URL can reuse
       // it without the caller re-sending it (issue #2).
-      if (sourceOrigin === 'sap') sourceCache.set(args.objectSourceUrl, fullSource);
+      if (sourceOrigin === 'sap') sourceCache.set(args.objectSourceUrl, fullSource, cacheGeneration);
       this.trackRequest(startTime, true);
 
       const lines = fullSource.split('\n');

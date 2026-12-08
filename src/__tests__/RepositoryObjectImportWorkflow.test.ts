@@ -10,6 +10,7 @@ import type { AuditSink } from '../safe/AbapChangeWorkflow';
 import { writeZipStoredEntries } from '../abapgit/zip-reader';
 import * as serialization from '../abapgit/serialization';
 import * as deploymentPlan from '../abapgit/deployment-plan';
+import { sourceCache } from '../lib/sourceCache';
 import { transportEvidenceFixture } from './fixtures/transportEvidence';
 
 /**
@@ -207,6 +208,9 @@ function harness(options?: { initial?: MockObjectMap; ttlMs?: number; now?: () =
 }
 
 describe('RepositoryObjectImportWorkflow', () => {
+  beforeEach(() => sourceCache.clear());
+  afterEach(() => sourceCache.clear());
+
   function compatibilityHarness() {
     const test = harness({ initial: {
       '/sap/bc/adt/programs/programs/zprog': {
@@ -452,17 +456,28 @@ describe('RepositoryObjectImportWorkflow', () => {
   });
 
   it('deploys update objects without shell creation and baselines existing sources', async () => {
+    const objectUrl = '/sap/bc/adt/programs/programs/zprog';
+    const sourceUrl = `${objectUrl}/source/main`;
+    const originalSource = "REPORT zprog.\nWRITE: 'old'.";
     const existing = {
-      '/sap/bc/adt/programs/programs/zprog': {
+      [objectUrl]: {
         adtType: 'PROG/P', activated: true,
-        sources: { '/sap/bc/adt/programs/programs/zprog/source/main': "REPORT zprog.\nWRITE: 'old'." }
+        sources: { [sourceUrl]: originalSource }
       }
     };
     const { workflow, client } = harness({ initial: existing });
+    sourceCache.set(sourceUrl, originalSource);
     const preview = await workflow.preview({ packageName: '$IMPORT', zipBase64: base64Zip(progOnlyZipEntries()) }) as { plan: Record<string, any> };
     expect(preview.plan.objects[0].action).toBe('update');
+    const activate = client.activate.getMockImplementation()!;
+    client.activate.mockImplementationOnce(async (...args) => {
+      expect(sourceCache.get(sourceUrl)).toBeUndefined();
+      sourceCache.set(sourceUrl, originalSource);
+      return activate(...args);
+    });
     const result = await workflow.applyConfirmed(preview.plan.importPlanId) as Record<string, any>;
     expect(result.status).toBe('success');
+    expect(sourceCache.get(sourceUrl)).toBeUndefined();
     expect(client.createImportShell).not.toHaveBeenCalled();
     expect((client.setObjectSource as jest.Mock).mock.calls.some(call =>
       call[0] === '/sap/bc/adt/programs/programs/zprog/source/main' && String(call[1]).includes('hello'))).toBe(true);
@@ -487,9 +502,12 @@ describe('RepositoryObjectImportWorkflow', () => {
 
   it('terminates OUTCOME_UNKNOWN when a source write fails after being sent', async () => {
     const { workflow, injectWriteFailure, client } = harness();
+    const sourceUrl = '/sap/bc/adt/programs/programs/zprog/source/main';
     const preview = await workflow.preview({ packageName: '$IMPORT', zipBase64: base64Zip(progOnlyZipEntries()) }) as { plan: Record<string, any> };
-    injectWriteFailure('/sap/bc/adt/programs/programs/zprog/source/main');
+    sourceCache.set(sourceUrl, '* cached source');
+    injectWriteFailure(sourceUrl);
     await expect(workflow.applyConfirmed(preview.plan.importPlanId)).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME' });
+    expect(sourceCache.get(sourceUrl)).toBeUndefined();
     const view = workflow.status(preview.plan.importPlanId);
     expect(view.status).toBe('OUTCOME_UNKNOWN');
     expect(view.outcomes?.[0]).toMatchObject({ objectName: 'ZPROG', result: 'UNKNOWN' });

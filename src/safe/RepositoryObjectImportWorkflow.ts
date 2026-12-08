@@ -51,6 +51,7 @@ import { createImportObjectShell, type ImportShellInput } from '../adt/api/Impor
 import { readZipTextEntries, ZipParseError } from '../abapgit/zip-reader.js';
 import { parseAbapGitOfflineEntries } from '../abapgit/serialization.js';
 import { buildDeploymentPlan } from '../abapgit/deployment-plan.js';
+import { sourceCache } from '../lib/sourceCache.js';
 import { SafeAbapError, errorMessage } from './errors.js';
 import { previewDiagnosticError } from './PreviewDiagnostics.js';
 import type { SafetyPolicy } from './SafetyPolicy.js';
@@ -872,6 +873,8 @@ export class RepositoryObjectImportWorkflow {
             await this.deps.client.setObjectSource(part.url, part.text, lockHandle, plan.transportRequest ?? undefined);
           } catch (error) {
             throw new RepositoryImportOutcomeUnknownError(`source write (${part.part}) outcome is unknown: ${errorMessage(error)}`);
+          } finally {
+            sourceCache.delete(part.url);
           }
           try {
             const written = await readSourceWithRetry(this.deps.client, part.url, 'inactive');
@@ -916,6 +919,9 @@ export class RepositoryObjectImportWorkflow {
     } catch (error) {
       if (error instanceof SafeAbapError && error.code === 'ACTIVATION_FAILED') throw error;
       throw new RepositoryImportOutcomeUnknownError(`activation outcome is unknown: ${errorMessage(error)}`);
+    } finally {
+      // Active source could have been cached while the import was writing the inactive version.
+      for (const part of partUrls) sourceCache.delete(part.url);
     }
 
     // readback：激活后逐包含与包内源码比对（固定模板 URL；CLAS 主源用类规范化比对）

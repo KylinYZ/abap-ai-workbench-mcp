@@ -186,6 +186,8 @@ import { createKnowledgeQueriesClient } from './adt/KnowledgeQueriesApi.js';
 import { createTransportHistoryClient } from './adt/TransportHistoryApi.js';
 import { TransportScopeHandlers } from './handlers/TransportScopeHandlers.js';
 import { RfcProbeHandlers } from './handlers/RfcProbeHandlers.js';
+import { OpenRfcTransport } from './rfc/open-rfc-transport.js';
+import { RfcConnectionPool } from './rfc/pool.js';
 import { SourceGrepHandlers } from './handlers/SourceGrepHandlers.js';
 import { UnitCoverageHandlers } from './handlers/UnitCoverageHandlers.js';
 import { ExecuteAbapHandlers } from './handlers/ExecuteAbapHandlers.js';
@@ -641,6 +643,7 @@ export class AbapAdtServer extends Server {
     // client/凭据同源，实例号经 RFC_SYSNR 覆盖，缺省 '00'——多数系统
     // 主实例号为 00）。
     const rfcTargetHost = new URL(sapUrl).hostname;
+    const rfcPool = new RfcConnectionPool({ adapterFactory: params => new OpenRfcTransport(params) });
     this.rfcProbeHandlers = new RfcProbeHandlers(
       {
         host: rfcTargetHost,
@@ -649,7 +652,8 @@ export class AbapAdtServer extends Server {
         password: sapPassword,
         language: sapLanguage.slice(0, 2),
         sysnr: process.env.RFC_SYSNR
-      }
+      },
+      rfcPool
     );
     // SM21 is read-only; it follows the stateless read rollout switch when enabled.
     this.sm21Handlers = new Sm21Handlers(new AdtHttpSm21Client(readClient.httpClient), sm21Config, readClient);
@@ -792,7 +796,9 @@ export class AbapAdtServer extends Server {
       objectResolver,
       this.safetyPolicy,
       changePlans,
-      auditLogger
+      auditLogger,
+      readClient,
+      readObjectResolver
     );
     const creationWorkflow = new AbapObjectCreationWorkflow(
       this.adtClient,

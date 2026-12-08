@@ -1,3 +1,4 @@
+import { Registry } from '@abaplint/core';
 import { analyzeLint } from '../adt/AnalyzeLintApi';
 
 /**
@@ -61,5 +62,53 @@ describe('analyzeLint（本地 abaplint 引擎）', () => {
       version: 'Cloud'
     });
     expect(result.version).toBe('Cloud');
+  });
+});
+
+describe('analyzeLint timeout cleanup', () => {
+  const input = { code: 'REPORT ztest.' };
+
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => {
+    jest.restoreAllMocks();
+    jest.useRealTimers();
+  });
+
+  function trackTimeout() {
+    const schedule = jest.spyOn(global, 'setTimeout');
+    const clear = jest.spyOn(global, 'clearTimeout');
+    return () => {
+      const index = schedule.mock.calls.findIndex(([, delay]) => delay === 10_000);
+      expect(index).toBeGreaterThanOrEqual(0);
+      expect(clear).toHaveBeenCalledWith(schedule.mock.results[index].value);
+      expect(jest.getTimerCount()).toBe(0);
+    };
+  }
+
+  it('clears the timeout after the engine succeeds', async () => {
+    const assertTimeoutCleared = trackTimeout();
+    await expect(analyzeLint(input)).resolves.toMatchObject({ filename: 'ztest.prog.abap' });
+    assertTimeoutCleared();
+  });
+
+  it('clears the timeout after the engine rejects', async () => {
+    const assertTimeoutCleared = trackTimeout();
+    jest.spyOn(Registry.prototype, 'parseAsync').mockRejectedValueOnce(new Error('parser failed'));
+    await expect(analyzeLint(input)).rejects.toThrow('analyzeLint failed: parser failed');
+    assertTimeoutCleared();
+  });
+
+  it('clears the timer when timeout wins and observes a late engine rejection', async () => {
+    const assertTimeoutCleared = trackTimeout();
+    let rejectParse!: (error: Error) => void;
+    const parse = new Promise<Registry>((_resolve, reject) => { rejectParse = reject; });
+    jest.spyOn(Registry.prototype, 'parseAsync').mockReturnValueOnce(parse);
+    const result = expect(analyzeLint(input)).rejects.toThrow('analysis timed out after 10000ms');
+
+    await jest.advanceTimersByTimeAsync(10_000);
+    await result;
+    assertTimeoutCleared();
+    rejectParse(new Error('late parser failure'));
+    await jest.advanceTimersByTimeAsync(0);
   });
 });

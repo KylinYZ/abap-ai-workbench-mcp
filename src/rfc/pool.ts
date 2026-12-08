@@ -123,8 +123,7 @@ export class RfcConnectionPool {
     this.assertUsable();
     const params = normalizeRfcConnectionParams(rawParams);
     const key = connectionPoolKey(params);
-    const list = this.entriesByKey.get(key) ?? [];
-    const reusable = list.find(entry => entry.state === 'idle');
+    const reusable = this.entriesByKey.get(key)?.find(entry => entry.state === 'idle');
     if (reusable) {
       // 连接复用：状态 idle → busy，并刷新活跃时刻（keep-alive 依据该时刻判断空闲）。
       reusable.state = 'busy';
@@ -132,7 +131,13 @@ export class RfcConnectionPool {
       return reusable;
     }
     const transport = await this.options.adapterFactory(params);
-    await transport.connect(request?.signal);
+    try {
+      await transport.connect(request?.signal);
+      this.assertUsable();
+    } catch (error) {
+      await transport.close().catch(() => {});
+      throw error;
+    }
     const entry: RfcPoolEntry = {
       key,
       params,
@@ -141,6 +146,8 @@ export class RfcConnectionPool {
       lastUsedAt: this.clock(),
       lastPingAt: null
     };
+    // Another acquire or discard can change the list while connect is pending.
+    const list = this.entriesByKey.get(key) ?? [];
     list.push(entry);
     this.entriesByKey.set(key, list);
     return entry;

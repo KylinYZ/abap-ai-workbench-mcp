@@ -9,6 +9,7 @@ import path from 'path';
 import { SafeAbapError } from '../safe/errors';
 import { SafeAbapHandlers } from '../handlers/SafeAbapHandlers';
 import { FocusedTaskHandlers } from '../handlers/FocusedTaskHandlers';
+import { sourceCache } from '../lib/sourceCache';
 import { transportEvidenceFixture } from './fixtures/transportEvidence';
 
 const object: ResolvedAbapObject = {
@@ -100,6 +101,9 @@ function harness(options: {
 }
 
 describe('AbapChangeWorkflow', () => {
+  beforeEach(() => sourceCache.clear());
+  afterEach(() => sourceCache.clear());
+
   function compatibilityHarness() {
     const test = harness();
     const evidence = transportEvidenceFixture();
@@ -210,6 +214,45 @@ describe('AbapChangeWorkflow', () => {
     });
     expect(`${first.source}${second.source}`).toBe(source);
     expect(second.sourceHash).toBe(first.sourceHash);
+    expect(first.sourceHash).toBe(sourceHash(source));
+    expect(test.client.getObjectSource).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes stale cache on unpaged reads and makes the fresh source available to paging', async () => {
+    const test = harness();
+    sourceCache.set(object.sourceUrl, '* cached');
+
+    await expect(test.workflow.inspect('PROGRAM', 'ZTEST')).resolves.toMatchObject({ source: test.getSource() });
+    expect(sourceCache.get(object.sourceUrl)).toBe(test.getSource());
+    await expect(test.workflow.inspect('PROGRAM', 'ZTEST', { maxLines: 1 })).resolves.toMatchObject({
+      source: test.getSource(), sourceHash: sourceHash(test.getSource())
+    });
+    expect(test.client.getObjectSource).toHaveBeenCalledTimes(1);
+  });
+
+  it('prevents an overlapping inspect from recaching old source after apply', async () => {
+    const test = harness();
+    const originalSource = test.getSource();
+    await test.workflow.preview(compatibilityInput);
+    let finishRead!: (source: string) => void;
+    const read = new Promise<string>(resolve => { finishRead = resolve; });
+    let markReading!: () => void;
+    const reading = new Promise<void>(resolve => { markReading = resolve; });
+    jest.mocked(test.client.getObjectSource).mockImplementationOnce(() => {
+      markReading();
+      return read;
+    });
+
+    const inspect = test.workflow.inspect('PROGRAM', 'ZTEST');
+    await reading;
+    await test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'auto-config' });
+    finishRead(originalSource);
+
+    await expect(inspect).resolves.toMatchObject({ source: originalSource });
+    expect(sourceCache.get(object.sourceUrl)).toBeUndefined();
+    await expect(test.workflow.inspect('PROGRAM', 'ZTEST', { startLine: 1 })).resolves.toMatchObject({
+      source: compatibilityInput.newSource
+    });
   });
 
   it.each([
@@ -229,14 +272,22 @@ describe('AbapChangeWorkflow', () => {
   });
 
   it('previews without locking or writing, then applies the exact plan once', async () => {
-    const test = harness();
+    const test = harness({ successfulActivationTransforms: [source => {
+      expect(sourceCache.get(object.sourceUrl)).toBeUndefined();
+      // A read from the stateless domain could repopulate the cache before activation completes.
+      sourceCache.set(object.sourceUrl, 'REPORT ztest.');
+      return source;
+    }] });
+    sourceCache.set(object.sourceUrl, '* stale source before preview');
     const preview = await test.workflow.preview({
       objectType: 'PROGRAM',
       objectName: 'ZTEST',
       newSource: 'REPORT ztest.\nWRITE / test.',
       transportRequest: 'DEVK900001'
     });
-    expect(preview).toMatchObject({ status: 'preview', confirmationRequired: true });
+    expect(preview).toMatchObject({
+      status: 'preview', confirmationRequired: true, plan: { originalHash: sourceHash('REPORT ztest.') }
+    });
     expect(preview).not.toHaveProperty('confirmationInstruction');
     expect(test.calls).not.toContain('lock');
     expect(test.calls).not.toContain('writeSource');
@@ -249,6 +300,7 @@ describe('AbapChangeWorkflow', () => {
       'syntaxCheck', 'unlock', 'activate', 'getSource'
     ]);
     expect(test.workflow.status('plan-1').status).toBe('APPLIED');
+    expect(sourceCache.get(object.sourceUrl)).toBeUndefined();
     await expect(test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'elicitation' }))
       .rejects.toThrow('already applied');
   });
@@ -352,6 +404,7 @@ describe('AbapChangeWorkflow', () => {
   it('reports an in-flight write, retains unknown outcomes and blocks concurrent or repeated apply', async () => {
     const test = harness();
     await test.workflow.preview({ objectType: 'PROGRAM', objectName: 'ZTEST', newSource: '* new', transportRequest: 'DEVK900001' });
+    sourceCache.set(object.sourceUrl, test.getSource());
     let rejectWrite: (reason: Error) => void = () => undefined;
     let enteredWrite: () => void = () => undefined;
     const entered = new Promise<void>(resolve => { enteredWrite = resolve; });
@@ -368,6 +421,7 @@ describe('AbapChangeWorkflow', () => {
     await expect(test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'auto-config' })).rejects.toThrow('already applying');
     rejectWrite(new Error('response lost'));
     await rejected;
+    expect(sourceCache.get(object.sourceUrl)).toBeUndefined();
     expect(test.workflow.status('plan-1')).toMatchObject({
       status: 'OUTCOME_UNKNOWN', execution: { outcome: 'REQUIRES_INSPECTION', sourceWriteAttempted: true }
     });
@@ -654,11 +708,21 @@ describe('AbapChangeWorkflow', () => {
   });
 
   it('rolls back real content differences and exposes safe hash diagnostics', async () => {
-    const test = harness({ successfulActivationTransforms: [source => `${source}\nWRITE / unexpected.`] });
+    const targetSource = 'REPORT ztest.\nWRITE / test.';
+    const test = harness({ successfulActivationTransforms: [
+      source => {
+        sourceCache.set(object.sourceUrl, targetSource);
+        return `${source}\nWRITE / unexpected.`;
+      },
+      source => {
+        sourceCache.set(object.sourceUrl, targetSource);
+        return source;
+      }
+    ] });
     await test.workflow.preview({
       objectType: 'PROGRAM',
       objectName: 'ZTEST',
-      newSource: 'REPORT ztest.\nWRITE / test.',
+      newSource: targetSource,
       transportRequest: 'DEVK900001'
     });
 
@@ -684,6 +748,7 @@ describe('AbapChangeWorkflow', () => {
     });
 
     expect(test.getSource()).toBe('REPORT ztest.');
+    expect(sourceCache.get(object.sourceUrl)).toBeUndefined();
     expect(test.workflow.status('plan-1')).toMatchObject({
       status: 'ROLLED_BACK',
       sourceMatchType: 'DIFFERENT',
@@ -701,6 +766,7 @@ describe('AbapChangeWorkflow', () => {
       newSource: 'REPORT ztest.\nWRITE / test.',
       transportRequest: 'DEVK900001'
     });
+    sourceCache.set(object.sourceUrl, test.getSource());
     test.setSource('REPORT ztest.\nWRITE / other.');
 
     await expect(test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'elicitation' }))
@@ -713,6 +779,7 @@ describe('AbapChangeWorkflow', () => {
     const test = harness();
     await test.workflow.preview({ objectType: 'PROGRAM', objectName: 'ZTEST', newSource: '* planned', transportRequest: 'DEVK900001' });
     jest.mocked(test.client.lock).mockImplementationOnce(async () => {
+      sourceCache.set(object.sourceUrl, test.getSource());
       test.setSource('* changed while lock was being acquired');
       return { LOCK_HANDLE: 'secret-lock' } as never;
     });

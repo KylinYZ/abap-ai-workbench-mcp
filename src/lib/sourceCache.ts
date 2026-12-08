@@ -65,12 +65,26 @@ export class SourceCache {
 }
 
 let activeCache = new SourceCache({ maxEntries: 20, maxItemBytes: 2_097_152, ttlMs: 900_000 });
+let generation = 0;
 
 export const sourceCache = {
-  configure(options: SourceCacheOptions): void { activeCache = new SourceCache(options); },
-  set(url: string, source: string): boolean { return activeCache.set(url, source); },
+  // A fetch that overlaps an invalidation can return the old active source.
+  get generation(): number { return generation; },
+  configure(options: SourceCacheOptions): void {
+    generation += 1;
+    activeCache = new SourceCache(options);
+  },
+  set(url: string, source: string, fetchedAtGeneration = generation): boolean {
+    return fetchedAtGeneration === generation && activeCache.set(url, source);
+  },
   get(url: string): string | undefined { return activeCache.get(url); },
   has(url: string): boolean { return activeCache.has(url); },
-  delete(url: string): void { activeCache.delete(url); },
-  clear(): void { activeCache.clear(); }
+  delete(url: string): void {
+    generation += 1;
+    activeCache.delete(url);
+  },
+  clear(): void {
+    generation += 1;
+    activeCache.clear();
+  }
 };

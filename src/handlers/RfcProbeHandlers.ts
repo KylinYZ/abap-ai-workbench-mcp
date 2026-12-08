@@ -2,9 +2,8 @@ import { ErrorCode, McpError } from '../lib/McpErrorCompat.js';
 import type { ToolDefinition } from '../types/tools.js';
 import { FmAllowlist, createDefaultFmAllowlist } from '../rfc/allowlist.js';
 import { invokeFmCall } from '../rfc/call.js';
-import { normalizeRfcConnectionParams, type RfcConnectionParams } from '../rfc/connection.js';
-import { RfcError, RfcTransportError } from '../rfc/errors.js';
-import { RfcConnectionPool } from '../rfc/pool.js';
+import { isTransportFailure, RfcError, RfcTransportError } from '../rfc/errors.js';
+import type { RfcConnectionPool } from '../rfc/pool.js';
 import type { TransportAdapter } from '../rfc/transport.js';
 import { readRfcTable } from '../rfc/read-table-adapter.js';
 import { buildRfmDescription } from '../rfc/describe.js';
@@ -69,6 +68,7 @@ const RFC_CALL_TIMEOUT_MS = 30_000;
 export class RfcProbeHandlers {
   /** 单连接退化适配器（未注入连接池时使用，懒建复用）。 */
   private standaloneAdapter?: TransportAdapter;
+  private standaloneConnectPromise?: Promise<TransportAdapter>;
 
   /**
    * @param rfcConfig ADT 环境推导的 RFC 连接参数（host/client/user/password/
@@ -92,19 +92,48 @@ export class RfcProbeHandlers {
     return RFC_PROBE_TOOL_NAMES.has(toolName);
   }
 
-  /** 取传输适配器：优先走连接池（acquire 按参数 key 复用），退化用单连接。 */
-  private async adapter(): Promise<TransportAdapter> {
-    if (this.standaloneAdapter) return this.standaloneAdapter;
-    const params: RfcConnectionParams = normalizeRfcConnectionParams(
-      rfcParamsFromEnvironment(this.rfcConfig)
-    );
-    if (this.pool) {
-      const entry = await this.pool.acquire(params);
-      return entry as unknown as TransportAdapter;
+  private async withTransport<T>(fn: (transport: TransportAdapter) => Promise<T>): Promise<T> {
+    if (this.pool && !this.standaloneAdapter) {
+      const entry = await this.pool.acquire(rfcParamsFromEnvironment(this.rfcConfig));
+      let result: T;
+      try {
+        result = await fn(entry.transport);
+      } catch (error) {
+        await this.pool.releaseAfterError(entry, error).catch(() => {});
+        throw error;
+      }
+      this.pool.release(entry);
+      return result;
     }
-    this.standaloneAdapter = new OpenRfcTransport(params);
-    await this.standaloneAdapter.connect();
-    return this.standaloneAdapter;
+
+    const adapter = this.standaloneAdapter ?? await this.connectStandalone();
+    try {
+      return await fn(adapter);
+    } catch (error) {
+      if (isTransportFailure(error) && this.standaloneAdapter === adapter) {
+        this.standaloneAdapter = undefined;
+        await adapter.close().catch(() => {});
+      }
+      throw error;
+    }
+  }
+
+  private connectStandalone(): Promise<TransportAdapter> {
+    return this.standaloneConnectPromise ??= this.openStandalone().finally(() => {
+      this.standaloneConnectPromise = undefined;
+    });
+  }
+
+  private async openStandalone(): Promise<TransportAdapter> {
+    const candidate = new OpenRfcTransport(rfcParamsFromEnvironment(this.rfcConfig));
+    try {
+      await candidate.connect();
+    } catch (error) {
+      await candidate.close().catch(() => {});
+      throw error;
+    }
+    this.standaloneAdapter = candidate;
+    return candidate;
   }
 
   /** 单 FM 调用（allowlist 门控 + 超时取消，经白名单校验后才进传输层）。 */
@@ -112,8 +141,7 @@ export class RfcProbeHandlers {
     if (!allowlist.isAllowed(functionName)) {
       throw new RfcError('RF_CALL_NOT_ALLOWED', `FM ${functionName} is not on the read-only allowlist.`);
     }
-    const adapter = await this.adapter();
-    const result = await invokeFmCall(adapter, { functionName, timeoutMs: RFC_CALL_TIMEOUT_MS });
+    const result = await this.withTransport(transport => invokeFmCall(transport, { functionName, timeoutMs: RFC_CALL_TIMEOUT_MS }));
     return {
       ...result.values,
       ...(Object.keys(result.tables).length > 0 ? { tables: result.tables } : {})
@@ -131,8 +159,7 @@ export class RfcProbeHandlers {
     if (!allowlist.isAllowed('RFC_SYSTEM_INFO')) {
       throw new RfcError('RF_CALL_NOT_ALLOWED', 'FM RFC_SYSTEM_INFO is not on the read-only allowlist.');
     }
-    const adapter = await this.adapter();
-    const result = await invokeFmCall(adapter, { functionName: 'RFC_SYSTEM_INFO', timeoutMs });
+    const result = await this.withTransport(transport => invokeFmCall(transport, { functionName: 'RFC_SYSTEM_INFO', timeoutMs }));
     return {
       ...result.values,
       ...(Object.keys(result.tables).length > 0 ? { tables: result.tables } : {})
@@ -288,15 +315,13 @@ export class RfcProbeHandlers {
         const maxRows = typeof argumentsValue?.maxRows === 'number' && Number.isFinite(argumentsValue.maxRows)
           ? Math.min(Math.max(Math.floor(argumentsValue.maxRows), 1), 1000)
           : undefined;
-        return success(await readRfcTable(
-          await this.adapter(),
-          {
-            table,
-            ...(whereClause ? { whereClause } : {}),
-            ...(fields && fields.length > 0 ? { fields } : {}),
-            ...(maxRows !== undefined ? { maxRows } : {})
-          }
-        ));
+        const result = await this.withTransport(transport => readRfcTable(transport, {
+          table,
+          ...(whereClause ? { whereClause } : {}),
+          ...(fields && fields.length > 0 ? { fields } : {}),
+          ...(maxRows !== undefined ? { maxRows } : {})
+        }));
+        return success(result);
       }
       if (toolName === 'describeRfm') {
         const functionName = typeof argumentsValue?.functionName === 'string'
@@ -307,14 +332,15 @@ export class RfcProbeHandlers {
             `${toolName} requires functionName: a valid FM name (A-Z 0-9 _ /, namespace form /NS/NAME, at most 60 characters).`
           );
         }
-        const adapter = await this.adapter();
-        if (typeof adapter.getFunctionInterface !== 'function') {
-          throw new McpError(
-            ErrorCode.InternalError,
-            `${toolName} failed: the active transport has no FM metadata channel.`
-          );
-        }
-        const iface = await adapter.getFunctionInterface(functionName);
+        const iface = await this.withTransport(transport => {
+          if (typeof transport.getFunctionInterface !== 'function') {
+            throw new McpError(
+              ErrorCode.InternalError,
+              `${toolName} failed: the active transport has no FM metadata channel.`
+            );
+          }
+          return transport.getFunctionInterface(functionName);
+        });
         return success(buildRfmDescription(functionName, iface, allowlist.isAllowed(functionName)));
       }
       if (toolName === 'callRfm') {
@@ -340,12 +366,11 @@ export class RfcProbeHandlers {
           : undefined;
         // allowlist 硬门：白名单外 RF_CALL_NOT_ALLOWED（message 携带当前白名单）
         allowlist.assertAllowed(functionName);
-        const adapter = await this.adapter();
-        const result = await invokeFmCall(adapter, {
+        const result = await this.withTransport(transport => invokeFmCall(transport, {
           functionName,
           ...(payload !== undefined ? { payload } : {}),
           ...(timeoutSeconds !== undefined ? { timeoutMs: timeoutSeconds * 1000 } : {})
-        });
+        }));
         return success({
           functionName: result.functionName,
           values: result.values,

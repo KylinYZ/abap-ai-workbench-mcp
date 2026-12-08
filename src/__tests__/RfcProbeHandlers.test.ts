@@ -1,4 +1,7 @@
 import { RfcProbeHandlers } from '../handlers/RfcProbeHandlers.js';
+import { RfcError, RfcTransportError } from '../rfc/errors.js';
+import { OpenRfcTransport } from '../rfc/open-rfc-transport.js';
+import { RfcConnectionPool } from '../rfc/pool.js';
 import type { TransportAdapter } from '../rfc/transport.js';
 import { ErrorCode } from '../lib/McpErrorCompat.js';
 
@@ -239,5 +242,131 @@ describe('RfcProbeHandlers callRfm (allowlist-gated generic call)', () => {
     const request = (adapter.invoke as jest.Mock).mock.calls[0][0];
     expect(request.functionName).toBe('RFC_PING');
     expect(request.payload).toBeUndefined();
+  });
+});
+
+describe('RfcProbeHandlers transport lifecycle', () => {
+  const config = { host: 'rfc.example.test', client: '300', user: 'TEST_USER', password: 'not-used' };
+  const systemInfo = { RFCSAPRL: '757' };
+
+  function mockStandaloneTransport() {
+    return {
+      connect: jest.spyOn(OpenRfcTransport.prototype, 'connect').mockResolvedValue(undefined),
+      invoke: jest.spyOn(OpenRfcTransport.prototype, 'invoke')
+        .mockImplementation(adapterMock({ RFC_SYSTEM_INFO: systemInfo }).invoke),
+      close: jest.spyOn(OpenRfcTransport.prototype, 'close').mockResolvedValue(undefined)
+    };
+  }
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('uses and releases the pooled transport for every RFC entry point', async () => {
+    const adapter = {
+      ...adapterMock({ RFC_PING: {}, RFC_SYSTEM_INFO: systemInfo, RFC_READ_TABLE: {} }),
+      getFunctionInterface: jest.fn().mockResolvedValue({ parameters: [] })
+    };
+    const adapterFactory = jest.fn(() => adapter);
+    const pool = new RfcConnectionPool({ adapterFactory });
+    const handlers = new RfcProbeHandlers(config, pool);
+
+    await expect(handlers.fetchSystemInfo()).resolves.toEqual(systemInfo);
+    expect(pool.stats()).toEqual({ total: 1, idle: 1, busy: 0 });
+    await expect(handlers.handle('probeRfcSystem')).resolves.toMatchObject({
+      structuredContent: { result: { ping: { pong: true }, systemInfo } }
+    });
+    await expect(handlers.handle('readRfcTable', { table: 'T001' })).resolves.toMatchObject({
+      structuredContent: { result: { table: 'T001', rowCount: 0 } }
+    });
+    await expect(handlers.handle('describeRfm', { functionName: 'RFC_SYSTEM_INFO' })).resolves.toMatchObject({
+      structuredContent: { result: { functionName: 'RFC_SYSTEM_INFO' } }
+    });
+    await expect(handlers.handle('callRfm', { functionName: 'RFC_SYSTEM_INFO' })).resolves.toMatchObject({
+      structuredContent: { result: { values: systemInfo } }
+    });
+    expect(pool.stats()).toEqual({ total: 1, idle: 1, busy: 0 });
+    expect(adapterFactory).toHaveBeenCalledTimes(1);
+    expect(adapter.connect).toHaveBeenCalledTimes(1);
+    await pool.dispose();
+  });
+
+  it('discards a broken pooled connection and rethrows the invocation error even if close fails', async () => {
+    const broken = adapterMock({});
+    const disconnected = new RfcTransportError('connection reset');
+    broken.invoke.mockRejectedValueOnce(disconnected);
+    jest.mocked(broken.close).mockRejectedValueOnce(new Error('close failed'));
+    const replacement = adapterMock({ RFC_SYSTEM_INFO: systemInfo });
+    const adapterFactory = jest.fn(() => replacement).mockReturnValueOnce(broken);
+    const pool = new RfcConnectionPool({ adapterFactory });
+    const handlers = new RfcProbeHandlers(config, pool);
+
+    await expect(handlers.fetchSystemInfo()).rejects.toBe(disconnected);
+    expect(pool.stats().total).toBe(0);
+    expect(broken.close).toHaveBeenCalledTimes(1);
+    await expect(handlers.fetchSystemInfo()).resolves.toEqual(systemInfo);
+    expect(adapterFactory).toHaveBeenCalledTimes(2);
+    expect(pool.stats().idle).toBe(1);
+    await pool.dispose();
+  });
+
+  it('returns the lease to idle and reuses it on an ABAP exception', async () => {
+    const adapter = adapterMock({ RFC_SYSTEM_INFO: systemInfo });
+    const exception = new RfcError('RFC_ABAP_EXCEPTION', 'ABAP exception');
+    adapter.invoke.mockRejectedValueOnce(exception);
+    const adapterFactory = jest.fn(() => adapter);
+    const pool = new RfcConnectionPool({ adapterFactory });
+    const handlers = new RfcProbeHandlers(config, pool);
+
+    await expect(handlers.fetchSystemInfo()).rejects.toBe(exception);
+    expect(pool.stats().idle).toBe(1);
+    expect(adapter.close).not.toHaveBeenCalled();
+    await expect(handlers.fetchSystemInfo()).resolves.toEqual(systemInfo);
+    expect(adapterFactory).toHaveBeenCalledTimes(1);
+    await pool.dispose();
+  });
+
+  it('coalesces standalone cold starts and waits for connect before either invocation', async () => {
+    const { connect, invoke } = mockStandaloneTransport();
+    let finishConnect!: () => void;
+    connect.mockReturnValueOnce(new Promise(resolve => { finishConnect = resolve; }));
+    const handlers = new RfcProbeHandlers(config);
+    const pending = Promise.all([handlers.fetchSystemInfo(), handlers.fetchSystemInfo()]);
+
+    await Promise.resolve();
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(invoke).not.toHaveBeenCalled();
+    expect((handlers as any).standaloneAdapter).toBeUndefined();
+    finishConnect();
+    await expect(pending).resolves.toEqual([systemInfo, systemInfo]);
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('closes a failed standalone connection and allows the next call to retry', async () => {
+    const { connect, invoke, close } = mockStandaloneTransport();
+    const failure = new RfcTransportError('connect failed');
+    connect.mockRejectedValueOnce(failure);
+    close.mockRejectedValueOnce(new Error('close failed'));
+    const handlers = new RfcProbeHandlers(config);
+
+    await expect(handlers.fetchSystemInfo()).rejects.toBe(failure);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(invoke).not.toHaveBeenCalled();
+    await expect(handlers.fetchSystemInfo()).resolves.toEqual(systemInfo);
+    expect(connect).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears and closes an injected standalone transport after a socket failure', async () => {
+    const broken = adapterMock({});
+    const failure = new RfcTransportError('socket closed');
+    broken.invoke.mockRejectedValueOnce(failure);
+    const { connect, invoke } = mockStandaloneTransport();
+    const handlers = handlerWith(broken);
+
+    await expect(handlers.fetchSystemInfo()).rejects.toBe(failure);
+    expect(broken.close).toHaveBeenCalledTimes(1);
+    expect((handlers as any).standaloneAdapter).toBeUndefined();
+    expect(connect).not.toHaveBeenCalled();
+    await expect(handlers.fetchSystemInfo()).resolves.toEqual(systemInfo);
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 });

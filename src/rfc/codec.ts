@@ -424,7 +424,8 @@ function decodeNumc(reader: DecodeReader, length: number): string {
  */
 function decodeBcd(spec: RfcBcdSpec, reader: DecodeReader): string {
   readSized(reader, spec.length);
-  const bytes = reader.buffer.subarray(consume(reader, spec.length));
+  const start = consume(reader, spec.length);
+  const bytes = reader.buffer.subarray(start, start + spec.length);
   let digits = '';
   for (let i = 0; i < bytes.length; i++) {
     const high = bytes[i] >> 4;

@@ -19,6 +19,11 @@ export const RAW_ADVANCED_MUTATION_TOOL_NAMES = new Set([
   'rapGenPublishService'
 ]);
 
+const SAFE_ABAP_WRITE_CHAIN_TOOL_NAMES = new Set([
+  'previewAbapChange', 'applyAbapChange', 'getAbapChangeStatus',
+  'previewAbapObjectCreation', 'applyAbapObjectCreation', 'getAbapObjectCreationStatus'
+]);
+
 export const CONTROLLED_ADVANCED_MUTATION_TOOL_NAMES = new Set([
   'previewDdicPropertyChange', 'applyDdicPropertyChange',
   'previewPackageChange', 'applyPackageChange',
@@ -428,6 +433,7 @@ export function isRawAdvancedMutationTool(toolName: string): boolean {
 
 export function isToolAllowedForSystemRole(toolName: string, systemRole: string): boolean {
   const operationClass = toolOperationClass(toolName);
+  if (SAFE_ABAP_WRITE_CHAIN_TOOL_NAMES.has(toolName)) return systemRole === 'DEV';
   // 受控创建链与受控激活链即使含只读语义的工具，也只对 DEV 角色可见：
   // 任务链的任何一环都不应在 QAS/PRD/未知角色下面世。
   if (CONTROLLED_REPOSITORY_CREATION_TOOL_NAMES.has(toolName)) return systemRole === 'DEV';
@@ -466,6 +472,9 @@ export function assertToolOperationAllowed(toolName: string, profile: ToolProfil
   const operationClass = toolOperationClass(toolName);
   if (!operationClass) {
     throw new SafeAbapError('POLICY_DENIED', 'policy', `Tool ${toolName} has no approved operation classification.`);
+  }
+  if (SAFE_ABAP_WRITE_CHAIN_TOOL_NAMES.has(toolName) && systemRole !== 'DEV') {
+    throw new SafeAbapError('POLICY_DENIED', 'policy', 'Controlled ABAP changes and creation require a DEV system role.');
   }
   if (systemRole !== 'DEV' && operationClass !== 'local' && operationClass !== 'read-only') {
     throw new SafeAbapError(

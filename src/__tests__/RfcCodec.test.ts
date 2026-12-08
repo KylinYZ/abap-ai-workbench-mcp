@@ -251,6 +251,24 @@ describe('RfcCodec primitives', () => {
 });
 
 describe('RfcCodec structures and tables', () => {
+  it.each(['123.45', '-12.34', '0.00'])('roundtrips a non-final BCD field with amount %s', amount => {
+    const spec = structure([{ name: 'AMT', type: bcd(4, 2) }, { name: 'CUR', type: char(5) }]);
+    const value = { AMT: amount, CUR: 'USD' };
+    roundtrip(spec, value, value);
+  });
+
+  it('keeps following columns and rows intact when decoding BCD fields in a table', () => {
+    const spec = table(structure([
+      { name: 'AMT', type: bcd(4, 2) }, { name: 'CUR', type: char(5) }, { name: 'QUANTITY', type: RFC_INT }
+    ]));
+    const rows = [
+      { AMT: '123.45', CUR: 'USD', QUANTITY: 42 },
+      { AMT: '-12.34', CUR: 'EUR', QUANTITY: -7 },
+      { AMT: '0.00', CUR: 'CNY', QUANTITY: 0 }
+    ];
+    roundtrip(spec, rows, rows);
+  });
+
   /** 被测嵌套规格：结构体含定长字段、嵌套结构体与内表。 */
   const nestedSpec = structure([
     { name: 'MANDT', type: char(3) },

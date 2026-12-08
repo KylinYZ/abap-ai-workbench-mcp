@@ -35,6 +35,18 @@ describe('ObjectSourceHandlers', () => {
     expect(JSON.parse(response.content[0].text)).toMatchObject({ source: 'fresh', sourceOrigin: 'sap' });
   });
 
+  it('does not cache a source read that finishes after invalidation', async () => {
+    let finishRead!: (source: string) => void;
+    client.getObjectSource.mockReturnValueOnce(new Promise(resolve => { finishRead = resolve; }));
+    const response = handler.handleGetObjectSource({ objectSourceUrl: '/source', maxLines: 1 });
+
+    sourceCache.delete('/source');
+    finishRead('stale');
+
+    expect(JSON.parse((await response).content[0].text)).toMatchObject({ source: 'stale', sourceOrigin: 'sap' });
+    expect(sourceCache.get('/source')).toBeUndefined();
+  });
+
   it('returns zero lines when startLine exceeds the source', async () => {
     sourceCache.set('/source', 'one');
     const response = await handler.handleGetObjectSource({ objectSourceUrl: '/source', startLine: 10, maxLines: 2 });

@@ -75,6 +75,17 @@ describe('RfcPool connection reuse', () => {
     await fixture.pool.dispose();
   });
 
+  it('registers both connections opened concurrently for the same target', async () => {
+    const { pool } = createFixture();
+    const [first, second] = await Promise.all([pool.acquire(baseParams()), pool.acquire(baseParams())]);
+    expect(first.transport).not.toBe(second.transport);
+    expect(pool.stats()).toEqual({ total: 2, idle: 0, busy: 2 });
+    pool.release(first);
+    pool.release(second);
+    expect(pool.stats()).toEqual({ total: 2, idle: 2, busy: 0 });
+    await pool.dispose();
+  });
+
   it('treats different passwords as the same pool key', async () => {
     // 凭据不参与 key：同目标同用户的两次借出复用同一条连接。
     const fixture = createFixture();
@@ -159,6 +170,19 @@ describe('RfcPool keep-alive', () => {
 });
 
 describe('RfcPool failure handling', () => {
+  it('closes a failed connection before returning its original connect error', async () => {
+    const transport = new LoopbackTransport();
+    const failure = new RfcTransportError('login failed');
+    jest.spyOn(transport, 'connect').mockRejectedValueOnce(failure);
+    const close = jest.spyOn(transport, 'close').mockRejectedValueOnce(new Error('close failed'));
+    const pool = new RfcConnectionPool({ adapterFactory: () => transport });
+
+    await expect(pool.acquire(baseParams())).rejects.toBe(failure);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(pool.stats().total).toBe(0);
+    await pool.dispose();
+  });
+
   it('drops the connection after a transport-class error (ErrTransport equivalent)', async () => {
     const fixture = createFixture();
     const entry = await fixture.pool.acquire(baseParams());
@@ -233,6 +257,24 @@ describe('RfcPool lifecycle', () => {
     await fixture.pool.dispose();
     expect(entry.state).toBe('closed');
     await expect(fixture.pool.acquire(baseParams())).rejects.toMatchObject({ code: 'RFC_TRANSPORT_CLOSED' });
+  });
+
+  it('closes a connection that finishes opening after the pool is disposed', async () => {
+    const transport = new LoopbackTransport();
+    let finishConnect!: () => void;
+    const connect = jest.spyOn(transport, 'connect')
+      .mockReturnValueOnce(new Promise(resolve => { finishConnect = resolve; }));
+    const close = jest.spyOn(transport, 'close');
+    const pool = new RfcConnectionPool({ adapterFactory: () => transport });
+    const pending = pool.acquire(baseParams());
+
+    await Promise.resolve();
+    expect(connect).toHaveBeenCalledTimes(1);
+    await pool.dispose();
+    finishConnect();
+    await expect(pending).rejects.toMatchObject({ code: 'RFC_TRANSPORT_CLOSED' });
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(pool.stats().total).toBe(0);
   });
 
   it('exposes stats for diagnostics', async () => {
