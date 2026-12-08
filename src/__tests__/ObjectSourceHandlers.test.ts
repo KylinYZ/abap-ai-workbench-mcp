@@ -1,5 +1,6 @@
 import type { ADTClient } from '../adt/index.js';
 import { ObjectSourceHandlers } from '../handlers/ObjectSourceHandlers';
+import { ObjectDeletionHandlers } from '../handlers/ObjectDeletionHandlers';
 import { sourceCache } from '../lib/sourceCache';
 
 describe('ObjectSourceHandlers', () => {
@@ -57,5 +58,47 @@ describe('ObjectSourceHandlers', () => {
     client.setObjectSource.mockResolvedValue(undefined);
     await handler.handleSetObjectSource({ objectSourceUrl: '/source', source: 'new', lockHandle: 'lock' });
     expect(sourceCache.get('/source')).toBe('new');
+  });
+
+  it.each([true, false])('discards a read started during a write (success=%s)', async success => {
+    let completeWrite!: () => void;
+    let failWrite!: (error: Error) => void;
+    let completeRead!: (value: string) => void;
+    sourceCache.set('/source', 'old');
+    client.setObjectSource.mockReturnValueOnce(new Promise<void>((resolve, reject) => {
+      completeWrite = resolve;
+      failWrite = reject;
+    }));
+    client.getObjectSource.mockReturnValueOnce(new Promise<string>(resolve => { completeRead = resolve; }));
+    const writing = handler.handleSetObjectSource({ objectSourceUrl: '/source', source: 'new', lockHandle: 'lock' });
+    const reading = handler.handleGetObjectSource({ objectSourceUrl: '/source', maxLines: 1 });
+    if (success) {
+      completeWrite();
+      await writing;
+    } else {
+      failWrite(new Error('unknown write outcome'));
+      await expect(writing).rejects.toThrow('unknown write outcome');
+    }
+    completeRead('stale');
+    await reading;
+    expect(sourceCache.get('/source')).toBe(success ? 'new' : undefined);
+  });
+
+  it.each([true, false])('invalidates both deleted-object cache URLs (success=%s)', async success => {
+    const objectUrl = '/object';
+    const sourceUrl = `${objectUrl}/source/main`;
+    sourceCache.set(objectUrl, 'old');
+    sourceCache.set(sourceUrl, 'old source');
+    const earlierGeneration = sourceCache.generation;
+    const deleteObject = async () => {
+      if (!success) throw new Error('unknown delete outcome');
+    };
+    const deletion = new ObjectDeletionHandlers({ deleteObject } as unknown as ADTClient)
+      .handleDeleteObject({ objectUrl, lockHandle: 'lock' });
+    if (success) await deletion;
+    else await expect(deletion).rejects.toThrow('unknown delete outcome');
+    expect(sourceCache.get(objectUrl)).toBeUndefined();
+    expect(sourceCache.get(sourceUrl)).toBeUndefined();
+    expect(sourceCache.set(sourceUrl, 'stale', earlierGeneration)).toBe(false);
   });
 });

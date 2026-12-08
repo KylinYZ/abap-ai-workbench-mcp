@@ -353,13 +353,14 @@ import {
 } from "./api"
 import { followUrl, isString } from "./utilities"
 import https from "https"
+import { keepAliveAgentOptions } from "./AxiosHttpClient"
 
 export function createSSLConfig(
   allowUnauthorized: boolean,
   ca?: string
 ): ClientOptions {
   const httpsAgent = new https.Agent({
-    keepAlive: true,
+    ...keepAliveAgentOptions,
     ca,
     rejectUnauthorized: !allowUnauthorized // disable CA checks?
   })

@@ -5,6 +5,8 @@ import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import type { MultiSystemConfig, SapSystemConfig } from '../config/MultiSystemConfig.js';
 import { toolOperationClass } from '../config/ToolOperationPolicy.js';
 import { usesCompactToolCatalog } from '../config/ToolProfiles.js';
+import { buildStaticToolCatalog } from '../config/StaticToolCatalog.js';
+import { resolveConfiguredBasisRelease } from '../config/SapReleaseCapability.js';
 import { ErrorCode, McpError } from '../lib/McpErrorCompat.js';
 import { mrtrCallBinding } from '../lib/MrtrElicitation.js';
 import type { ToolDefinition } from '../types/tools.js';
@@ -34,7 +36,6 @@ interface Continuation {
 
 export class MultiSystemServer extends Server {
   private readonly workers = new Map<string, SystemWorkerClient>();
-  private readonly catalogueWorkers = new Set<SystemWorkerClient>();
   private readonly continuations = new Map<string, Continuation>();
   private catalog?: Promise<ListToolsResult>;
 
@@ -68,9 +69,7 @@ export class MultiSystemServer extends Server {
 
   private closeWorkers(): void {
     for (const worker of this.workers.values()) worker.close();
-    for (const worker of this.catalogueWorkers) worker.close();
     this.workers.clear();
-    this.catalogueWorkers.clear();
     this.continuations.clear();
   }
 
@@ -88,10 +87,19 @@ export class MultiSystemServer extends Server {
     for (const system of this.configuration.systems.values()) {
       // Definitions depend on role, profile and configured BASIS, not host or credentials.
       const compact = usesCompactToolCatalog(system.environment.SAP_MCP_TOOL_PROFILE);
-      const key = JSON.stringify([system.role, system.profile, compact, system.environment.SAP_MCP_BASIS_RELEASE]);
+      const basis = system.environment.SAP_MCP_BASIS_RELEASE;
+      const confirmationMode = system.environment.SAP_MCP_CONFIRMATION_MODE;
+      const key = JSON.stringify([system.role, system.profile, compact, basis, confirmationMode]);
       let tools = byProfile.get(key);
       if (!tools) {
-        tools = await this.loadSystemCatalog(system);
+        try {
+          tools = buildStaticToolCatalog({
+            systemRole: system.role, toolProfile: system.profile, compact,
+            basisRelease: resolveConfiguredBasisRelease(basis), confirmationMode
+          });
+        } catch {
+          throw new McpError(ErrorCode.InternalError, `Unable to load tools for SAP system '${system.id}'. Check the system configuration.`);
+        }
         byProfile.set(key, tools);
       }
       for (const tool of tools) {
@@ -115,19 +123,6 @@ export class MultiSystemServer extends Server {
       }
     }));
     return { tools: [listSystemsTool, ...tools] } as ListToolsResult;
-  }
-
-  private async loadSystemCatalog(system: SapSystemConfig): Promise<ToolDefinition[]> {
-    const worker = new SystemWorkerClient(this.workerPath, workerEnvironment(system, true));
-    this.catalogueWorkers.add(worker);
-    try {
-      return await worker.request({ method: 'catalog' }) as ToolDefinition[];
-    } catch {
-      throw new McpError(ErrorCode.InternalError, `Unable to load tools for SAP system '${system.id}'. Check the system configuration.`);
-    } finally {
-      this.catalogueWorkers.delete(worker);
-      worker.close();
-    }
   }
 
   private listSystems(): CallToolResult {
@@ -193,7 +188,7 @@ export class MultiSystemServer extends Server {
     const existing = this.workers.get(system.id);
     if (existing && !existing.isClosed && existing.activeGeneration !== undefined) return existing;
     existing?.close();
-    const worker = new SystemWorkerClient(this.workerPath, workerEnvironment(system, false));
+    const worker = new SystemWorkerClient(this.workerPath, workerEnvironment(system));
     this.workers.set(system.id, worker);
     return worker;
   }
@@ -231,17 +226,14 @@ function resultError(code: string, message: string): CallToolResult {
   return { isError: true, content: [{ type: 'text', text: JSON.stringify({ code, message }) }] };
 }
 
-function workerEnvironment(system: SapSystemConfig, catalogueOnly: boolean): NodeJS.ProcessEnv {
+function workerEnvironment(system: SapSystemConfig): NodeJS.ProcessEnv {
   const environment: NodeJS.ProcessEnv = {};
   const runtimeVariables = /^(APPDATA|HOME|HOMEDRIVE|HOMEPATH|LANG|LC_.+|LOCALAPPDATA|NODE_EXTRA_CA_CERTS|PATH|PATHEXT|SYSTEMDRIVE|SYSTEMROOT|TEMP|TMP|TZ|USERPROFILE|WINDIR|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_(FILE|DIR))$/i;
   for (const [key, value] of Object.entries(process.env)) {
     if (runtimeVariables.test(key)) environment[key] = value;
   }
   Object.assign(environment, system.environment, { SAP_MCP_WORKER_SYSTEM: system.id });
-  if (catalogueOnly) {
-    delete environment.SAP_PASSWORD;
-    environment.SAP_MCP_WORKER_CATALOGUE = '1';
-  } else if (system.passwordEnv) {
+  if (system.passwordEnv) {
     const password = process.env[system.passwordEnv];
     if (!password?.trim()) {
       throw new McpError(ErrorCode.InvalidParams, `SAP system '${system.id}' requires environment variable ${system.passwordEnv}.`);

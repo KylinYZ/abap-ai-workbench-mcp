@@ -52,8 +52,8 @@ export interface RfcDecodeResult {
 export function encodeRfcValue(spec: RfcTypeSpec, value: unknown): Buffer {
   validateRfcTypeSpec(spec);
   const chunks: Buffer[] = [];
-  encodeInto(spec, value, chunks, 0);
-  return Buffer.concat(chunks);
+  encodeInto(spec, value, chunks, 0, new Map());
+  return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
 }
 
 /**
@@ -76,7 +76,9 @@ export function decodeRfcValue(spec: RfcTypeSpec, buffer: Buffer, offset = 0): R
  * ------------------------------------------------------------------------- */
 
 /** 编码递归主体：chunks 采用 append-only 的分段缓冲，最后一次性 concat。 */
-function encodeInto(spec: RfcTypeSpec, value: unknown, chunks: Buffer[], depth: number): void {
+type FieldSpecs = readonly { name: string; type: RfcTypeSpec }[];
+
+function encodeInto(spec: RfcTypeSpec, value: unknown, chunks: Buffer[], depth: number, declaredFields: Map<FieldSpecs, Set<string>>): void {
   if (depth > MAX_CODEC_DEPTH) {
     throw new RfcError('RFC_CODEC_ERROR', 'Encoding nesting exceeds the maximum supported depth.');
   }
@@ -112,7 +114,7 @@ function encodeInto(spec: RfcTypeSpec, value: unknown, chunks: Buffer[], depth: 
       chunks.push(encodeBcd(spec, value));
       return;
     case 'STRUCTURE':
-      encodeStructure(spec.fields, value, chunks, depth);
+      encodeStructure(spec.fields, value, chunks, depth, declaredFields);
       return;
     case 'TABLE': {
       if (!Array.isArray(value)) {
@@ -123,7 +125,7 @@ function encodeInto(spec: RfcTypeSpec, value: unknown, chunks: Buffer[], depth: 
       prefix.writeUInt32BE(value.length, 0);
       chunks.push(prefix);
       for (const row of value) {
-        encodeInto(spec.rowType, row, chunks, depth + 1);
+        encodeInto(spec.rowType, row, chunks, depth + 1, declaredFields);
       }
       return;
     }
@@ -308,15 +310,20 @@ function encodeBcd(spec: RfcBcdSpec, value: unknown): Buffer {
 
 /** 结构体：要求普通对象（非数组/null），字段必须齐全且不得含未知键。 */
 function encodeStructure(
-  fields: readonly { name: string; type: RfcTypeSpec }[],
+  fields: FieldSpecs,
   value: unknown,
   chunks: Buffer[],
-  depth: number
+  depth: number,
+  declaredFields: Map<FieldSpecs, Set<string>>
 ): void {
   if (!isPlainObject(value)) {
     throw codecError('STRUCTURE value must be a plain object.', value);
   }
-  const declared = new Set(fields.map(f => f.name));
+  let declared = declaredFields.get(fields);
+  if (!declared) {
+    declared = new Set(fields.map(field => field.name));
+    declaredFields.set(fields, declared);
+  }
   for (const key of Object.keys(value)) {
     if (!declared.has(key)) {
       throw codecError(`STRUCTURE value has unknown field: ${key}.`, key);
@@ -327,7 +334,7 @@ function encodeStructure(
     if (fieldValue === undefined) {
       throw codecError(`STRUCTURE value is missing field: ${field.name}.`, field.name);
     }
-    encodeInto(field.type, fieldValue, chunks, depth + 1);
+    encodeInto(field.type, fieldValue, chunks, depth + 1, declaredFields);
   }
 }
 

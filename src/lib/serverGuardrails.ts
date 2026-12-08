@@ -8,7 +8,8 @@ export function adtClientOptions(guardrails: RuntimeGuardrailValues): { timeout:
 }
 
 export function usesSapExecutionGate(toolName: string): boolean {
-  return toolName !== 'sap'
+  return toolOperationClass(toolName) !== 'local'
+    && toolName !== 'sap'
     && toolName !== 'sapAdvanced'
     && toolName !== 'sapDebug'
     && toolName !== 'analyzeDependencyGraph'
@@ -86,10 +87,12 @@ export function usesSapExecutionGate(toolName: string): boolean {
  */
 export function createGateSelector(
   readGate: ToolExecutionGate,
-  writeGate: ToolExecutionGate
+  writeGate: ToolExecutionGate,
+  statelessReads = readGate !== writeGate
 ): (toolName: string) => ToolExecutionGate | undefined {
   return toolName => {
     if (!usesSapExecutionGate(toolName)) return undefined;
+    if (statelessReads && toolName === 'runReport') return undefined;
     if (CONTROLLED_WRITE_CHAIN_READONLY_TOOLS.has(toolName)) return writeGate;
     const operationClass = toolOperationClass(toolName);
     return operationClass === 'read-only' ? readGate : writeGate;

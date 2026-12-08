@@ -10,7 +10,7 @@ import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { McpError, ErrorCode } from "./lib/McpErrorCompat.js";
 import { serializeJsonText } from "./lib/jsonResponse.js";
 import { createMrtrElicitPort, ConfirmationRequiredError } from "./lib/MrtrElicitation.js";
-import { ADTClient, session_types } from "./adt/index.js";
+import { ADTClient, createReportJobClient, session_types } from "./adt/index.js";
 import path from 'path';
 import { AuthHandlers } from './handlers/AuthHandlers.js';
 import { TransportHandlers } from './handlers/TransportHandlers.js';
@@ -109,8 +109,9 @@ import { sourceCache } from './lib/sourceCache.js';
 import { configureLogLevel } from './lib/logger.js';
 import { AdtHttpSm21Client } from './sm21/AdtHttpSm21Client.js';
 import { sm21ConfigFromEnvironment } from './sm21/config.js';
-import { FOCUSED_VISIBLE_TOOL_NAMES, selectProfileTools, isReadOnlyLegacyTool, usesCompactToolCatalog } from './config/ToolProfiles.js';
-import { advancedReadTool, debugTool, handleAdvancedRead } from './handlers/AdvancedReadTools.js';
+import { isReadOnlyLegacyTool, usesCompactToolCatalog } from './config/ToolProfiles.js';
+import { buildConfiguredToolCatalog, filterCatalogForBasisRelease, selectVisibleCatalog } from './config/StaticToolCatalog.js';
+import { handleAdvancedRead } from './handlers/AdvancedReadTools.js';
 import { applyToolArgumentLimits } from './lib/requestLimits.js';
 import {
   detectBasisReleaseFromSystemInfo,
@@ -121,7 +122,7 @@ import {
   unavailableToolsForBasisRelease
 } from './config/SapReleaseCapability.js';
 import { REPOSITORY_OBJECT_KINDS } from './safe/repositoryCreationTypes.js';
-import { assertToolCatalogClassified, toolOperationClass } from './config/ToolOperationPolicy.js';
+import { toolOperationClass } from './config/ToolOperationPolicy.js';
 import { createCdsAnalysisClient } from './adt/CdsDependencyApi.js';
 import {
   createSourceGrepClient
@@ -137,7 +138,6 @@ import { HealthHandlers } from './handlers/HealthHandlers.js';
 import { GitBridgeHandlers, createGitBridgeTarget } from './handlers/GitBridgeHandlers.js';
 import { ReportHandlers } from './handlers/ReportHandlers.js';
 import { createReportVariantsClient } from './adt/ReportVariantsApi.js';
-import { createReportJobClient } from './adt/ReportJobApi.js';
 import { HelperRfcBridge } from './adt/HelperRfcApi.js';
 import { AnalyzeLintHandlers } from './handlers/AnalyzeLintHandlers.js';
 import type { HealthCapability } from './adt/HealthApi.js';
@@ -523,7 +523,9 @@ export class AbapAdtServer extends Server {
       createReportJobClient(
         createExecuteAbapClient(this.adtClient.httpClient),
         async (sql, rowLimit) => (await readClient.runQuery(sql, rowLimit, true)) ?? { values: [] },
-        createSpoolJobClient(bindSpoolJobQueryRunner(readClient))
+        createSpoolJobClient(bindSpoolJobQueryRunner(readClient)),
+        this.sessionResilience.statelessReads ? this.executionGate.run.bind(this.executionGate) : undefined,
+        this.sessionResilience.statelessReads ? this.readExecutionGate.run.bind(this.readExecutionGate) : undefined
       ),
       // helper 桥 rfc 域（rfc.helper-bridge 收编）：与 git 桥同 APC 目标；
       // allowlist 默认=callRfm 只读白名单（fail-closed）
@@ -1169,11 +1171,14 @@ export class AbapAdtServer extends Server {
 
 
         // Setup tool handlers
-    this.toolCatalog = this.createToolCatalog();
-    this.visibleToolCatalog = this.compactCatalog
-      ? [...this.toolCatalog.filter(tool => FOCUSED_VISIBLE_TOOL_NAMES.has(tool.name)), withCanonicalToolMetadata(advancedReadTool),
-        ...(this.safetyPolicy.systemRole === 'DEV' ? [withCanonicalToolMetadata(debugTool)] : [])]
-      : this.toolCatalog;
+    this.registerAnalyticReadHandlers();
+    this.toolCatalog = buildConfiguredToolCatalog({
+      systemRole: this.safetyPolicy.systemRole,
+      toolProfile: this.safetyPolicy.toolProfile,
+      compact: this.compactCatalog,
+      confirmationMode: this.safetyPolicy.confirmationMode
+    });
+    this.visibleToolCatalog = selectVisibleCatalog(this.toolCatalog, this.safetyPolicy.systemRole, this.compactCatalog);
     this.setupToolHandlers();
   }
 
@@ -1292,7 +1297,7 @@ export class AbapAdtServer extends Server {
   }
 
   getConfiguredToolCatalog(release = resolveConfiguredBasisRelease(process.env.SAP_MCP_BASIS_RELEASE)): ToolDefinition[] {
-    return this.visibleToolCatalog.filter(tool => release === undefined || isToolAvailableForBasisRelease(tool.name, release));
+    return filterCatalogForBasisRelease(this.visibleToolCatalog, release);
   }
 
   private dispatchDelegatedTool(toolName: string, args: Record<string, unknown>, signal?: AbortSignal) {
@@ -1339,30 +1344,7 @@ export class AbapAdtServer extends Server {
     });
   }
 
-  private createToolCatalog(): ToolDefinition[] {
-    const safeTools = this.safeAbapHandlers.getTools();
-    const safeDebugTools = this.safeDebugHandlers.getTools();
-    const completeControlledAdvancedTools = [
-      ...this.safeAdvancedHandlers.getTools(),
-      ...this.repositoryObjectCreationHandlers.getTools(true),
-      ...this.descriptionChangeHandlers.getTools(),
-      ...this.messageTextHandlers.getTools(),
-      ...this.textPoolHandlers.getTools(),
-      ...this.ui5WriteHandlers.getTools(),
-      ...this.repositoryObjectImportHandlers.getTools(),
-      ...this.cloneObjectHandlers.getTools(),
-      ...this.renameControlledHandlers.getTools()
-    ];
-    const controlledAdvancedTools = completeControlledAdvancedTools;
-    const qualityTools = this.safeQualityHandlers.getTools();
-    // 受控激活三工具：进入 development 分支与 workbench 显式名单的专属集合
-    const activationTools = this.safeActivationHandlers.getTools();
-    // 受控传输创建三工具：进入 development 分支与 workbench 显式名单的专属集合
-    const transportCreationTools = this.safeTransportCreationHandlers.getTools();
-    // CDS 依赖分析三工具：只读，进入 development/diagnostic-readonly/legacy-full
-    // 分支与 workbench 显式名单（business/operations/safe 不收录）
-    const cdsTools = this.cdsAnalysisHandlers.getTools();
-    const sm21Tools = this.sm21Handlers?.getTools() || [];
+  private registerAnalyticReadHandlers(): void {
     const analyticHandlers = [
       this.sourceGrepHandlers,
       this.crossReferenceHandlers,
@@ -1387,97 +1369,9 @@ export class AbapAdtServer extends Server {
       this.dependencyGraphHandlers,
       this.rfcProbeHandlers,
     ];
-    const analyticReadTools = [
-      ...analyticHandlers.flatMap(handler => {
-        const tools = handler.getTools();
-        for (const tool of tools) this.analyticReadHandlers.set(tool.name, handler);
-        return tools;
-      }),
-      // 报表变体清单只读工具（report.variants 收编）：与知识查询只读面同流向
-      ...[this.reportHandlers.getVariantsTool()],
-      // 本地 abaplint 静态分析（analysis.lint 收编）：纯客户端只读，无 SAP 交互
-      ...this.analyzeLintHandlers.getTools()
-    ];
-    // runUnitCoverage 是执行行为（运行被测对象的用户代码），按 other-mutation
-    // 语义仅进入 workbench 显式名单与 legacy-full 专家面，不给 development
-    // 组合面与 diagnostic-readonly。executeAbap 同级执行类（临时程序包装
-    // + ABAP Unit 单次运行），随 coverageTools 进同一 catalog 分组。
-    const coverageTools = [
-      ...this.unitCoverageHandlers.getTools(),
-      ...this.healthHandlers.getTools(),
-      ...this.executeAbapHandlers.getTools(),
-      ...this.gitBridgeHandlers.getTools(),
-      // 报表执行两工具（report.run/async 收编）：执行类（OTHER_MUTATION，
-      // DEV-only 门控）；variants 只读工具在 analyticReadTools
-      ...this.reportHandlers.getExecutionTools()
-    ];
-    const runtimeTools = [...this.highLevelReadHandlers.getTools(), ...sm21Tools, ...analyticReadTools];
-    const focusedTools = this.focusedTaskHandlers.getTools();
-    const legacyTools = [
-        ...this.authHandlers.getTools(),
-        ...this.transportHandlers.getTools(),
-        ...this.objectHandlers.getTools(),
-        ...this.classHandlers.getTools(),
-        ...this.codeAnalysisHandlers.getTools(),
-        ...this.objectLockHandlers.getTools(),
-        ...this.objectSourceHandlers.getTools(),
-        ...this.objectDeletionHandlers.getTools(),
-        ...this.objectManagementHandlers.getTools(),
-        ...this.objectRegistrationHandlers.getTools(),
-        ...this.nodeHandlers.getTools(),
-        ...this.discoveryHandlers.getTools(),
-        ...this.unitTestHandlers.getTools(),
-        ...this.prettyPrinterHandlers.getTools(),
-        ...this.gitHandlers.getTools(),
-        ...this.ddicHandlers.getTools(),
-        ...this.serviceBindingHandlers.getTools(),
-        ...this.queryHandlers.getTools(),
-        ...this.feedHandlers.getTools(),
-        ...this.debugHandlers.getTools(),
-        ...this.renameHandlers.getTools(),
-        ...this.atcHandlers.getTools(),
-        ...this.traceHandlers.getTools(),
-        ...this.refactorHandlers.getTools(),
-        ...this.revisionHandlers.getTools(),
-        ...this.rapGeneratorHandlers.getTools(),
-        {
-          name: 'healthcheck',
-          description: 'Check local MCP process health and configured target identity without contacting SAP',
-          inputSchema: {
-            type: 'object' as const,
-            properties: {}
-          }
-        }
-      ];
-    const completeCatalog = [
-      ...safeTools,
-      ...safeDebugTools,
-      ...controlledAdvancedTools,
-      ...qualityTools,
-      ...activationTools,
-      ...transportCreationTools,
-      ...cdsTools,
-      ...coverageTools,
-      ...runtimeTools,
-      ...focusedTools,
-      ...legacyTools
-    ];
-    assertToolCatalogClassified([...completeCatalog, advancedReadTool, debugTool].map(tool => tool.name));
-    return selectProfileTools(
-      this.safetyPolicy.toolProfile,
-      safeTools,
-      legacyTools,
-      runtimeTools,
-      safeDebugTools,
-      this.safetyPolicy.systemRole,
-      controlledAdvancedTools,
-      qualityTools,
-      focusedTools,
-      activationTools,
-      transportCreationTools,
-      cdsTools,
-      coverageTools
-    ).map(withCanonicalToolMetadata);
+    for (const handler of analyticHandlers) {
+      for (const tool of handler.getTools()) this.analyticReadHandlers.set(tool.name, handler);
+    }
   }
 
   private async dispatchTool(
@@ -1987,29 +1881,6 @@ export class AbapAdtServer extends Server {
       console.error('[MCP Error]', error);
     };
   }
-}
-
-function withCanonicalToolMetadata(tool: ToolDefinition): ToolDefinition {
-  const operationClass = toolOperationClass(tool.name);
-  if (!operationClass) throw new Error(`MCP tool '${tool.name}' has no operation policy classification.`);
-  const local = operationClass === 'local';
-  const readOnly = local || operationClass === 'read-only';
-  const metadataClass = local ? 'local-only' : readOnly ? 'read-only tenant' : 'mutating tenant';
-  return {
-    ...tool,
-    annotations: {
-      readOnlyHint: readOnly,
-      destructiveHint: !readOnly,
-      idempotentHint: readOnly,
-      openWorldHint: !local,
-      ...tool.annotations
-    },
-    _meta: {
-      operationClass: metadataClass,
-      approvalRequired: false,
-      ...tool._meta
-    }
-  };
 }
 
 export async function main(): Promise<void> {

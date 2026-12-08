@@ -55,11 +55,13 @@ export function xmlFlatArray<T>(xml: any, ...path: string[]): T[] {
     else return [xml]
   }
 
-  if (isArray(xml))
-    return xml.reduce(
-      (arr: any[], x: any) => [...arr, ...xmlFlatArray(x, ...path)],
-      []
-    )
+  if (isArray(xml)) {
+    const result: T[] = []
+    for (const item of xml) {
+      for (const value of xmlFlatArray<T>(item, ...path)) result.push(value)
+    }
+    return result
+  }
 
   if (isObject(xml)) {
     const [idx, ...rest] = path

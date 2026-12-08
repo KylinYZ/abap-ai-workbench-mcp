@@ -72,6 +72,18 @@ export function encodeTextFrame(payload: string): Buffer {
 
 /** 服务端帧解析状态机：从缓冲区提取完整帧（返回 null 表示不完整）。 */
 export function parseFrame(buffer: Buffer): { opcode: number; payload: Buffer; rest: Buffer } | null {
+  const header = parseFrameHeader(buffer);
+  if (!header || buffer.length < header.size) return null;
+  const { opcode, masked, offset, size } = header;
+  const payload = Buffer.from(buffer.subarray(offset + (masked ? 4 : 0), size));
+  if (masked) {
+    const mask = buffer.subarray(offset, offset + 4);
+    for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4];
+  }
+  return { opcode, payload, rest: buffer.subarray(size) };
+}
+
+function parseFrameHeader(buffer: Buffer) {
   if (buffer.length < 2) return null;
   const opcode = buffer[0] & 0x0f;
   const masked = (buffer[1] & 0x80) !== 0;
@@ -88,22 +100,18 @@ export function parseFrame(buffer: Buffer): { opcode: number; payload: Buffer; r
     len = Number(big);
     offset = 10;
   }
-  const maskLen = masked ? 4 : 0;
-  if (buffer.length < offset + maskLen + len) return null;
-  let payload = Buffer.from(buffer.subarray(offset + maskLen, offset + maskLen + len));
-  if (masked) {
-    const mask = buffer.subarray(offset, offset + 4);
-    for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4];
-  }
-  return { opcode, payload, rest: buffer.subarray(offset + maskLen + len) };
+  return { opcode, masked, offset, size: offset + (masked ? 4 : 0) + len };
 }
 
 /** 桥连接：一次握手 + JSON 请求相关联的响应读取。 */
 export class ApcWebSocketConnection {
   private socket: net.Socket | null = null;
-  private buffer = Buffer.alloc(0);
-  private pending = new Map<string, { resolve: (v: string) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
-  private pushHandler: ApcBridgeFrameHandler | null = null;
+  private header = Buffer.alloc(0);
+  private frameChunks: Buffer[] = [];
+  private frameBytes = 0;
+  private frameSize = 0;
+  private pending = new Map<string, { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
+  private pushHandler: ((payload: string, parsed: unknown) => void) | null = null;
   private closedByServer = false;
   welcome!: ApcBridgeWelcome & { data: Record<string, unknown> }; // connect() 握手后填充
 
@@ -120,7 +128,7 @@ export class ApcWebSocketConnection {
     const conn = new (ApcWebSocketConnection as any)(null) as ApcWebSocketConnection;
     conn.socket = socket;
 
-    const handshake = await new Promise<string>((resolve, reject) => {
+    const { handshake, extra } = await new Promise<{ handshake: string; extra: Buffer }>((resolve, reject) => {
       const timer = setTimeout(() => { socket.destroy(); reject(new Error('websocket handshake timed out')); }, timeoutMs);
       socket.once('error', (e) => { clearTimeout(timer); reject(e); });
       socket.once('connect', () => {
@@ -134,19 +142,21 @@ export class ApcWebSocketConnection {
           `Authorization: ${options.authorization}\r\n\r\n`
         );
       });
-      let buf = Buffer.alloc(0);
+      const handshakeChunks: Buffer[] = [];
+      const delimiter = Buffer.from('\r\n\r\n');
+      let matched = 0;
       const onData = (chunk: Buffer) => {
-        buf = Buffer.concat([buf, chunk]);
-        const idx = buf.indexOf('\r\n\r\n');
-        if (idx === -1) return;
-        socket.off('data', onData);
-        clearTimeout(timer);
-        resolve(buf.subarray(0, idx).toString('utf8'));
-        // 剩余字节（welcome 帧开头）交还帧解析器
-        conn.buffer = Buffer.concat([conn.buffer, buf.subarray(idx + 4)]);
-        socket.on('data', (d) => conn.onData(d));
-        socket.on('close', () => conn.onClose());
-        socket.on('error', () => conn.onClose());
+        for (let index = 0; index < chunk.length; index++) {
+          const byte = chunk[index];
+          matched = byte === delimiter[matched] ? matched + 1 : byte === delimiter[0] ? 1 : 0;
+          if (matched !== delimiter.length) continue;
+          handshakeChunks.push(chunk.subarray(0, index + 1));
+          socket.off('data', onData);
+          clearTimeout(timer);
+          resolve({ handshake: Buffer.concat(handshakeChunks).subarray(0, -4).toString('utf8'), extra: chunk.subarray(index + 1) });
+          return;
+        }
+        handshakeChunks.push(chunk);
       };
       socket.on('data', onData);
     });
@@ -163,19 +173,60 @@ export class ApcWebSocketConnection {
     }
 
     // 等 welcome 帧（无 id 匹配需求，取首条推送）
-    const welcomeRaw = await new Promise<string>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('welcome frame timed out')), timeoutMs);
-      conn.pushHandler = (payload) => { clearTimeout(timer); resolve(payload); };
-      // welcome 可能已随握手响应同包到达（字节已在缓冲区）——立即排空
-      conn.drain();
-    });
-    conn.welcome = JSON.parse(welcomeRaw) as ApcBridgeWelcome;
+    try {
+      conn.welcome = await new Promise<ApcBridgeWelcome>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('welcome frame timed out')), timeoutMs);
+        conn.pushHandler = (_payload, parsed) => {
+          clearTimeout(timer);
+          if (parsed instanceof SyntaxError) reject(parsed);
+          else resolve(parsed as ApcBridgeWelcome);
+        };
+        socket.on('data', (chunk) => conn.onData(chunk));
+        socket.on('close', () => conn.onClose());
+        socket.on('error', () => conn.onClose());
+        conn.onData(extra);
+      });
+    } catch (error) {
+      conn.close();
+      throw error;
+    }
     return conn;
   }
 
   private onData(chunk: Buffer): void {
-    this.buffer = Buffer.concat([this.buffer, chunk]);
-    this.drain();
+    while (chunk.length > 0) {
+      if (!this.frameSize) {
+        const prefixSize = Math.min(10 - this.header.length, chunk.length);
+        const prefix = chunk.subarray(0, prefixSize);
+        const candidate = this.header.length ? Buffer.concat([this.header, prefix]) : prefix;
+        let header;
+        try {
+          header = parseFrameHeader(candidate);
+        } catch {
+          this.header = Buffer.alloc(0);
+          return;
+        }
+        if (!header) {
+          this.header = candidate;
+          return;
+        }
+        this.frameSize = header.size;
+        if (this.header.length) this.frameChunks.push(this.header);
+        this.frameBytes = this.header.length;
+        this.header = Buffer.alloc(0);
+      }
+      const count = Math.min(this.frameSize - this.frameBytes, chunk.length);
+      this.frameChunks.push(chunk.subarray(0, count));
+      this.frameBytes += count;
+      chunk = chunk.subarray(count);
+      if (this.frameBytes !== this.frameSize) return;
+      const frame = parseFrame(this.frameChunks.length === 1 ? this.frameChunks[0] : Buffer.concat(this.frameChunks, this.frameSize))!;
+      this.frameChunks = [];
+      this.frameBytes = this.frameSize = 0;
+      if (frame.opcode === 0x9) this.socket?.write(pongFrame(frame.payload));
+      if (frame.opcode === 0x8) { this.onClose(); return; }
+      if (frame.opcode === 0x1) this.deliver(frame.payload.toString('utf8'));
+    }
   }
 
   private onClose(): void {
@@ -188,48 +239,26 @@ export class ApcWebSocketConnection {
     this.socket = null;
   }
 
-  private drain(): void {
-    while (true) {
-      let frame;
-      try {
-        frame = parseFrame(this.buffer);
-      } catch (e) {
-        this.buffer = Buffer.alloc(0);
-        return;
-      }
-      if (!frame) return;
-      this.buffer = frame.rest;
-      if (frame.opcode === 0x9) { // ping → pong
-        this.socket?.write(pongFrame(frame.payload));
-        continue;
-      }
-      if (frame.opcode === 0x8) { this.onClose(); return; }
-      if (frame.opcode === 0x1) {
-        // 文本帧即完整消息（SAP APC 响应为单帧；续帧协议暂不涉及）
-        this.deliver(frame.payload.toString('utf8'));
-      }
-    }
-  }
-
   private deliver(payload: string): void {
     let id = '';
+    let parsed: any;
     try {
-      const parsed = JSON.parse(payload);
+      parsed = JSON.parse(payload);
       id = typeof parsed?.id === 'string' ? parsed.id : '';
-    } catch (e) { id = ''; }
+    } catch (error) { parsed = error; }
     const pendingEntry = id ? this.pending.get(id) : undefined;
     if (pendingEntry) {
       this.pending.delete(id);
       clearTimeout(pendingEntry.timer);
-      pendingEntry.resolve(payload);
+      pendingEntry.resolve(parsed);
       return;
     }
     if (this.pending.size === 0 && !id) {
-      this.pushHandler?.(payload);
+      this.pushHandler?.(payload, parsed);
       return;
     }
     // 不匹配的推送：作为 push 上抛（welcome 类）
-    this.pushHandler?.(payload);
+    this.pushHandler?.(payload, parsed);
   }
 
   /** 发送 JSON 请求并等待同 id 响应（超时抛错）。 */
@@ -237,7 +266,7 @@ export class ApcWebSocketConnection {
     if (!this.socket) throw new Error('websocket connection is closed');
     const id = String(payload.id ?? '');
     const timeout = timeoutMs ?? 60000;
-    const result = await new Promise<string>((resolve, reject) => {
+    return new Promise<Record<string, unknown>>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`websocket request timed out after ${timeout} ms (id=${id})`));
@@ -245,7 +274,6 @@ export class ApcWebSocketConnection {
       this.pending.set(id, { resolve, reject, timer });
       this.socket!.write(encodeTextFrame(JSON.stringify(payload)));
     });
-    return JSON.parse(result) as Record<string, unknown>;
   }
 
   /** 发送 close 帧并销毁套接字。 */

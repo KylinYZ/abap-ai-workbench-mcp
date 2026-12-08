@@ -24,6 +24,10 @@ export class FocusedTaskHandlers {
   }
 
   getTools(): ToolDefinition[] {
+    return FocusedTaskHandlers.getTools(this.compact);
+  }
+
+  static getTools(compact: boolean): ToolDefinition[] {
     return [
       {
         name: 'sap',
@@ -37,8 +41,8 @@ export class FocusedTaskHandlers {
           },
           required: ['action']
         },
-        annotations: { readOnlyHint: !this.compact, destructiveHint: this.compact, idempotentHint: !this.compact, openWorldHint: true },
-        _meta: { operationClass: this.compact ? 'mutating tenant' : 'read-only tenant', approvalRequired: false }
+        annotations: { readOnlyHint: !compact, destructiveHint: compact, idempotentHint: !compact, openWorldHint: true },
+        _meta: { operationClass: compact ? 'mutating tenant' : 'read-only tenant', approvalRequired: false }
       },
       {
         name: 'sapDoctor',

@@ -16,3 +16,6 @@ sap_dev.env*
 *.env
 !*.env.example
 sap-mcp.toml
+
+.tsbuildinfo*
+.jest-cache/

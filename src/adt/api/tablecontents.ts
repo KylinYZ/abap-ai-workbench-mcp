@@ -215,16 +215,112 @@ const parseColumn = (raw: any) => {
     const meta: QueryResultColumn = { name, type, description, keyAttribute, colType, isKeyFigure, length }
     return { values, meta }
 }
-export function parseQueryResponse(body: string) {
-    const raw = fullParse(body, { removeNSPrefix: true, parseTagValue: false })
-    const fields = xmlArray(raw, "tableData", "columns").map(parseColumn)
-    const columns = fields.map(c => c.meta)
-    const longest = fields.map(f => f.values).reduce((m, l) => l.length > m.length ? l : m, [])
-    const row = (_: any, i: number) => fields.reduce((r, f) => {
-        return { ...r, [f.meta.name]: f.values[i] }
-    }, {} as any)
-    const values = longest.map(row)
+
+const decodeXmlText = (value: string): string => value.replace(/&(#(?:[xX][0-9a-fA-F]+|\d+)|amp|lt|gt|quot|apos);/g, (entity, code: string) => {
+    if (code === 'amp') return '&'
+    if (code === 'lt') return '<'
+    if (code === 'gt') return '>'
+    if (code === 'quot') return '"'
+    if (code === 'apos') return "'"
+    const number = code[1].toLowerCase() === 'x' ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10)
+    return number > 0 && number <= 0x10ffff && !(number >= 0xd800 && number <= 0xdfff) ? String.fromCodePoint(number) : entity
+})
+
+type QueryField = ReturnType<typeof parseColumn>
+
+function scanQueryFields(body: string): QueryField[] | undefined {
+    if (body.includes('\r')) body = body.replace(/\r\n?/g, '\n')
+    let position = body.charCodeAt(0) === 0xfeff ? 1 : 0
+    const declaration = /\s*<\?xml\s+[^?]*\?>/y
+    const tag = /\s*<(\/?)([\w.-]+:)?([\w.-]+)((?:\s+[\w.:-]+\s*=\s*"[^"<]*")*)\s*(\/?)>/y
+    const attributes = /\s+([\w.-]+:)?([\w.-]+)\s*=\s*"([^"]*)"/g
+    function takeTag(name: string, closing = false) {
+        tag.lastIndex = position
+        const match = tag.exec(body)
+        if (match?.[3] !== name || Boolean(match[1]) !== closing || (closing && (match[4] || match[5]))) return undefined
+        position = tag.lastIndex
+        return match
+    }
+    declaration.lastIndex = position
+    if (declaration.test(body)) position = declaration.lastIndex
+    const root = takeTag('tableData')
+    if (!root) return undefined
+    const fields: QueryField[] = []
+    while (!root[5]) {
+        const end = takeTag('tableData', true)
+        if (end) {
+            if (end[2] !== root[2]) return undefined
+            break
+        }
+        const column = takeTag('columns')
+        if (!column || column[5] || column[4]) return undefined
+        const metadata = takeTag('metadata')
+        if (!metadata?.[4]) return undefined
+        if (!metadata[5]) {
+            const close = takeTag('metadata', true)
+            if (!close || close[2] !== metadata[2]) return undefined
+        }
+        const raw: Record<string, unknown> = {}
+        for (const [, prefix, name, text] of metadata[4].matchAll(attributes)) {
+            if (prefix === 'xmlns:' || (!prefix && name === 'xmlns')) continue
+            if (Object.hasOwn(raw, `@_${name}`)) return undefined
+            const value = decodeXmlText(text)
+            const trimmed = value.trim()
+            if (trimmed === 'true' || trimmed === 'false') raw[`@_${name}`] = trimmed === 'true'
+            else if (/^[0-9]{1,15}$/.test(trimmed)) raw[`@_${name}`] = Number(trimmed)
+            else if (trimmed !== '' && Number.isFinite(Number(trimmed))) return undefined
+            else raw[`@_${name}`] = value
+        }
+        const dataset = takeTag('dataSet')
+        if (!dataset || dataset[4]) return undefined
+        const values: string[] = []
+        let lonePairedEmpty = false
+        while (!dataset[5]) {
+            const end = takeTag('dataSet', true)
+            if (end) {
+                if (end[2] !== dataset[2]) return undefined
+                break
+            }
+            const cell = takeTag('data')
+            if (!cell || cell[4]) return undefined
+            if (cell[5]) {
+                values.push('')
+                continue
+            }
+            const textEnd = body.indexOf('<', position)
+            if (textEnd === -1) return undefined
+            const text = body.slice(position, textEnd)
+            position = textEnd
+            const close = takeTag('data', true)
+            if (!close || close[2] !== cell[2]) return undefined
+            lonePairedEmpty = !text
+            values.push(decodeXmlText(text))
+        }
+        const close = takeTag('columns', true)
+        if (!close || close[2] !== column[2]) return undefined
+        fields.push({ meta: parseColumn({ metadata: raw }).meta, values: values.length === 1 && lonePairedEmpty ? [] : values })
+    }
+    return body.slice(position).trim() === '' ? fields : undefined
+}
+
+export function parseQueryResponse(body: string): QueryResult {
+    const fields = scanQueryFields(body) ?? parseQueryFields(body)
+    const columns = fields.map(field => field.meta)
+    const longest = fields.reduce((size, field) => Math.max(size, field.values.length), 0)
+    const values = Array.from({ length: longest }, (_, index) => Object.fromEntries(
+        fields.map(field => [field.meta.name, field.values[index]])
+    ))
     return { columns, values }
+}
+
+function parseQueryFields(body: string): QueryField[] {
+    const numericEntities = /&#(?:\d+|[xX][\da-fA-F]+);/.test(body)
+    if (numericEntities && body.includes('&#X')) {
+        body = body.replace(/<!\[CDATA\[[\s\S]*?\]\]>|<!--[\s\S]*?-->|&#X(?=[\da-fA-F]+;)/g,
+            token => token === '&#X' ? '&#x' : token)
+    }
+    const raw = fullParse(body, { removeNSPrefix: true, parseTagValue: false, htmlEntities: numericEntities })
+    return xmlArray(raw, 'tableData', 'columns').map(parseColumn)
 }
 
 /**

@@ -3,6 +3,7 @@ import { BaseHandler } from './BaseHandler.js';
 import type { ToolDefinition } from '../types/tools.js';
 import { ADTClient, session_types } from "../adt/index.js";
 import { serializeJsonText } from '../lib/jsonResponse';
+import { sourceCache } from '../lib/sourceCache';
 
 export class ObjectDeletionHandlers extends BaseHandler {
   getTools(): ToolDefinition[] {
@@ -73,6 +74,9 @@ export class ObjectDeletionHandlers extends BaseHandler {
         ErrorCode.InternalError,
         `Failed to delete object: ${detailedError}`
       );
+    } finally {
+      sourceCache.delete(args.objectUrl);
+      sourceCache.delete(`${args.objectUrl.replace(/\/$/, '')}/source/main`);
     }
   }
 }

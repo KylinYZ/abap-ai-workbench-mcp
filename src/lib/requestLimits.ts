@@ -277,18 +277,23 @@ function stripSqlLiteralsAndComments(value: string): string {
 
 export function assertToolResponseSize(toolResult: unknown, maxResponseBytes: number): void {
   if (!isRecord(toolResult) || !Array.isArray(toolResult.content)) return;
+  const structuredContent = toolResult.structuredContent;
+  const compactText = getCompactResponseText(toolResult, structuredContent);
+  let compactBytes: number | undefined;
   let totalBytes = 0;
   for (const item of toolResult.content) {
     if (isRecord(item) && item.type === 'text' && typeof item.text === 'string') {
-      totalBytes += Buffer.byteLength(item.text, 'utf8');
+      const bytes = Buffer.byteLength(item.text, 'utf8');
+      if (item.text === compactText) compactBytes = bytes;
+      totalBytes += bytes;
       if (totalBytes > maxResponseBytes) {
         throw new McpError(413, `Tool text response exceeds the ${maxResponseBytes}-byte response limit. Narrow the request or retrieve fewer rows.`);
       }
     }
   }
-  if (toolResult.structuredContent !== undefined) {
+  if (structuredContent !== undefined) {
     // Structured output travels alongside visible content and must share the same response budget.
-    totalBytes += Buffer.byteLength(JSON.stringify(toolResult.structuredContent), 'utf8');
+    totalBytes += compactBytes ?? Buffer.byteLength(compactText ?? JSON.stringify(structuredContent), 'utf8');
     if (totalBytes > maxResponseBytes) {
       throw new McpError(413, `Tool response exceeds the ${maxResponseBytes}-byte response limit. Narrow the request or retrieve fewer rows.`);
     }
@@ -306,3 +311,4 @@ function validatedLimit(field: string, value: unknown, defaultValue: number, max
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
+import { getCompactResponseText } from './jsonResponse.js';

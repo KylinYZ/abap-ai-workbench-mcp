@@ -1,6 +1,8 @@
-/** @type {import('ts-jest').JestConfigWithTsJest} */
+/** @type {import('jest').Config} */
 module.exports = {
-  preset: 'ts-jest',
+  transform: { '^.+\\.ts$': '<rootDir>/scripts/jest-fast-ts-transformer.cjs' },
+  maxWorkers: Math.min(8, Math.max(2, Math.floor(require('node:os').availableParallelism() / 2))),
+  cacheDirectory: '<rootDir>/.jest-cache',
   testEnvironment: 'node',
   roots: ['<rootDir>/src'],
   testMatch: ['**/__tests__/**/*.test.ts'],
@@ -8,10 +10,10 @@ module.exports = {
   moduleNameMapper: {
     '^(\\.{1,2}/.*)\\.js$': '$1'
   },
-  collectCoverage: true,
+  collectCoverage: false,
   collectCoverageFrom: [
     'src/**/*.ts',
-    '!src/__tests__/**'
+    '!src/**/__tests__/**'
   ],
   coverageDirectory: 'coverage',
   coverageReporters: ['text', 'lcov'],
@@ -23,5 +25,5 @@ module.exports = {
     './src/lib/sourceCache.ts': { statements: 90, branches: 85, lines: 90 },
     './src/safe/ChangePlanStore.ts': { statements: 90, lines: 90 }
   },
-  verbose: true
+  verbose: false
 };

@@ -1,4 +1,5 @@
 import { AbapAdtServer } from '../index';
+import { buildStaticToolCatalog } from '../config/StaticToolCatalog';
 import type { ADTClient } from '../adt/index.js';
 import { createGitBridgeTarget } from '../handlers/GitBridgeHandlers';
 import { sourceCache } from '../lib/sourceCache';
@@ -66,6 +67,24 @@ describe('tool catalog integrity and raw advanced role policy', () => {
     expect(compact.map(tool => tool.name)).not.toContain('previewRepositoryObjectCreation');
     expect(workbench.getConfiguredToolCatalog(757)).toHaveLength(188);
     expect(workbench.getConfiguredToolCatalog(757).map(tool => tool.name)).toContain('previewRepositoryObjectCreation');
+  });
+
+  it.each(['DEV', 'QAS', 'PRD', '', 'UNKNOWN'])('matches the static catalog for %s across profiles and BASIS releases', role => {
+    const environment = { ...process.env };
+    try {
+      delete process.env.SAP_MCP_CONFIRMATION_MODE;
+      delete process.env.SAP_MCP_BASIS_RELEASE;
+      for (const profile of ['focused', 'business', 'operations', 'expert', 'safe', 'development',
+        'development-workbench', 'diagnostic-readonly', 'legacy-full']) {
+        const server = configureServer(role, profile);
+        for (const basisRelease of [751, 753, 757, undefined]) {
+          expect(buildStaticToolCatalog({ systemRole: role, toolProfile: profile, basisRelease }))
+            .toEqual(server.getConfiguredToolCatalog(basisRelease));
+        }
+      }
+    } finally {
+      process.env = environment;
+    }
   });
 
   it.each([true, false])('routes focused object and transport reads correctly with statelessReads=%s', async statelessReads => {

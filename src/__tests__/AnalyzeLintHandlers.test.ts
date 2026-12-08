@@ -9,7 +9,8 @@ describe('AnalyzeLintHandlers', () => {
     expect(tools).toHaveLength(1);
     expect(tools[0]!.name).toBe('analyzeLint');
     expect(tools[0]!.annotations?.readOnlyHint).toBe(true);
-    expect(tools[0]!._meta?.operationClass).toBe('read-only tenant');
+    expect(tools[0]!.annotations?.openWorldHint).toBe(false);
+    expect(tools[0]!._meta?.operationClass).toBe('local-only');
   });
 
   it('supports only analyzeLint', () => {

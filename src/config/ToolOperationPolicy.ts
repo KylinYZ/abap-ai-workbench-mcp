@@ -158,7 +158,7 @@ export const CONTROLLED_ACTIVATION_TOOL_NAMES = new Set([
 ]);
 
 const LOCAL_TOOL_NAMES = new Set([
-  'analyzeDependencyGraph',
+  'analyzeDependencyGraph', 'analyzeLint',
   'healthcheck', 'getAbapChangeStatus', 'getAbapObjectCreationStatus',
   'getDebugOperationStatus', 'revokeDebugSession', 'getQualityCheckStatus', 'getDescriptionChangeStatus',
   'getRepositoryObjectCreationStatus', 'getRepositoryObjectCleanupStatus',
@@ -178,8 +178,6 @@ const READ_ONLY_TOOL_NAMES = new Set([
   'syntaxCheckCode', 'syntaxCheckCdsUrl', 'codeCompletion', 'findDefinition', 'usageReferences',
   'syntaxCheckTypes', 'codeCompletionFull', 'codeCompletionElement', 'usageReferenceSnippets',
   'fixProposals', 'fragmentMappings', 'abapDocumentation', 'inactiveObjects', 'objectRegistrationInfo',
-  // 本地 abaplint 静态分析（analysis.lint 收编）：纯客户端只读，无 SAP 交互
-  'analyzeLint',
   // 报表变体清单（report.variants 收编）：VARID/VARIT 只读 SQL
   'getReportVariants',
   'validateNewObject', 'getObjectSource', 'nodeContents', 'mainPrograms', 'featureDetails', 'collectionFeatureDetails',

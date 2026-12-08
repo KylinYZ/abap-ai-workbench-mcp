@@ -1,4 +1,5 @@
 import { applyToolArgumentLimits, assertReadOnlyQuery, assertToolResponseSize } from '../lib/requestLimits';
+import { jsonToolResult } from '../lib/jsonResponse';
 
 const guardrails = {
   queryDefaultRows: 200,
@@ -255,6 +256,27 @@ describe('request limits', () => {
       content: [{ type: 'text', text: 'a' }],
       structuredContent: { diff: '中' }
     }, 14)).toThrow('response limit');
+  });
+
+  it('counts both channels at the exact limit for compact, pretty and Markdown text', () => {
+    const original = process.env.SAP_MCP_JSON_PRETTY;
+    const value = { value: '中文\n  x', array: [true, null, 123] };
+    try {
+      process.env.SAP_MCP_JSON_PRETTY = 'false';
+      const compact = jsonToolResult(value);
+      process.env.SAP_MCP_JSON_PRETTY = 'true';
+      const pretty = jsonToolResult(value);
+      expect(pretty.content[0].text).toBe(JSON.stringify(value, undefined, 2));
+      const markdown = { content: [{ type: 'text', text: '# 摘要\n```json\n' + compact.content[0].text + '\n```' }], structuredContent: value };
+      for (const response of [compact, pretty, markdown]) {
+        const budget = Buffer.byteLength(response.content[0].text) + Buffer.byteLength(JSON.stringify(value));
+        expect(() => assertToolResponseSize(response, budget)).not.toThrow();
+        expect(() => assertToolResponseSize(response, budget - 1)).toThrow('response limit');
+      }
+    } finally {
+      if (original === undefined) delete process.env.SAP_MCP_JSON_PRETTY;
+      else process.env.SAP_MCP_JSON_PRETTY = original;
+    }
   });
 
   it('does not include rejected response content in the error', () => {

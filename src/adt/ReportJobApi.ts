@@ -204,11 +204,18 @@ export interface ReportJobClient {
 export function createReportJobClient(
   executor: ReportJobExecutor,
   runQuery?: FmTestDataQueryRunner,
-  spool?: RunReportDeps['spool']
+  spool?: RunReportDeps['spool'],
+  runSubmission?: <T>(operation: () => Promise<T>) => Promise<T>,
+  runRead?: <T>(operation: () => Promise<T>) => Promise<T>
 ): ReportJobClient {
+  const submit = (input: SubmitReportJobInput) => submitReportJob(executor, { runQuery }, input)
   return {
-    submitReportJob: input => submitReportJob(executor, { runQuery }, input),
-    runReport: input => runReport(executor, { runQuery, spool }, input)
+    submitReportJob: submit,
+    runReport: input => runReport(executor, {
+      submit: runSubmission ? request => runSubmission(() => submit(request)) : submit,
+      runQuery: runRead && runQuery ? (sql, limit) => runRead(() => runQuery(sql, limit)) : runQuery,
+      spool: runRead && spool ? { readSpoolContent: id => runRead(() => spool.readSpoolContent(id)) } : spool
+    }, input)
   }
 }
 
@@ -243,10 +250,13 @@ export interface RunReportResult {
 }
 
 export interface RunReportDeps {
+  submit?: ReportJobClient['submitReportJob']
   runQuery?: FmTestDataQueryRunner
   spool?: { readSpoolContent(requestNumber: number): Promise<{ contentType: string; text?: string; rawNote?: string }> }
   /** 轮询间隔毫秒（缺省 2000；测试注入 1ms 避免真实等待）。 */
   pollIntervalMs?: number
+  now?: () => number
+  sleep?: (ms: number) => Promise<void>
 }
 
 /** 单元格容错读取。 */
@@ -270,7 +280,9 @@ export async function runReport(
 ): Promise<RunReportResult> {
   const capability = 'runReport'
   const waitSeconds = Math.min(Math.max(Number(input?.waitSeconds ?? 60) || 60, 5), 300)
-  const submitted = await submitReportJob(executor, { runQuery: deps.runQuery }, input)
+  const submitted = await (deps.submit
+    ? deps.submit(input)
+    : submitReportJob(executor, { runQuery: deps.runQuery }, input))
   const notes = [...submitted.notes]
 
   if (!deps.runQuery || !deps.spool) {
@@ -278,16 +290,18 @@ export async function runReport(
   }
   const jobCountCond = `'${submitted.jobCount.replace(/'/g, "''")}'`
   const pollInterval = Math.max(deps.pollIntervalMs ?? 2000, 1)
-  const deadline = Date.now() + waitSeconds * 1000
+  const now = deps.now ?? Date.now
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)))
+  const deadline = now() + waitSeconds * 1000
   let status = ''
-  while (Date.now() < deadline) {
+  while (now() < deadline) {
     const rows = (await deps.runQuery(
       `SELECT status FROM tbtco WHERE jobname = '${submitted.jobName.replace(/'/g, "''")}' AND jobcount = ${jobCountCond}`,
       5
     )).values ?? []
     status = rows.length > 0 ? jobCellText(rows[0]!, 'STATUS').toUpperCase() : ''
     if (status === 'F' || status === 'A') break
-    await new Promise(resolve => setTimeout(resolve, pollInterval))
+    await sleep(pollInterval)
   }
   const result: RunReportResult = {
     ...submitted,

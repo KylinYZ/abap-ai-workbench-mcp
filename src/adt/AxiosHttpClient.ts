@@ -1,3 +1,5 @@
+import http from 'node:http'
+import https from 'node:https'
 import axios, {
   Axios,
   AxiosRequestConfig,
@@ -27,6 +29,7 @@ const toAxiosConfig = (
     url: options.url,
     headers: options.headers || {},
     params: options.qs,
+    httpAgent: options.httpAgent,
     httpsAgent: options.httpsAgent,
     timeout: options.timeout,
     signal: options.signal,
@@ -70,15 +73,38 @@ const axiosRespToHttp = (raw: AxiosResponse): HttpClientResponse => {
   }
 }
 
+export const keepAliveAgentOptions = Object.freeze({
+  keepAlive: true, keepAliveMsecs: 15_000, timeout: 55_000, maxSockets: 16, maxFreeSockets: 8
+})
+
 export class AxiosHttpClient implements HttpClient {
   private axios: Axios
+  private readonly httpAgent?: http.Agent
+  private readonly httpsAgent?: https.Agent
   constructor(
     private baseURL: string,
     private config?: ClientOptions,
     private sapClient?: string
   ) {
     const conf = toAxiosConfig({ ...config })
-    this.axios = axios.create({ ...conf, baseURL, ...(config?.restrictToConfiguredTarget && { maxRedirects: 0 }) })
+    if (!conf.httpAgent) this.httpAgent = new http.Agent(keepAliveAgentOptions)
+    if (!conf.httpsAgent) this.httpsAgent = new https.Agent(keepAliveAgentOptions)
+    this.axios = axios.create({
+      ...conf,
+      baseURL,
+      headers: AxiosHeaders.concat({ 'Accept-Encoding': 'gzip, deflate' }, config?.headers),
+      httpAgent: conf.httpAgent ?? this.httpAgent,
+      httpsAgent: conf.httpsAgent ?? this.httpsAgent,
+      responseType: 'text',
+      transformResponse: [],
+      transitional: { silentJSONParsing: false, forcedJSONParsing: false },
+      ...(config?.restrictToConfiguredTarget && { maxRedirects: 0 })
+    })
+  }
+
+  close(): void {
+    this.httpAgent?.destroy()
+    this.httpsAgent?.destroy()
   }
   async request(options: HttpClientOptions): Promise<HttpClientResponse> {
     try {

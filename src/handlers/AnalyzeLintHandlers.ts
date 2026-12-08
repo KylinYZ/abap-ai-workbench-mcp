@@ -45,8 +45,8 @@ export class AnalyzeLintHandlers {
             }
           }
         },
-        annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-        _meta: { operationClass: 'read-only tenant', approvalRequired: false }
+        annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        _meta: { operationClass: 'local-only', approvalRequired: false }
       }
     ];
   }

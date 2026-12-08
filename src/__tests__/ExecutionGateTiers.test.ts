@@ -1,17 +1,76 @@
-import { ADTClient } from '../adt/index';
+import { ADTClient, createReportJobClient } from '../adt/index.js';
 import { session_types } from '../adt/AdtHTTP';
 import { RuntimeGuardrails } from '../config/RuntimeGuardrails';
 import { ToolExecutionGate } from '../lib/ToolExecutionGate';
 import { createGateSelector } from '../lib/serverGuardrails';
+import { buildStaticToolCatalog } from '../config/StaticToolCatalog';
+import { toolOperationClass } from '../config/ToolOperationPolicy';
 
 const guardrails = RuntimeGuardrails.fromEnvironment({});
 const errorResult = () => ({ content: [{ type: 'text', text: 'error' }], isError: true });
+
+function latch() {
+  let release!: () => void;
+  const promise = new Promise<void>(resolve => { release = resolve; });
+  return { promise, release };
+}
 
 describe('tiered execution gate (read/write slots + read domain isolation)', () => {
   // 分级门夹具：写槽串行 1、读槽并发 2
   const writeGate = new ToolExecutionGate(1, 10);
   const readGate = new ToolExecutionGate(2, 10);
   const selector = createGateSelector(readGate, writeGate);
+
+  it('bypasses both occupied gates for every available local tool', async () => {
+    const profiles = ['development', 'development-workbench', 'legacy-full'];
+    const tools = new Set(profiles.flatMap(toolProfile => buildStaticToolCatalog({ systemRole: 'DEV', toolProfile }))
+      .map(tool => tool.name).filter(name => toolOperationClass(name) === 'local'));
+    expect([...tools]).toEqual(expect.arrayContaining([
+      'analyzeLint', 'getRepositoryObjectImportStatus', 'getUi5OperationStatus', 'getMessageTextChangeStatus', 'getDescriptionChangeStatus'
+    ]));
+    await writeGate.run(() => readGate.run(async () => {
+      for (const tool of tools) expect(selector(tool)).toBeUndefined();
+      expect(selector('listRepositoryObjectCreationCapabilities')).toBe(writeGate);
+      expect(selector('describeRepositoryObjectCreation')).toBe(writeGate);
+    }));
+  });
+
+  it.each([true, false])('holds the write gate during submission and serializes polling as required (stateless=%s)', async stateless => {
+    const writes = new ToolExecutionGate(1, 10);
+    const reads = stateless ? new ToolExecutionGate(1, 10) : writes;
+    const select = createGateSelector(reads, writes);
+    const submission = latch();
+    const submitting = latch();
+    const poll = latch();
+    const polling = latch();
+    let writeStarted = false;
+    const report = createReportJobClient({ executeAbap: async () => {
+      submitting.release();
+      await submission.promise;
+      return { success: true, output: ['JOB=ZRPT_A/7'], message: 'ok' };
+    } }, async sql => {
+      if (/tbtco/i.test(sql)) {
+        polling.release();
+        await poll.promise;
+        return { values: [{ STATUS: 'F' }] };
+      }
+      return { values: [{ PROGNAME: 'Z' }] };
+    }, { readSpoolContent: async () => ({ contentType: 'text/plain' }) },
+    stateless ? writes.run.bind(writes) : undefined, stateless ? reads.run.bind(reads) : undefined);
+    const outer = select('runReport');
+    const execute = () => report.runReport({ report: 'Z' });
+    const running = outer ? outer.run(execute) : execute();
+    await submitting.promise;
+    const competing = writes.run(async () => { writeStarted = true; });
+    expect(writeStarted).toBe(false);
+    submission.release();
+    await polling.promise;
+    expect(writeStarted).toBe(stateless);
+    poll.release();
+    await expect(running).resolves.toHaveProperty('jobStatus', 'F');
+    await competing;
+    expect(writeStarted).toBe(true);
+  });
 
   it('routes read-only tools to the read gate and write tools to the write gate', () => {
     // read-only 类 → 读槽

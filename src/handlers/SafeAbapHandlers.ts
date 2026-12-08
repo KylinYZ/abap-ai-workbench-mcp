@@ -61,7 +61,10 @@ export class SafeAbapHandlers {
   }
 
   getTools(): SafeToolDefinition[] {
-    const autoApprove = this.autoApprove();
+    return SafeAbapHandlers.getTools(this.autoApprove());
+  }
+
+  static getTools(autoApprove: boolean): SafeToolDefinition[] {
     return [
       {
         name: 'inspectAbapObject',

@@ -142,6 +142,10 @@ describe('submitReportJob', () => {
  * ========================================================================== */
 
 describe('runReport（等待链）', () => {
+  const clock = () => {
+    let time = 0;
+    return { now: () => time, sleep: jest.fn(async (ms: number) => { time += ms; }) };
+  };
   const makeExecutor = (output: string[]) => ({
     executeAbap: jest.fn(async () => ({ success: true, output, message: 'ok' }))
   });
@@ -167,7 +171,9 @@ describe('runReport（等待链）', () => {
     const executor = makeExecutor(['JOB=ZRPT_A/7']);
     const run = makeRunner(['R', 'F']);
     const spool = makeSpool('SMOKE-MARKER-START\nSY-INDEX=1');
-    const result = await runReport(executor, { runQuery: run, spool }, { report: 'Z', waitSeconds: 30 });
+    const timer = clock();
+    const result = await runReport(executor, { runQuery: run, spool, ...timer }, { report: 'Z', waitSeconds: 30 });
+    expect(timer.sleep.mock.calls).toEqual([[2000]]);
     expect(result.jobStatus).toBe('F');
     expect(result.jobStatusText).toBe('finished');
     expect(result.spoolId).toBe(4242);
@@ -175,22 +181,26 @@ describe('runReport（等待链）', () => {
     expect(result.pollTimeout).toBeUndefined();
   });
 
-  it('marks pollTimeout and skips the spool when the budget expires', async () => {  // jest timeout extended below
+  it('marks pollTimeout and skips the spool when the budget expires', async () => {
     const executor = makeExecutor(['JOB=ZRPT_A/7']);
     const run = makeRunner(['R']);
     const spool = makeSpool('x');
-    const result = await runReport(executor, { runQuery: run, spool, pollIntervalMs: 1 }, { report: 'Z', waitSeconds: 5 });
+    const timer = clock();
+    const result = await runReport(executor, { runQuery: run, spool, ...timer }, { report: 'Z', waitSeconds: 5 });
+    expect(timer.sleep.mock.calls).toEqual([[2000], [2000], [2000]]);
+    expect(run.mock.calls.filter(([sql]) => sql.includes("tbtco"))).toHaveLength(3);
     expect(result.pollTimeout).toBe(true);
     expect(result.spoolId).toBeUndefined();
     expect(spool.readSpoolContent).not.toHaveBeenCalled();
     expect(result.notes.some(n => n.includes('Poll budget'))).toBe(true);
-  }, 20_000);
+  });
 
   it('returns the spool honestly for aborted jobs (jobStatus=A)', async () => {
     const executor = makeExecutor(['JOB=ZRPT_A/7']);
     const run = makeRunner(['A']);
     const spool = makeSpool('Dump text in the list');
-    const result = await runReport(executor, { runQuery: run, spool }, { report: 'Z' });
+    const timer = clock();
+    const result = await runReport(executor, { runQuery: run, spool, ...timer }, { report: 'Z' });
     expect(result.jobStatus).toBe('A');
     expect(result.output).toContain('Dump text');
   });
@@ -199,7 +209,8 @@ describe('runReport（等待链）', () => {
     const executor = makeExecutor(['JOB=ZRPT_A/7']);
     const run = makeRunner(['F']);
     const spool = makeSpool(undefined, 'OTF document; text decoding not applicable');
-    const result = await runReport(executor, { runQuery: run, spool }, { report: 'Z' });
+    const timer = clock();
+    const result = await runReport(executor, { runQuery: run, spool, ...timer }, { report: 'Z' });
     expect(result.output).toContain('OTF document');
     expect(result.notes.some(n => n.includes('not a text document'))).toBe(true);
   });

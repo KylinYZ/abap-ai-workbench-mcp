@@ -1,5 +1,6 @@
 import { fromException, isCsrfError } from "./AdtException"
 import https from "https"
+import type http from "node:http"
 import {
   AdtException,
   adtException,
@@ -58,6 +59,7 @@ export interface BasicCredentials {
 
 export interface ClientOptions {
   headers?: Record<string, string>
+  httpAgent?: http.Agent
   httpsAgent?: https.Agent
   baseURL?: string
   debugCallback?: LogCallback

@@ -131,6 +131,7 @@ export class ObjectSourceHandlers extends BaseHandler {
     transport?: string;
   }): Promise<TextToolResult> {
     const startTime = performance.now();
+    sourceCache.delete(args.objectSourceUrl);
     try {
       // dropSession/logout reset the client to stateless; writing source requires a stateful session
       this.adtclient.stateful = session_types.stateful;
@@ -142,6 +143,7 @@ export class ObjectSourceHandlers extends BaseHandler {
       );
       // Cache the just-written source so a follow-up syntaxCheckCode can reuse it
       // without the caller re-sending it (issue #2).
+      sourceCache.delete(args.objectSourceUrl);
       sourceCache.set(args.objectSourceUrl, args.source);
       this.trackRequest(startTime, true);
       return {
@@ -156,6 +158,7 @@ export class ObjectSourceHandlers extends BaseHandler {
         ]
       };
     } catch (error: any) {
+      sourceCache.delete(args.objectSourceUrl);
       this.trackRequest(startTime, false);
       throw new McpError(
         ErrorCode.InternalError,

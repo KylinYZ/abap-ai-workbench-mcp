@@ -13,6 +13,7 @@ import { GitBridgeError, gitExport, gitGetTypes } from '../adt/GitBridgeApi.js';
 function fakeServer(handlers: {
   onMessage?: (msg: Record<string, unknown>, reply: (obj: Record<string, unknown>) => void) => void;
   rejectHandshake?: boolean;
+  splitMessages?: boolean;
 }): Promise<{ port: number; close: () => Promise<void> }> {
   return new Promise(resolve => {
     const server = net.createServer(socket => {
@@ -31,13 +32,18 @@ function fakeServer(handlers: {
             socket.end();
             return;
           }
-          socket.write(
+          const handshake =
             'HTTP/1.1 101 Switching Protocols\r\n' +
             `Sec-WebSocket-Accept: ${expectedAcceptKey(key)}\r\n` +
-            'Upgrade: websocket\r\nConnection: Upgrade\r\n\r\n'
-          );
-          // welcome 推送（不 mask 的服务端帧）
-          socket.write(encodeTextFrame(JSON.stringify({ id: 'welcome', success: true, data: { session: 'S1', version: '2.3.0', domains: ['git'] } })));
+            'Upgrade: websocket\r\nConnection: Upgrade\r\n\r\n';
+          const welcome = encodeTextFrame(JSON.stringify({ id: 'welcome', success: true, data: { session: 'S1', version: '2.3.0', domains: ['git'] } }));
+          if (handlers.splitMessages) {
+            socket.write(handshake.slice(0, -1));
+            setImmediate(() => socket.write(Buffer.concat([Buffer.from('\n'), welcome])));
+          } else {
+            socket.write(handshake);
+            socket.write(welcome);
+          }
           buf = buf.subarray(idx + 4);
         }
         // 请求帧
@@ -47,7 +53,11 @@ function fakeServer(handlers: {
           buf = f.rest;
           if (f.opcode === 0x1 && handlers.onMessage) {
             handlers.onMessage(JSON.parse(f.payload.toString('utf8')), (obj) => {
-              socket.write(encodeTextFrame(JSON.stringify(obj)));
+              const frame = encodeTextFrame(JSON.stringify(obj));
+              if (handlers.splitMessages) {
+                socket.write(frame.subarray(0, 1));
+                setImmediate(() => socket.write(frame.subarray(1)));
+              } else socket.write(frame);
             });
           }
           if (f.opcode === 0x8) socket.end();
@@ -74,6 +84,21 @@ function target(port: number) {
 }
 
 describe('ApcWebSocketBridge handshake and framing', () => {
+  it('joins a split handshake and extended frame and parses the response once', async () => {
+    const data = '中文'.repeat(100);
+    const response = { id: 'split', success: true, data };
+    const server = await fakeServer({ splitMessages: true, onMessage: (_request, reply) => reply(response) });
+    const conn = await ApcWebSocketConnection.connect(target(server.port));
+    const parse = jest.spyOn(JSON, 'parse');
+    try {
+      await expect(conn.request({ id: 'split' })).resolves.toEqual(response);
+      expect(parse.mock.calls.filter(([text]) => text === JSON.stringify(response))).toHaveLength(1);
+    } finally {
+      parse.mockRestore();
+      conn.close();
+      await server.close();
+    }
+  });
   it('handshakes, parses welcome, and correlates a request/response by id', async () => {
     const server = await fakeServer({
       onMessage: (msg, reply) => {
