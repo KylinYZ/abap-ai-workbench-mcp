@@ -5,6 +5,15 @@ import type { AbapCreationResolver } from '../safe/AbapCreationResolver';
 import type { CreationAdtClient, ResolvedCreationObject } from '../safe/creationTypes';
 import { SafeAbapError } from '../safe/errors';
 import type { TransportValidationSummary } from '../safe/TransportRegistration';
+import { FocusedTaskHandlers } from '../handlers/FocusedTaskHandlers';
+import { SafeAbapHandlers } from '../handlers/SafeAbapHandlers';
+import type { AbapChangeWorkflow } from '../safe/AbapChangeWorkflow';
+import { AbapSourceCreationAdapter } from '../safe/adapters/AbapSourceCreationAdapter';
+import { RepositoryObjectCreationWorkflow } from '../safe/RepositoryObjectCreationWorkflow';
+import { RepositoryObjectCreationRegistry } from '../safe/RepositoryObjectCreationRegistry';
+import { RepositoryObjectCreationPlanStore } from '../safe/RepositoryObjectCreationPlanStore';
+import { INITIAL_REPOSITORY_CREATION_CAPABILITIES } from '../safe/repositoryCreationCapabilities';
+import { AdtErrorException } from '../adt/AdtException';
 
 const object: ResolvedCreationObject = {
   objectType: 'PROGRAM',
@@ -21,6 +30,8 @@ const object: ResolvedCreationObject = {
 };
 
 function harness(options: {
+  basisRelease?: number;
+  auditThrows?: string;
   syntaxError?: boolean;
   /** 模拟 setObjectSource 被服务端语法校验拒绝（SAP 消息无行号，触发 A3 补充检查）。 */
   writeThrows?: boolean;
@@ -160,7 +171,11 @@ function harness(options: {
     resolver as unknown as AbapCreationResolver,
     policy,
     new CreationPlanStore(60_000, () => 1_000, () => 'creation-1'),
-    { append: async event => { auditEvents.push(event as unknown as Record<string, unknown>); } }
+    { append: async event => {
+      auditEvents.push(event as unknown as Record<string, unknown>);
+      if (event.eventType === options.auditThrows) throw new Error('audit failed');
+    } },
+    () => Promise.resolve(options.basisRelease)
   );
   return { workflow, client, resolver, calls, auditEvents, exists: () => exists };
 }
@@ -173,6 +188,145 @@ const previewInput = {
 };
 
 describe('AbapObjectCreationWorkflow', () => {
+  afterEach(() => jest.useRealTimers());
+
+  it.each(['', '   ', undefined, null])('rejects a proven projected blank target through focused create (%s)', async target => {
+    const test = harness({ basisRelease: 751, sqlRows: () => [{ TRKORR: 'DEVK900001', TRFUNCTION: 'K', TRSTATUS: 'D', TARSYSTEM: target }] });
+    const safe = new SafeAbapHandlers({} as AbapChangeWorkflow, undefined, test.workflow);
+    const focused = new FocusedTaskHandlers((name, args) => safe.handle(name, args), () => ({}), true);
+    await expect(focused.handle('sap', { action: 'create', params: previewInput })).rejects.toMatchObject({
+      code: 'TRANSPORT_INVALID', message: expect.stringContaining('SE09'),
+      details: { reason: 'MISSING_TRANSPORT_TARGET' }
+    });
+    expect(test.client.createObject).not.toHaveBeenCalled();
+  });
+
+  it('revalidates a target cleared after preview before creation', async () => {
+    let target = 'QAS';
+    const test = harness({ basisRelease: 751, sqlRows: () => [{ TRKORR: 'DEVK900001', TRFUNCTION: 'K', TRSTATUS: 'D', TARSYSTEM: target }] });
+    await test.workflow.preview(previewInput);
+    target = '';
+    await expect(test.workflow.apply({ creationPlanId: 'creation-1', confirmedByUser: true, confirmationMode: 'elicitation' }))
+      .rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
+    expect(test.client.createObject).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 750, 752, 816])('preserves the existing gate and single proof on release %s', async basisRelease => {
+    const test = harness({ basisRelease, transportObjects: [], sqlRows: () => [] });
+    await test.workflow.preview(previewInput);
+    expect(test.client.runQuery).not.toHaveBeenCalled();
+    await expect(test.workflow.apply({ creationPlanId: 'creation-1', confirmedByUser: true, confirmationMode: 'elicitation' }))
+      .rejects.toMatchObject({ code: 'TRANSPORT_REGISTRATION_UNPROVEN' });
+    expect(test.client.runQuery).toHaveBeenCalledTimes(2);
+    expect(test.client.deleteObject).not.toHaveBeenCalled();
+  });
+
+  it.each(['S', 'X', 'T', 'W'])('preserves request types without the K/D target requirement (%s)', async requestType => {
+    const test = harness({ basisRelease: 751, sqlRows: () => [{ TRKORR: 'DEVK900001', TRFUNCTION: requestType, TRSTATUS: 'D', TARSYSTEM: '' }] });
+    await expect(test.workflow.preview(previewInput)).resolves.toMatchObject({ status: 'preview' });
+  });
+
+  it('preserves the local-package safeguard', async () => {
+    const test = harness({ basisRelease: 751 });
+    test.resolver.resolve.mockResolvedValueOnce([{ ...object, packageName: '$TMP' }]);
+    await expect(test.workflow.preview(previewInput)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+    expect(test.client.transportInfo).not.toHaveBeenCalled();
+  });
+
+  it('retries SQL and ADT proof after a structured 500 without replaying creation', async () => {
+    jest.useFakeTimers();
+    let proofReads = 0;
+    const test = harness({ basisRelease: 751, sqlRows: sql => {
+      if (sql.includes('trstatus')) return [{ TRKORR: 'DEVK900001', TRFUNCTION: 'K', TRSTATUS: 'D', TARSYSTEM: 'QAS' }];
+      if (sql.includes('strkorr')) return [{ TRKORR: 'DEVK900002' }];
+      proofReads++;
+      if (proofReads === 1) throw new AdtErrorException(500, {}, '', 'UPDATE TASK pending');
+      return [{ PGMID: 'R3TR', OBJECT: 'PROG', OBJ_NAME: 'ZNEW' }];
+    } });
+    await test.workflow.preview(previewInput);
+    const details = await test.client.transportDetails('DEVK900001');
+    test.client.transportDetails.mockResolvedValueOnce(details).mockRejectedValueOnce(new AdtErrorException(500, {}, '', 'UPDATE TASK pending'));
+    const applied = test.workflow.apply({ creationPlanId: 'creation-1', confirmedByUser: true, confirmationMode: 'elicitation' });
+    const verified = expect(applied).resolves.toMatchObject({ status: 'success' });
+    await jest.advanceTimersByTimeAsync(3000);
+    await verified;
+    expect(proofReads).toBe(2);
+    expect(test.client.createObject).toHaveBeenCalledTimes(1);
+    expect(test.client.setObjectSource).toHaveBeenCalledTimes(1);
+    expect(test.client.deleteObject).not.toHaveBeenCalled();
+  });
+
+  it('bounds not-yet-visible proof to three reads with 1s and 2s backoff', async () => {
+    jest.useFakeTimers();
+    const test = harness({ basisRelease: 751, transportObjects: [] });
+    await test.workflow.preview(previewInput);
+    const applied = test.workflow.apply({ creationPlanId: 'creation-1', confirmedByUser: true, confirmationMode: 'elicitation' });
+    const verified = expect(applied).rejects.toMatchObject({ code: 'TRANSPORT_REGISTRATION_UNPROVEN' });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(test.client.transportDetails).toHaveBeenCalledTimes(3);
+    await jest.advanceTimersByTimeAsync(999);
+    expect(test.client.transportDetails).toHaveBeenCalledTimes(3);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(test.client.transportDetails).toHaveBeenCalledTimes(4);
+    await jest.advanceTimersByTimeAsync(2000);
+    await verified;
+    expect(test.client.transportDetails).toHaveBeenCalledTimes(5);
+    expect(test.client.deleteObject).not.toHaveBeenCalled();
+    expect(test.client.createObject).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    new AdtErrorException(403, {}, '', 'Forbidden'),
+    new AdtErrorException(500, {}, '', 'No URI-Mapping defined for URI'),
+    new AdtErrorException(500, {}, '', 'SQL syntax error'),
+    new Error('business message 500 for object ZNEW')
+  ])('does not retry a permanent or unstructured proof error (%s)', async failure => {
+    jest.useFakeTimers();
+    const test = harness({ basisRelease: 751 });
+    await test.workflow.preview(previewInput);
+    const details = await test.client.transportDetails('DEVK900001');
+    test.client.transportDetails.mockResolvedValueOnce(details).mockRejectedValue(failure);
+    await expect(test.workflow.apply({ creationPlanId: 'creation-1', confirmedByUser: true, confirmationMode: 'elicitation' }))
+      .rejects.toMatchObject({ code: 'TRANSPORT_REGISTRATION_UNKNOWN' });
+    expect(jest.getTimerCount()).toBe(0);
+    expect(test.client.transportDetails).toHaveBeenCalledTimes(4);
+    expect(test.client.deleteObject).not.toHaveBeenCalled();
+  });
+
+  it('covers the repository PROGRAM adapter with real nested workflows and delayed visibility', async () => {
+    jest.useFakeTimers();
+    const test = harness({ basisRelease: 751 });
+    const registry = new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES);
+    const context = { systemHost: 'dev.example.com', client: '100', sapUser: 'TEST', systemRole: 'DEV', toolProfile: 'development-workbench' as const };
+    const repository = new RepositoryObjectCreationWorkflow(registry, context,
+      new RepositoryObjectCreationPlanStore(60_000, () => 1000, () => 'repository-1'),
+      [new AbapSourceCreationAdapter('PROGRAM', test.workflow)]);
+    await repository.preview({ objectKind: 'PROGRAM', name: 'ZNEW', description: 'New', packageName: 'Z001', source: object.source, transportRequest: 'DEVK900001' });
+    const details = await test.client.transportDetails('DEVK900001');
+    test.client.transportDetails.mockResolvedValueOnce(details).mockResolvedValueOnce({ ...details, objects: [] }).mockResolvedValue(details);
+    const applied = repository.apply('repository-1');
+    const verified = expect(applied).resolves.toMatchObject({ status: 'success', plan: { status: 'APPLIED' } });
+    await jest.advanceTimersByTimeAsync(3000);
+    await verified;
+    expect(test.client.createObject).toHaveBeenCalledTimes(1);
+    expect(test.client.deleteObject).not.toHaveBeenCalled();
+  });
+
+  it('unlocks the actual compensation handle and preserves successful deletion when unlock fails', async () => {
+    const test = harness({ auditThrows: 'OBJECT_VERIFIED:ZNEW', basisRelease: 751 });
+    await test.workflow.preview(previewInput);
+    test.client.lock.mockResolvedValueOnce({ LOCK_HANDLE: 'write-lock' } as never).mockResolvedValueOnce({ LOCK_HANDLE: 'delete-lock' } as never);
+    test.client.unLock.mockResolvedValueOnce('').mockRejectedValueOnce(new Error('unlock failed after deletion'));
+    await expect(test.workflow.apply({ creationPlanId: 'creation-1', confirmedByUser: true, confirmationMode: 'elicitation' }))
+      .rejects.toMatchObject({ code: 'OBJECT_CREATION_FAILED', details: { plan: { status: 'COMPENSATED', compensationSucceeded: true } } });
+    expect(test.client.deleteObject).toHaveBeenCalledWith(object.objectUrl, 'delete-lock', 'DEVK900001');
+    expect(test.client.unLock).toHaveBeenLastCalledWith(object.objectUrl, 'delete-lock');
+    expect(test.exists()).toBe(false);
+    expect(test.workflow.status('creation-1').stages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ stage: 'COMPENSATION_UNLOCK_FAILED:ZNEW', success: false })
+    ]));
+  });
+
   it('previews without mutations and applies the immutable program plan', async () => {
     const test = harness();
     const preview = await test.workflow.preview(previewInput);

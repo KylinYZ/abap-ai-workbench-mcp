@@ -403,12 +403,20 @@ export class AbapAdtServer extends Server {
         statelessLimiter: this.sessionResilience.statelessReads
           ? new StatelessConcurrencyLimiter(this.guardrails.maxReadConcurrentTools) : undefined,
         restrictToConfiguredTarget: systemWorker,
-        sessionEventCallback: event => this.sessionSupervisor?.handleEvent(event)
+        sessionEventCallback: event => {
+          if (event.type === 'drop-session' || event.type === 'logout') this.objectLockHandlers?.clearOutstandingLocks();
+          this.sessionSupervisor?.handleEvent(event);
+        }
       }
     );
     this.adtClient.stateful = session_types.stateful
     this.sessionSupervisor = new SessionSupervisor(this.adtClient, {
-      enabled: this.sessionResilience.sessionRecovery
+      enabled: this.sessionResilience.sessionRecovery,
+      writeSessionRecovery: {
+        isApplicable: () => this.safetyPolicy.systemRole === 'DEV' &&
+          (resolveConfiguredBasisRelease(process.env.SAP_MCP_BASIS_RELEASE) ?? this.basisReleaseProbeResult?.value) === 751,
+        canRecover: () => !this.objectLockHandlers.hasOutstandingLocks
+      }
     });
     this.safetyPolicy = SafetyPolicy.fromEnvironment();
     const repositoryCreationContext = {
@@ -838,7 +846,9 @@ export class AbapAdtServer extends Server {
         this.guardrails.changePlanMaxEntries,
         this.guardrails.rollbackFailedRetentionMs
       ),
-      auditLogger
+      auditLogger,
+      knownBasisRelease,
+      error => { this.sessionSupervisor?.recordNonReplayableFailure(error); }
     );
     const repositoryCreationPlanStore = new RepositoryObjectCreationPlanStore(
       this.safetyPolicy.planTtlMs,
@@ -1387,9 +1397,15 @@ export class AbapAdtServer extends Server {
     }
     const readDomain = this.readSessionSupervisor && this.gateSelector(name) === this.readExecutionGate;
     const supervisor = readDomain ? this.readSessionSupervisor : this.sessionSupervisor;
+    const operation = name === 'previewAbapObjectCreation' || name === 'previewRepositoryObjectCreation'
+      ? async () => {
+          await this.sessionSupervisor?.recoverWriteSessionIfNeeded();
+          return dispatch();
+        }
+      : dispatch;
     return sourceCacheScope.run(this.cacheIdentity, () =>
       cacheableReadRequest.run(Boolean(readDomain && toolOperationClass(name) === 'read-only' && !name.startsWith('preview')),
-        () => supervisor?.execute(name, dispatch) ?? dispatch()));
+        () => supervisor?.execute(name, operation) ?? operation()));
   }
 
   executeToolRequest(call: WorkerCall, signal?: AbortSignal) {

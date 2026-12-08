@@ -1,5 +1,6 @@
 import type { ADTClient, SessionEvent } from '../adt/index.js';
 import { isSessionExpiredError } from '../adt/index.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { toolOperationClass } from '../config/ToolOperationPolicy.js';
 import { SafeAbapError } from '../safe/errors.js';
 
@@ -17,11 +18,20 @@ export interface SessionHealthSnapshot {
   lastKeepaliveAt?: string;
   lastReconnectAt?: string;
   lastErrorType?: string;
+  writeRecoveryPending?: boolean;
 }
 
 export interface SessionSupervisorOptions {
   enabled?: boolean;
   now?: () => number;
+  /** Opt in only for the affected 751 creation client. Release/role scoping belongs to wiring. */
+  writeSessionRecovery?: {
+    isApplicable?: () => boolean;
+    /** Called synchronously inside the caller-owned write gate, before any lock chain starts.
+     * Must also reject recovery while outstanding locks or other session users exist.
+     */
+    canRecover: () => boolean;
+  };
 }
 
 /**
@@ -39,6 +49,11 @@ export class SessionSupervisor {
   private lastKeepaliveAt?: number;
   private lastReconnectAt?: number;
   private lastErrorType?: string;
+  private activeOperations = 0;
+  private readonly operationContext = new AsyncLocalStorage<string>();
+  private writeRecoveryPromise?: Promise<void>;
+  private pendingWriteRecoveryGeneration?: number;
+  private readonly writeSessionRecovery?: SessionSupervisorOptions['writeSessionRecovery'];
 
   constructor(
     private readonly client: ADTClient,
@@ -46,20 +61,23 @@ export class SessionSupervisor {
   ) {
     this.now = options.now || (() => Date.now());
     this.enabled = options.enabled !== false;
+    this.writeSessionRecovery = options.writeSessionRecovery;
   }
 
   async execute<T>(toolName: string, operation: () => Promise<T>): Promise<T> {
     const operationClass = toolOperationClass(toolName);
     if (toolName === 'login') {
-      const result = await operation();
+      const result = await this.runOperation(toolName, operation);
       this.explicitlyLoggedOut = false;
+      this.pendingWriteRecoveryGeneration = undefined;
       this.markConnected();
       return result;
     }
     if (toolName === 'logout') {
       this.explicitlyLoggedOut = true;
+      this.pendingWriteRecoveryGeneration = undefined;
       try {
-        return await operation();
+        return await this.runOperation(toolName, operation);
       } finally {
         this.state = 'explicitly-logged-out';
         this.sessionStartedAt = undefined;
@@ -68,9 +86,15 @@ export class SessionSupervisor {
 
     if (operationClass && operationClass !== 'local') this.assertLoginAllowed();
 
+    // A new SAP operation must not enter a session while recovery is replacing it.
+    if (operationClass !== 'local' && this.writeRecoveryPromise) {
+      await this.writeRecoveryPromise;
+      this.assertLoginAllowed();
+    }
+
     const observedGeneration = this.generation;
     try {
-      const result = await operation();
+      const result = await this.runOperation(toolName, operation);
       if (operationClass && operationClass !== 'local' && this.client.loggedin) this.markConnected();
       return result;
     } catch (error) {
@@ -80,7 +104,7 @@ export class SessionSupervisor {
       if (operationClass === 'read-only' && this.enabled && !this.explicitlyLoggedOut) {
         await this.reconnectIfNeeded(observedGeneration);
         this.assertLoginAllowed();
-        const result = await operation();
+        const result = await this.runOperation(toolName, operation);
         this.markConnected();
         return result;
       }
@@ -94,6 +118,65 @@ export class SessionSupervisor {
       }
       throw error;
     }
+  }
+
+  /** Record the original ADT failure before a workflow sanitizes or wraps it.
+   * Only the existing ADT authentication/CSRF/explicit timeout classifier is trusted.
+   * Ordinary 400s and workflow error messages cannot establish session expiry.
+   * This method retains only a generation number and a fixed diagnostic code.
+   */
+  recordNonReplayableFailure(error: unknown): boolean {
+    if (!this.enabled || !this.writeRecoveryApplies() || this.explicitlyLoggedOut || !isSessionExpiredError(error)) return false;
+    this.pendingWriteRecoveryGeneration = this.generation;
+    this.markSessionFailure(error);
+    return true;
+  }
+
+  /** Invoke inside the existing write gate at the start of the next creation preview.
+   * May run within either creation preview's execute() or before execute().
+   * Never invoke at an outer apply/confirmation boundary or inside an active write workflow.
+   * One attempt consumes the evidence, including when reconnect fails. No write is replayed.
+   */
+  async recoverWriteSessionIfNeeded(): Promise<boolean> {
+    this.assertLoginAllowed();
+    const observedGeneration = this.pendingWriteRecoveryGeneration;
+    const currentTool = this.operationContext.getStore();
+    const insideCreationPreview = this.activeOperations === 1 &&
+      (currentTool === 'previewAbapObjectCreation' || currentTool === 'previewRepositoryObjectCreation');
+    if (!this.enabled || !this.writeRecoveryApplies() || observedGeneration === undefined || this.reconnectPromise || this.writeRecoveryPromise ||
+        (this.activeOperations !== 0 && !insideCreationPreview) || !this.writeSessionRecovery?.canRecover()) return false;
+    this.pendingWriteRecoveryGeneration = undefined;
+    try {
+      this.writeRecoveryPromise = this.reconnectIfNeeded(observedGeneration);
+      await this.writeRecoveryPromise;
+      this.assertLoginAllowed();
+      return this.generation !== observedGeneration;
+    } catch (error) {
+      this.assertLoginAllowed();
+      // Prevent the enclosing read-only preview from classifying this failed
+      // recovery as a fresh expiry and replaying the preview/reconnect.
+      throw new SafeAbapError('REMOTE_RESULT_UNKNOWN', 'session',
+        'The SAP write-session recovery attempt failed. Inspect the session and log in explicitly before another creation attempt.');
+    } finally {
+      this.writeRecoveryPromise = undefined;
+    }
+  }
+
+  private runOperation<T>(toolName: string, operation: () => Promise<T>): Promise<T> {
+    if (!this.writeSessionRecovery || toolOperationClass(toolName) === 'local' ||
+        ['sap', 'sapAdvanced', 'sapDebug'].includes(toolName)) return operation();
+    return this.operationContext.run(toolName, async () => {
+      this.activeOperations += 1;
+      try {
+        return await operation();
+      } finally {
+        this.activeOperations -= 1;
+      }
+    });
+  }
+
+  private writeRecoveryApplies(): boolean {
+    return !!this.writeSessionRecovery && (this.writeSessionRecovery.isApplicable?.() ?? true);
   }
 
   private assertLoginAllowed(): void {
@@ -116,16 +199,20 @@ export class SessionSupervisor {
       return;
     }
     if (event.type === 'reconnect') {
+      this.pendingWriteRecoveryGeneration = undefined;
       this.markConnected();
       this.lastReconnectAt = timestamp;
       return;
     }
     if (event.type === 'logout') {
+      if (this.writeRecoveryApplies()) this.explicitlyLoggedOut = true;
+      this.pendingWriteRecoveryGeneration = undefined;
       this.state = 'explicitly-logged-out';
       this.sessionStartedAt = undefined;
       return;
     }
     if (event.type === 'drop-session') {
+      this.pendingWriteRecoveryGeneration = undefined;
       if (!this.explicitlyLoggedOut) this.state = 'disconnected';
     }
   }
@@ -139,6 +226,7 @@ export class SessionSupervisor {
       ...(this.sessionStartedAt ? { sessionAgeSeconds: Math.max(0, Math.floor((timestamp - this.sessionStartedAt) / 1000)) } : {}),
       ...(this.lastKeepaliveAt ? { lastKeepaliveAt: new Date(this.lastKeepaliveAt).toISOString() } : {}),
       ...(this.lastReconnectAt ? { lastReconnectAt: new Date(this.lastReconnectAt).toISOString() } : {}),
+      ...(this.writeRecoveryApplies() ? { writeRecoveryPending: this.pendingWriteRecoveryGeneration !== undefined } : {}),
       ...(this.lastErrorType ? { lastErrorType: this.lastErrorType } : {})
     };
   }
@@ -149,6 +237,7 @@ export class SessionSupervisor {
       this.reconnectPromise = this.client.reconnect()
         .then(() => {
           this.generation += 1;
+          this.pendingWriteRecoveryGeneration = undefined;
           this.markConnected();
           this.lastReconnectAt = this.now();
         })

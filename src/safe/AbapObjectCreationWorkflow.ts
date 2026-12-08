@@ -23,7 +23,9 @@ import {
   e070TaskQuery,
   e071EntriesQuery,
   flattenAdtTransportObjects,
+  hasMissingRequiredTransportTarget,
   isReleasedStatus,
+  isRetryableRegistrationReadError,
   matchTransportRegistration
 } from './TransportRegistration.js';
 
@@ -37,7 +39,9 @@ export class AbapObjectCreationWorkflow {
     private readonly resolver: AbapCreationResolver,
     private readonly policy: SafetyPolicy,
     private readonly plans: CreationPlanStore,
-    private readonly audit: CreationAuditSink
+    private readonly audit: CreationAuditSink,
+    private readonly releaseResolver?: () => Promise<number | undefined>,
+    private readonly onWriteSessionFailure?: (error: unknown) => void
   ) {}
 
   async preview(input: PreviewCreationInput): Promise<Record<string, unknown>> {
@@ -115,6 +119,7 @@ export class AbapObjectCreationWorkflow {
           createAcknowledged = true;
           actual = await this.resolver.resolveCreated(expected);
         } catch (error) {
+          this.onWriteSessionFailure?.(error);
           if (createAcknowledged) {
             await this.recordAcknowledgedButUnresolvedCreation(plan, expected, errorMessage(error));
           } else {
@@ -147,6 +152,7 @@ export class AbapObjectCreationWorkflow {
               plan.transportRequest
             );
           } catch (error) {
+            this.onWriteSessionFailure?.(error);
             // A3 交接修复：写源失败通常伴随服务端语法校验拒绝（如 "UP" is not allowed here），
             // 但该错误文本不含行号。补一次与变更链同源的 syntax check，把结构化明细
             // （line/offset/severity/text）随错误透出，agent 可直接按行修复而非盲目重建。
@@ -255,6 +261,7 @@ export class AbapObjectCreationWorkflow {
       await this.recordStage(plan, 'CREATION_APPLIED', true, undefined, false);
       return { status: 'success', plan: this.plans.view(plan.creationPlanId) };
     } catch (error) {
+      this.onWriteSessionFailure?.(error);
       const primary = asCreationError(error);
       plan.primaryError = {
         code: primary.code,
@@ -340,6 +347,7 @@ export class AbapObjectCreationWorkflow {
   private async validateTransport(objects: ResolvedCreationObject[], transportRequest: string): Promise<TransportValidationSummary> {
     const attempts: TransportAttempt[] = [];
     const notes: string[] = [];
+    const basisRelease = await this.releaseResolver?.();
     const packages = new Set(objects.map(object => this.policy.assertTransportablePackage(object.packageName)));
     // 兼容性聚合取最差结论：CHECK_UNAVAILABLE > NOT_CONFIRMED_BY_SAP > SAP_CONFIRMED
     let packageCompatibility: TransportValidationSummary['packageCompatibility'] = 'SAP_CONFIRMED';
@@ -371,8 +379,28 @@ export class AbapObjectCreationWorkflow {
         }
       }
     }
-    const requestCheck = await this.ensureModifiableRequest(transportRequest, attempts);
+    const checkTarget = basisRelease === 751 && [...packages].some(packageName => !packageName.startsWith('$'));
+    const requestCheck = await this.ensureModifiableRequest(transportRequest, attempts, checkTarget);
+    if (checkTarget && requestCheck.channel !== 'E070_SQL') {
+      if (this.client.runQuery) {
+        try {
+          const rows = (await this.client.runQuery(e070HeaderQuery(transportRequest, true), 5, true)).values ?? [];
+          for (const row of rows) this.assertTransportTarget(row, transportRequest);
+        } catch (error) {
+          if (error instanceof SafeAbapError) throw error;
+          notes.push(`Transport target could not be verified in E070: ${errorMessage(error)}`);
+        }
+      }
+    }
     return { requestCheck, packageCompatibility, notes, attempts };
+  }
+
+  private assertTransportTarget(row: Record<string, unknown>, transportRequest: string): void {
+    if (hasMissingRequiredTransportTarget(row, transportRequest)) {
+      throw new SafeAbapError('TRANSPORT_INVALID', 'transport', `Transport ${transportRequest} has no transport target (TARSYSTEM). Set the target in SE09 before creating transportable objects.`, {
+        transportRequest, reason: 'MISSING_TRANSPORT_TARGET'
+      });
+    }
   }
 
   /**
@@ -382,7 +410,8 @@ export class AbapObjectCreationWorkflow {
    */
   private async ensureModifiableRequest(
     transportRequest: string,
-    attempts: TransportAttempt[]
+    attempts: TransportAttempt[],
+    checkTarget: boolean
   ): Promise<TransportValidationSummary['requestCheck']> {
     try {
       const details = await this.client.transportDetails(transportRequest);
@@ -411,11 +440,12 @@ export class AbapObjectCreationWorkflow {
       );
     }
     try {
-      const rows = (await runner(e070HeaderQuery(transportRequest), 5, true)).values ?? [];
+      const rows = (await runner(e070HeaderQuery(transportRequest, checkTarget), 5, true)).values ?? [];
       if (rows.length === 0) {
         throw new SafeAbapError('TRANSPORT_INVALID', 'transport', `Transport ${transportRequest} was not found in E070.`);
       }
       const status = cellText(rows[0], 'TRSTATUS');
+      if (checkTarget) this.assertTransportTarget(rows[0], transportRequest);
       if (status === 'R') {
         throw new SafeAbapError('TRANSPORT_INVALID', 'transport', `Transport ${transportRequest} is already released (E070 TRSTATUS=R).`);
       }
@@ -439,17 +469,31 @@ export class AbapObjectCreationWorkflow {
   /**
    * 创建后归属证明：对象存在且源码已核验，仍须在指定请求（含其全部任务）的
    * 对象登记里找到证明条目，否则 apply 按失败终止。UNPROVEN（读取成功但无
-   * 该对象的登记）与 UNKNOWN（证明通道全部不可用）都禁止自动重试与补偿删除。
+   * 该对象的登记）与 UNKNOWN（证明通道全部不可用）均禁止写入重放与补偿删除。
+   * 751 仅对暂未可见或暂时服务端失败进行有界只读复查。
    */
   private async proveTransportRegistration(plan: CreationPlan): Promise<void> {
     if (plan.createdObjects.length === 0) return;
     const attempts: TransportAttempt[] = [];
-    const entries = await this.readTransportObjectEntries(plan.transportRequest, attempts);
+    const maxAttempts = await this.releaseResolver?.() === 751 ? 3 : 1;
+    let entries: TransportObjectEntry[] | undefined;
+    for (let proofAttempt = 0; proofAttempt < maxAttempts; proofAttempt++) {
+      const roundAttempts: TransportAttempt[] = [];
+      entries = await this.readTransportObjectEntries(plan.transportRequest, roundAttempts);
+      attempts.push(...roundAttempts);
+      for (const created of plan.createdObjects) {
+        created.transportRegistration = entries
+          ? matchTransportRegistration(entries, created.objectType, created.objectName, created.parentFunctionGroup)
+          : 'UNKNOWN';
+      }
+      const proven = plan.createdObjects.every(created =>
+        created.transportRegistration === 'PROVEN' || created.transportRegistration === 'PROVEN_VIA_GROUP');
+      if (proven || proofAttempt === maxAttempts - 1
+        || roundAttempts.some(attempt => !attempt.retryable)) break;
+      await new Promise(resolve => setTimeout(resolve, (proofAttempt + 1) * 1000));
+    }
     for (const created of plan.createdObjects) {
-      const outcome: TransportRegistrationOutcome = entries
-        ? matchTransportRegistration(entries, created.objectType, created.objectName, created.parentFunctionGroup)
-        : 'UNKNOWN';
-      created.transportRegistration = outcome;
+      const outcome = created.transportRegistration as TransportRegistrationOutcome;
       if (outcome === 'PROVEN' || outcome === 'PROVEN_VIA_GROUP') {
         await this.recordStage(
           plan,
@@ -519,7 +563,8 @@ export class AbapObjectCreationWorkflow {
         attempts.push({
           endpoint: 'E071 (datapreview SQL)',
           classification: classifyTransportError(error),
-          message: errorMessage(error)
+          message: errorMessage(error),
+          retryable: isRetryableRegistrationReadError(error)
         });
       }
     }
@@ -530,7 +575,8 @@ export class AbapObjectCreationWorkflow {
       attempts.push({
         endpoint: `/sap/bc/adt/cts/transportrequests/${transportRequest}`,
         classification: classifyTransportError(error),
-        message: errorMessage(error)
+        message: errorMessage(error),
+        retryable: isRetryableRegistrationReadError(error)
       });
       return undefined;
     }
@@ -652,6 +698,7 @@ export class AbapObjectCreationWorkflow {
   }
 
   private async compensate(plan: CreationPlan): Promise<'none' | 'success' | 'failed'> {
+    const unlockAfterDelete = await this.releaseResolver?.() === 751;
     if (plan.createdObjects.length === 0) return 'none';
     plan.compensationAttempted = true;
     let failed = false;
@@ -681,6 +728,14 @@ export class AbapObjectCreationWorkflow {
       try {
         lockHandle = await this.acquireLock(object.actualObjectUrl, 'compensate-lock');
         await this.client.deleteObject(object.actualObjectUrl, lockHandle, plan.transportRequest);
+        if (unlockAfterDelete) {
+          try {
+            await this.client.unLock(object.actualObjectUrl, lockHandle);
+          } catch (unlockError) {
+            await this.recordStage(plan, `COMPENSATION_UNLOCK_FAILED:${object.objectName}`, false, errorMessage(unlockError), false, object);
+          }
+          lockHandle = undefined;
+        }
         await this.resolver.assertTargetsAbsent([object]);
         object.compensationSucceeded = true;
         await this.recordStage(plan, `OBJECT_COMPENSATED:${object.objectName}`, true, undefined, false, object);

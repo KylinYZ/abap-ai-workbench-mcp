@@ -5,6 +5,16 @@ import { ADTClient, session_types } from "../adt/index.js";
 import { serializeJsonText } from '../lib/jsonResponse';
 
 export class ObjectLockHandlers extends BaseHandler {
+  private readonly outstandingLocks = new Set<string>();
+
+  get hasOutstandingLocks(): boolean {
+    return this.outstandingLocks.size > 0;
+  }
+
+  clearOutstandingLocks(): void {
+    this.outstandingLocks.clear();
+  }
+
   getTools(): ToolDefinition[] {
     return [{
       name: 'lock',
@@ -59,6 +69,7 @@ export class ObjectLockHandlers extends BaseHandler {
       // dropSession/logout reset the client to stateless; locks require a stateful session
       this.adtclient.stateful = session_types.stateful;
       const lockResult = await this.adtclient.lock(args.objectUrl, args.accessMode);
+      if (lockResult.LOCK_HANDLE) this.outstandingLocks.add(lockResult.LOCK_HANDLE);
       this.trackRequest(startTime, true);
       return {
         content: [
@@ -87,6 +98,7 @@ export class ObjectLockHandlers extends BaseHandler {
       // dropSession/logout reset the client to stateless; locks require a stateful session
       this.adtclient.stateful = session_types.stateful;
       await this.adtclient.unLock(args.objectUrl, args.lockHandle);
+      this.outstandingLocks.delete(args.lockHandle);
       this.trackRequest(startTime, true);
       return {
         content: [

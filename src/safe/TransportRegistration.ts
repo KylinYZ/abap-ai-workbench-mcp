@@ -1,4 +1,5 @@
 import type { TransportObject, TransportRequest } from '../adt/index.js';
+import { DatapreviewQueryError } from '../adt/SpoolJobApi.js';
 import { errorMessage } from './errors.js';
 
 /**
@@ -40,6 +41,8 @@ export interface TransportAttempt {
   classification: TransportErrorClassification
   /** 已清洗的服务端/客户端错误消息（不含原始响应体）。 */
   message: string
+  /** Only populated by registration reads, independently of diagnostic classification. */
+  retryable?: boolean
 }
 
 export type TransportErrorClassification =
@@ -61,6 +64,30 @@ export function classifyTransportError(error: unknown): TransportErrorClassifica
   if (/\b40[13]\b|unauthorized|forbidden|authorization/i.test(message)) return 'AUTHORIZATION';
   if (/timeout|timed?\s*-?\s*out|etimedout|econnreset/i.test(message)) return 'TIMEOUT';
   return 'OTHER';
+}
+
+/** A server failure may become readable after UPDATE TASK commits. Never infer HTTP status from message numbers. */
+export function isRetryableRegistrationReadError(error: unknown): boolean {
+  if (error instanceof DatapreviewQueryError) {
+    return error.diagnostic.category === 'QUERY_FAILED'
+      && [500, 502, 503, 504].includes(error.diagnostic.httpStatus ?? 0);
+  }
+  const failure = error as { err?: unknown; status?: unknown; response?: { status?: unknown } } | undefined;
+  const status = failure?.response?.status ?? failure?.status ?? failure?.err;
+  const message = errorMessage(error);
+  return typeof status === 'number' && [500, 502, 503, 504].includes(status)
+    && !/uri[-_ ]?mapping|not\s*found|authoriz|authenticat|forbidden|permission|csrf|login|session|syntax|not allowed|cancel|权限|授权|认证|登录|会话|语法/i.test(message);
+}
+
+/** E070 projection retains an own key with undefined for sparse empty cells. Missing columns remain unknown. */
+export function hasMissingRequiredTransportTarget(row: Record<string, unknown>, transportRequest: string): boolean {
+  const targetKey = Object.keys(row).find(key => key.toUpperCase().endsWith('TARSYSTEM'));
+  const target = targetKey === undefined ? undefined : row[targetKey];
+  return cellText(row, 'TRKORR').toUpperCase() === transportRequest
+    && cellText(row, 'TRFUNCTION').toUpperCase() === 'K'
+    && cellText(row, 'TRSTATUS').toUpperCase() === 'D'
+    && targetKey !== undefined
+    && (target === undefined || target === null || typeof target === 'string' && target.trim() === '');
 }
 
 /** 预览/计划里透出的传输校验摘要（软检查结论 + 门禁通道 + 诊断）。 */
@@ -201,8 +228,9 @@ export function assertTrkorrToken(transportRequest: string): string {
 }
 
 /** E070 请求头查询（门禁 SQL 通道：存在性 + TRSTATUS）。 */
-export function e070HeaderQuery(transportRequest: string): string {
-  return `SELECT trkorr, trstatus, as4user FROM e070 WHERE trkorr = ${quoteSqlToken(assertTrkorrToken(transportRequest))}`;
+export function e070HeaderQuery(transportRequest: string, includeTarget = false): string {
+  const columns = includeTarget ? 'trkorr, trstatus, as4user, trfunction, tarsystem' : 'trkorr, trstatus, as4user';
+  return `SELECT ${columns} FROM e070 WHERE trkorr = ${quoteSqlToken(assertTrkorrToken(transportRequest))}`;
 }
 
 /** E070 任务清单查询（归属证明用：请求下的全部子任务）。 */

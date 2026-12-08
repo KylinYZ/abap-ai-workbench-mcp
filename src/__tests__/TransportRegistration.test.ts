@@ -7,10 +7,43 @@ import {
   e071EntriesQuery,
   flattenAdtTransportObjects,
   isReleasedStatus,
+  isRetryableRegistrationReadError,
+  hasMissingRequiredTransportTarget,
   matchTransportRegistration
 } from '../safe/TransportRegistration';
+import { AdtErrorException } from '../adt/AdtException';
+import { DatapreviewQueryError } from '../adt/SpoolJobApi';
 
 describe('TransportRegistration（7.51 兼容纯函数层）', () => {
+  it.each(['', ' ', undefined, null])('recognizes the sparse projected target only on the exact K/D request (%s)', target => {
+    const row = { TRKORR: 'ED1K925158', TRFUNCTION: 'K', TRSTATUS: 'D', TARSYSTEM: target };
+    expect(hasMissingRequiredTransportTarget(row, 'ED1K925158')).toBe(true);
+    expect(hasMissingRequiredTransportTarget(row, 'ED1K925159')).toBe(false);
+    expect(hasMissingRequiredTransportTarget({ ...row, TRFUNCTION: 'S' }, 'ED1K925158')).toBe(false);
+    expect(hasMissingRequiredTransportTarget({ ...row, TRSTATUS: 'R' }, 'ED1K925158')).toBe(false);
+    expect(hasMissingRequiredTransportTarget({ ...row, TARSYSTEM: 'QAS' }, 'ED1K925158')).toBe(false);
+    expect(hasMissingRequiredTransportTarget({ TRKORR: row.TRKORR, TRFUNCTION: 'K', TRSTATUS: 'D' }, 'ED1K925158')).toBe(false);
+  });
+
+  it('recognizes structured statuses and typed query failures without changing diagnostic classification', () => {
+    for (const failure of [
+      new AdtErrorException(500, {}, '', 'UPDATE TASK pending'),
+      Object.assign(new Error('temporarily unavailable'), { status: 503 }),
+      Object.assign(new Error('temporarily unavailable'), { response: { status: 502 } }),
+      new DatapreviewQueryError('registration', new AdtErrorException(500, {}, '', 'UPDATE TASK pending'))
+    ]) {
+      expect(isRetryableRegistrationReadError(failure)).toBe(true);
+      expect(classifyTransportError(failure)).toBe('OTHER');
+    }
+    for (const failure of [
+      new Error('HTTP 500'),
+      new AdtErrorException(403, {}, '', 'Forbidden'),
+      new AdtErrorException(500, {}, '', 'No URI-Mapping defined for URI'),
+      new AdtErrorException(500, {}, '', 'SQL syntax error'),
+      new DatapreviewQueryError('registration', new AdtErrorException(500, {}, '', 'SQL syntax error'))
+    ]) expect(isRetryableRegistrationReadError(failure)).toBe(false);
+  });
+
   it('classifies the 7.51 URI-mapping gap and common failure shapes', () => {
     expect(classifyTransportError(new Error('No URI-Mapping defined for URI /sap/bc/adt/packages/z001')))
       .toBe('URI_MAPPING_UNAVAILABLE');
@@ -75,6 +108,7 @@ describe('TransportRegistration（7.51 兼容纯函数层）', () => {
   });
 
   it('builds bounded SQL with quoted tokens and rejects malformed TRKORR', () => {
+    expect(e070HeaderQuery('ED1K925158', true)).toBe("SELECT trkorr, trstatus, as4user, trfunction, tarsystem FROM e070 WHERE trkorr = 'ED1K925158'");
     expect(e070HeaderQuery('ED1K925158')).toBe("SELECT trkorr, trstatus, as4user FROM e070 WHERE trkorr = 'ED1K925158'");
     expect(e070TaskQuery('ED1K925158')).toBe("SELECT trkorr FROM e070 WHERE strkorr = 'ED1K925158'");
     expect(e071EntriesQuery(['ED1K925158', 'ED1K925159']))
