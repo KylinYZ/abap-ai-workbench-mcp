@@ -127,7 +127,7 @@ export class AbapMemberSourceReader {
       throw invalid(`SAP ADT returned inconsistent source ranges for class member ${member.name}.`);
     }
     const sourceUrl = [...sourceUrls][0];
-    const fullSource = await this.client.getObjectSource(sourceUrl, { version });
+    const fullSource = await this.readSource(sourceUrl, version);
     const fragments = blockLinks.map(link => ({
       kind: link.kind,
       range: link.range,
@@ -144,8 +144,13 @@ export class AbapMemberSourceReader {
     sourceUrl: string,
     version: ObjectVersion
   ): Promise<AbapMemberSourceResult> {
-    const fullSource = await this.client.getObjectSource(sourceUrl, { version });
+    const fullSource = await this.readSource(sourceUrl, version);
     return result(object, memberName, memberType, version, fullSource, [{ kind, source: fullSource }]);
+  }
+
+  private readSource(url: string, version: ObjectVersion): Promise<string> {
+    const load = () => this.client.getObjectSource(url, { version });
+    return version === 'active' ? readCachedSource(url, load) : load();
   }
 }
 
@@ -257,3 +262,4 @@ function normalizeMemberName(value: unknown): string {
 function invalid(message: string): McpError {
   return new McpError(ErrorCode.InvalidParams, message);
 }
+import { readCachedSource } from '../lib/sourceCache.js';

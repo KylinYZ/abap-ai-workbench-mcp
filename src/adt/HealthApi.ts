@@ -180,12 +180,15 @@ export function summarizeATC(worklist: { objects?: Array<{ findings?: Array<{ pr
 export interface HealthCapability {
   /** 执行单测（对象 URL；返回 UnitTestClass[]——tests 信号是执行行为）。 */
   runUnitTest(url: string): Promise<Array<{ alerts?: unknown[]; testmethods?: Array<{ alerts?: unknown[] }> }>>
+  runUnitTestBatch?(urls: string[]): ReturnType<HealthCapability['runUnitTest']>
+  parallelReads?: boolean
+  sharedPackageScan?: boolean
   /** 创建 ATC 运行并取 worklist id。 */
   createAtcRun(variant: string, mainUrl: string, maxResults: number): Promise<{ id?: string }>
   /** 读 ATC worklist。 */
   atcWorklists(runResultId: string): Promise<{ objects?: Array<{ findings?: Array<{ priority?: number }> }> }>
   /** 包边界只读检查（violations/crossedPackages/violatingObjects + partial 传播）。 */
-  checkPackageBoundaries(input: BoundaryCheckInput): Promise<BoundaryReport>
+  checkPackageBoundaries(input: BoundaryCheckInput, packageObjects?: Array<{ name: string; type: string }>): Promise<BoundaryReport>
   /** 版本历史（staleness 用首个版本日期）。 */
   revisions(objectUrl: string): Promise<Array<{ date: string }>>
   /** TADIR 枚举包内对象（kinds 过滤，有界）。 */
@@ -232,12 +235,25 @@ export async function collectPackageTests(cap: HealthCapability, pkg: string): P
   let totalClasses = 0;
   let totalAlerts = 0;
   let ran = 0;
-  for (const candidate of selected) {
+  const targets = selected.flatMap(candidate => {
     const url = cap.objectUrl('CLAS', candidate.name);
     if (!url) {
       missed.push({ object: `CLAS ${candidate.name}`, reason: 'no ADT URL' });
-      continue;
+      return [];
     }
+    return [{ candidate, url }];
+  });
+  if (cap.runUnitTestBatch && targets.length > 1) {
+    try {
+      const summary = summarizeUnitTests(await cap.runUnitTestBatch(targets.map(target => target.url)));
+      totalClasses = summary.classes;
+      totalAlerts = summary.alerts;
+      ran = targets.length;
+    } catch (error) {
+      // The batch may have started executing tests before the error reached us.
+      return errorSignal(error);
+    }
+  } else for (const { candidate, url } of targets) {
     try {
       const summary = summarizeUnitTests(await cap.runUnitTest(url));
       totalClasses += summary.classes;
@@ -413,28 +429,42 @@ export async function analyzeHealth(cap: HealthCapability, input: HealthInput): 
     throw new Error('analyzeHealth: provide either packageName or objectType + objectName.');
   }
   const now = input?.now ?? new Date();
-  // 四信号顺序执行（不并发）：所有采集共享同一个 stateful ADT 会话，SAP 对
-  // 同会话请求排队处理——并发时慢信号（ATC 实测 262s）会把快信号拖到各自
-  // 的 per-request 超时（2026-10-05 MCP 面实测四信号全 60s ERROR，直连无
-  // per-request 超时才跑通）。串行后慢信号只拖慢总时长、不再误伤快信号。
   if (pkg) {
-    // 包级：boundaries 复用包级证据链；VSP 口径 ATC maxResults=200
-    const tests = await collectPackageTests(cap, pkg);
-    const atc = await collectAtcSignal(cap, `/sap/bc/adt/packages/${pkg.toLowerCase()}`, 200);
-    const boundaries = await collectPackageBoundaries(cap, pkg);
-    const staleness = await collectPackageStaleness(cap, pkg, now);
+    let classRows: ReturnType<HealthCapability['listPackageObjects']> | undefined;
+      let otherRows: ReturnType<HealthCapability['listPackageObjects']> | undefined;
+      const packageCap: HealthCapability = cap.sharedPackageScan ? {
+      ...cap,
+      listPackageObjects: async (name: string, kinds: string[], limit: number) => {
+        classRows ??= cap.listPackageObjects(name, ['CLAS'], 200);
+        const classes = await classRows;
+        if (kinds.length === 1) return classes.slice(0, limit);
+          otherRows ??= cap.listPackageObjects(name, ['PROG', 'INTF'], 30);
+          const other = await otherRows;
+        return [...classes, ...other].sort((left, right) => left.name.localeCompare(right.name)).slice(0, limit);
+        },
+        checkPackageBoundaries: async (input: BoundaryCheckInput) => cap.checkPackageBoundaries(input,
+          await packageCap.listPackageObjects(pkg, ['CLAS', 'PROG', 'INTF'], 30))
+    } : cap;
+    const [[tests, atc], [boundaries, staleness]] = await readPair(async () => {
+      const tests = await collectPackageTests(packageCap, pkg);
+      return [tests, await collectAtcSignal(packageCap, `/sap/bc/adt/packages/${pkg.toLowerCase()}`, 200)] as const;
+    }, () => readPair(() => collectPackageBoundaries(packageCap, pkg),
+      () => collectPackageStaleness(packageCap, pkg, now), Boolean(cap.parallelReads)), Boolean(cap.parallelReads));
     return assembleHealthResult({ kind: 'package', package: pkg }, { tests, atc, boundaries, staleness });
   }
   // 对象级：tests/atc/staleness 三信号；boundaries 无单对象裁定器，如实 UNKNOWN
   const objectUrl = cap.objectUrl(objectType, objectName, input.parent);
-  const tests = await collectObjectTests(cap, objectType, objectName, input.parent);
-  const atc = objectUrl
-    ? await collectAtcSignal(cap, objectUrl, 100)
-    : { status: 'UNKNOWN', note: `object type ${objectType} has no ATC URL in this port.` } as HealthSignal;
-  const staleness = await collectObjectStaleness(cap, objectType, objectName, now, input.parent);
+  const [[tests, atc], staleness] = await readPair(async () => {
+    const tests = await collectObjectTests(cap, objectType, objectName, input.parent);
+    const atc = objectUrl
+      ? await collectAtcSignal(cap, objectUrl, 100)
+      : { status: 'UNKNOWN', note: `object type ${objectType} has no ATC URL in this port.` } as HealthSignal;
+    return [tests, atc] as const;
+  }, () => collectObjectStaleness(cap, objectType, objectName, now, input.parent), Boolean(cap.parallelReads));
   const boundaries: HealthSignal = {
     status: 'UNKNOWN',
     note: 'single-object boundary adjudication is not implemented in this port; use checkPackageBoundaries for package-level boundary evidence.'
   };
   return assembleHealthResult({ kind: 'object', objectType, objectName }, { tests, atc, boundaries, staleness });
 }
+import { readPair } from '../lib/readOperations.js';

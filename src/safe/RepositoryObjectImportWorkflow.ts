@@ -47,11 +47,14 @@ import type {
   TransportRequest
 } from '../adt/index.js';
 import type { AdtHTTP } from '../adt/AdtHTTP.js';
+import { isSessionExpiredError } from '../adt/index.js';
 import { createImportObjectShell, type ImportShellInput } from '../adt/api/ImportShellCreation.js';
 import { readZipTextEntries, ZipParseError } from '../abapgit/zip-reader.js';
 import { parseAbapGitOfflineEntries } from '../abapgit/serialization.js';
 import { buildDeploymentPlan } from '../abapgit/deployment-plan.js';
 import { sourceCache } from '../lib/sourceCache.js';
+import { mapReadOperations } from '../lib/readOperations.js';
+import { splitWhereToOptions } from '../config/SapReleaseCapability.js';
 import { SafeAbapError, errorMessage } from './errors.js';
 import { previewDiagnosticError } from './PreviewDiagnostics.js';
 import type { SafetyPolicy } from './SafetyPolicy.js';
@@ -130,6 +133,7 @@ export interface RepositoryImportAdtClient {
     object: { 'adtcore:uri': string; 'adtcore:type': string; 'adtcore:name': string; 'adtcore:parentUri': string },
     preauditRequested?: boolean
   ): Promise<ActivationResult>;
+  activateBatch?(objects: Array<Parameters<RepositoryImportAdtClient['activate']>[0]>): Promise<ActivationResult>;
   /** 目标包元数据（建壳需要的 language/masterSystem/responsible 身份）。 */
   readControlledPackage(packageName: string): Promise<{
     language?: string;
@@ -164,6 +168,7 @@ export interface RepositoryImportInput {
   nameFilter?: string
   /** 可选类型过滤（CLAS/INTF/PROG 子集）。 */
   typeFilter?: string[]
+  activationMode?: 'per-object' | 'batch'
 }
 
 /** 单对象冻结条目（对外视图不含源码全文，只含 hash/字节数）。 */
@@ -211,6 +216,7 @@ export interface RepositoryObjectImportPlanView {
   packageName: string
   /** 包模式：transportable=CLAS/INTF/PROG 全型（需传输号）；local-package=仅 PROG。 */
   mode: 'transportable' | 'local-package'
+  activationMode?: 'batch'
   transportRequest?: string
   source: { kind: 'zipBase64' | 'zipPath'; zipPath?: string; zipSha256: string; zipBytes: number }
   filters: { nameFilter?: string; typeFilter?: string[] }
@@ -299,7 +305,7 @@ function fixedPartSourceUrl(objectType: ImportObjectType, objectUrl: string, par
  * 2 次退避重试吸收该抖动；其他错误原样上抛不重试。
  */
 async function readSourceWithRetry(
-  client: RepositoryImportAdtClient,
+  client: Pick<RepositoryImportAdtClient, 'getObjectSource'>,
   url: string,
   version: 'active' | 'inactive' | 'workingArea',
   attempts = 3
@@ -328,12 +334,45 @@ export class RepositoryObjectImportWorkflow {
   constructor(
     private readonly deps: {
       client: RepositoryImportAdtClient
+      readClient?: Pick<RepositoryImportAdtClient, 'searchObject' | 'getObjectSource' | 'readControlledPackage' | 'transportInfo' | 'transportDetails' | 'runQuery'>
+      parallelReads?: boolean
       policy: SafetyPolicy
       audit: RepositoryImportAuditSink
       now?: () => number
     },
     private readonly ttlMs: number = DEFAULT_TTL_MS
   ) {}
+
+  private get reads() { return this.deps.readClient ?? this.deps.client; }
+
+  private async findExisting(entries: ImportObjectInternal[]): Promise<Array<{ url: string } | undefined>> {
+    const locate = async (entry: ImportObjectInternal) => {
+      const matches = await this.reads.searchObject(entry.objectName, SEARCH_TYPE[entry.objectType], 10).catch(error => {
+        throw previewDiagnosticError(error, 'OBJECT_SEARCH', { operation: 'Import object existence search', objectName: entry.objectName });
+      });
+      const result = exactMatch(matches, entry.objectName, SEARCH_TYPE[entry.objectType]);
+      return result ? { url: objectUrlFromUri(String(result['adtcore:uri'] || '')) || entry.objectUrl } : undefined;
+    };
+    const search = (batch: ImportObjectInternal[]) => mapReadOperations(batch, locate, this.deps.parallelReads === true);
+    if (!this.reads.runQuery) return search(entries);
+
+    const result: Array<{ url: string } | undefined> = [];
+    for (let start = 0; start < entries.length; start += 20) {
+      const batch = entries.slice(start, start + 20);
+      const names = [...new Set(batch.map(entry => `'${entry.objectName.replace(/'/g, "''")}'`))];
+      try {
+        const sql = splitWhereToOptions(`SELECT object, obj_name FROM tadir WHERE pgmid = 'R3TR' AND object IN ('CLAS', 'INTF', 'PROG') AND obj_name IN (${names.join(', ')})`).join('\n');
+        const { values } = await this.reads.runQuery(sql, names.length * 3 + 1, true);
+        if (!Array.isArray(values) || values.length > names.length * 3) throw new Error('Incomplete TADIR lookup');
+        const present = new Set(values.map(row => `${String(row.OBJECT ?? row.object).trim()}:${String(row.OBJ_NAME ?? row.obj_name).trim()}`));
+        result.push(...batch.map(entry => present.has(`${entry.objectType}:${entry.objectName}`) ? { url: entry.objectUrl } : undefined));
+      } catch (error) {
+        if (isSessionExpiredError(error)) throw error;
+        result.push(...await search(batch));
+      }
+    }
+    return result;
+  }
 
   private context(): ImportContext {
     return {
@@ -351,6 +390,13 @@ export class RepositoryObjectImportWorkflow {
     if (this.deps.policy.systemRole !== 'DEV'
       || !['development', 'development-workbench'].includes(this.deps.policy.toolProfile)) {
       throw new SafeAbapError('POLICY_DENIED', 'PREVIEW', 'Repository import requires an approved DEV development profile.');
+    }
+    if (input.activationMode !== undefined && input.activationMode !== 'per-object' && input.activationMode !== 'batch') {
+      throw new SafeAbapError('VALIDATION_FAILED', 'PREVIEW', 'activationMode must be per-object or batch.');
+    }
+    const batchActivation = input.activationMode === 'batch';
+    if (batchActivation && !this.deps.client.activateBatch) {
+      throw new SafeAbapError('VALIDATION_FAILED', 'PREVIEW', 'Batch activation is unavailable on this client.');
     }
     // ── 包模式判定（2026-10-09 真机因素矩阵）：transportable=全型（CLAS/PROG，
     // INTF 系统修复前仍跳过）；local-package=仅 PROG（$ 本地包 OO 激活损坏）。
@@ -545,7 +591,7 @@ export class RepositoryObjectImportWorkflow {
     // ── 目标包存在性 + 建壳身份（存在 create 候选时必须可得） ────────────
     let packageMatches: SearchResult[];
     try {
-      packageMatches = await this.deps.client.searchObject(packageName, 'DEVC/K', 10);
+      packageMatches = await this.reads.searchObject(packageName, 'DEVC/K', 10);
     } catch (error) {
       throw previewDiagnosticError(error, 'PACKAGE_SEARCH', { operation: 'Import target package search', objectName: packageName });
     }
@@ -554,22 +600,16 @@ export class RepositoryObjectImportWorkflow {
     }
     const packageUrl = String(exactMatch(packageMatches, packageName, 'DEVC/K')?.['adtcore:uri'] || '');
     // ── 逐对象存在性 + 既有对象逐包含 active 源 hash（漂移基线） ─────────
-    for (const candidate of candidates) {
-      let matches: SearchResult[];
-      try {
-        matches = await this.deps.client.searchObject(candidate.objectName, SEARCH_TYPE[candidate.objectType], 10);
-      } catch (error) {
-        throw previewDiagnosticError(error, 'OBJECT_SEARCH', { operation: 'Import object existence search', objectName: candidate.objectName });
-      }
-      const existing = exactMatch(matches, candidate.objectName, SEARCH_TYPE[candidate.objectType]);
-      if (!existing) continue;
+    const existingObjects = await this.findExisting(candidates);
+    await mapReadOperations(candidates.map((candidate, index) => ({ candidate, existing: existingObjects[index] })), async ({ candidate, existing }) => {
+      if (!existing) return;
       candidate.action = 'update';
-      candidate.objectUrl = objectUrlFromUri(String(existing['adtcore:uri'] || '')) || candidate.objectUrl;
+      candidate.objectUrl = existing.url;
       for (const part of candidate.parts) {
         const sourceUrl = fixedPartSourceUrl(candidate.objectType, candidate.objectUrl, part.part);
         let current: string;
         try {
-          current = await readSourceWithRetry(this.deps.client, sourceUrl, 'active');
+          current = await readSourceWithRetry(this.reads, sourceUrl, 'active');
         } catch (error) {
           throw previewDiagnosticError(error, 'SOURCE_BASELINE', {
             operation: 'Existing import object source baseline read', objectName: candidate.objectName, sourcePart: part.part
@@ -577,7 +617,7 @@ export class RepositoryObjectImportWorkflow {
         }
         candidate.baselineHashes[part.part] = sourceHash(current);
       }
-    }
+    }, this.deps.parallelReads === true);
 
     if (!isLocalMode) {
       const validation = await this.validateTransports(candidates, packageName, packageUrl, transportRequest);
@@ -590,7 +630,7 @@ export class RepositoryObjectImportWorkflow {
     if (candidates.some(candidate => candidate.action === 'create')) {
       let metadata;
       try {
-        metadata = await this.deps.client.readControlledPackage(packageName);
+        metadata = await this.reads.readControlledPackage(packageName);
       } catch (error) {
         throw previewDiagnosticError(error, 'PACKAGE_METADATA', { operation: 'Import package identity read', objectName: packageName });
       }
@@ -612,6 +652,7 @@ export class RepositoryObjectImportWorkflow {
     const now = this.deps.now?.() ?? Date.now();
     const fingerprint = {
       packageName, importMode, transportRequest, sourceKind, zipSha256: sha256Hex(zipBytes), filters: { nameFilter, typeFilter },
+      ...(batchActivation ? { activationMode: 'batch' } : {}),
       objects: candidates.map(candidate => ({
         objectType: candidate.objectType, objectName: candidate.objectName, action: candidate.action,
         transportValidation: candidate.transportValidation,
@@ -627,6 +668,7 @@ export class RepositoryObjectImportWorkflow {
       packageName,
       packageUrl,
       mode: importMode,
+      ...(batchActivation ? { activationMode: 'batch' as const } : {}),
       ...(isLocalMode ? {} : { transportRequest }),
       source: {
         kind: sourceKind,
@@ -702,30 +744,38 @@ export class RepositoryObjectImportWorkflow {
       }
     }
 
+    let existenceWindow: Array<{ url: string } | undefined> = [];
+    const existenceWindowSize = this.reads.runQuery ? 20 : 1;
+    const prepared: ImportObjectInternal[] = [];
     for (let index = 0; index < plan.objects.length; index += 1) {
       const entry = plan.objects[index];
       try {
         // 漂移复核（写未发出前的安全失败点）：存在性必须与 preview 一致；
         // update 对象逐包含 active 源 hash 必须与基线一致。
-        await this.revalidateBaseline(entry);
+        if (index % existenceWindowSize === 0) {
+          existenceWindow = await this.findExisting(plan.objects.slice(index, index + existenceWindowSize));
+        }
+        await this.revalidateBaseline(entry, existenceWindow[index % existenceWindowSize]);
         if (entry.transportValidation?.channel === 'CURRENT_USER_TASK') {
           // Long batches can outlive task changes. Refresh only compatibility evidence here.
-          await revalidateExistingTransportTask(this.deps.client, {
+          await revalidateExistingTransportTask(this.reads, {
             objectName: entry.objectName, objectType: entry.objectType, packageName: plan.packageName,
             checkUri: plan.packageUrl, exists: entry.action === 'update'
-          }, entry.transportValidation, this.deps.policy.sapUser);
+          }, entry.transportValidation, this.deps.policy.sapUser, this.deps.parallelReads);
         }
         record(`DRIFT_RECHECKED:${entry.objectType} ${entry.objectName}`, true);
         await this.deployObject(plan, entry);
-        outcomes[index] = { ...outcomes[index], result: 'APPLIED' };
-        record(`APPLIED:${entry.objectType} ${entry.objectName}`, true);
+        if (plan.activationMode === 'batch') prepared.push(entry);
+        outcomes[index] = { ...outcomes[index], result: plan.activationMode === 'batch' ? 'UNKNOWN' : 'APPLIED' };
+        record(`${plan.activationMode === 'batch' ? 'STAGED' : 'APPLIED'}:${entry.objectType} ${entry.objectName}`, true);
       } catch (error) {
-        if (error instanceof RepositoryImportOutcomeUnknownError) {
+        if (error instanceof RepositoryImportOutcomeUnknownError || prepared.length > 0) {
           outcomes[index] = { ...outcomes[index], result: 'UNKNOWN', error: errorMessage(error) };
-          record(`${error.stage === 'transport-registration' ? 'TRANSPORT_REGISTRATION_UNKNOWN' : 'UNKNOWN'}:${entry.objectType} ${entry.objectName}`, false, errorMessage(error));
+          const stage = error instanceof RepositoryImportOutcomeUnknownError ? error.stage : undefined;
+          record(`${stage === 'transport-registration' ? 'TRANSPORT_REGISTRATION_UNKNOWN' : 'UNKNOWN'}:${entry.objectType} ${entry.objectName}`, false, errorMessage(error));
           const view = this.settle(plan, 'OUTCOME_UNKNOWN', {
             outcomes,
-            primaryError: { code: 'UNKNOWN_OUTCOME', stage: error.stage ?? 'apply', message: errorMessage(error) }
+            primaryError: { code: 'UNKNOWN_OUTCOME', stage: stage ?? 'apply', message: errorMessage(error) }
           });
           await this.auditSafe(plan, 'REPO_IMPORT_UNKNOWN', false, { unknownOutcome: true, errorSummary: errorMessage(error) });
           throw new SafeAbapError('UNKNOWN_OUTCOME', 'APPLY',
@@ -745,6 +795,28 @@ export class RepositoryObjectImportWorkflow {
       }
     }
 
+    if (prepared.length) {
+      try {
+        try {
+          assertActivation(await this.deps.client.activateBatch!(prepared.map(entry => this.activationReference(plan, entry))), 'ACTIVATE_OBJECT');
+        } finally {
+          sourceCache.clear();
+        }
+        for (const [index, entry] of prepared.entries()) {
+          await this.verifyObject(plan, entry);
+          outcomes[index] = { ...outcomes[index], result: 'APPLIED' };
+          record(`APPLIED:${entry.objectType} ${entry.objectName}`, true);
+        }
+      } catch (error) {
+        const message = errorMessage(error);
+        record('BATCH_ACTIVATION_OR_READBACK', false, message);
+        const view = this.settle(plan, 'OUTCOME_UNKNOWN', {
+          outcomes, primaryError: { code: 'UNKNOWN_OUTCOME', stage: 'batch-activation', message }
+        });
+        await this.auditSafe(plan, 'REPO_IMPORT_UNKNOWN', false, { unknownOutcome: true, errorSummary: message });
+        throw new SafeAbapError('UNKNOWN_OUTCOME', 'batch-activation', message, { plan: view });
+      }
+    }
     const view = this.settle(plan, 'APPLIED', {
       outcomes,
       resultSummary: `Imported ${plan.objects.length} object(s) into ${plan.packageName}.`
@@ -766,17 +838,15 @@ export class RepositoryObjectImportWorkflow {
     packageUrl: string,
     transportRequest: string
   ): Promise<ExistingTransportEvidence[]> {
-    return validateExistingTransportBatch(this.deps.client, entries.map(entry => ({
+    return validateExistingTransportBatch(this.reads, entries.map(entry => ({
       objectName: entry.objectName, objectType: entry.objectType, packageName,
       checkUri: packageUrl, exists: entry.action === 'update'
     })), transportRequest, this.deps.policy.sapUser,
-    value => this.deps.policy.assertTransportablePackage(value));
+    value => this.deps.policy.assertTransportablePackage(value), this.deps.parallelReads);
   }
 
   /** 单对象漂移复核：存在性翻转或任一包含内容变化 → STATE_DRIFT（写未发出）。 */
-  private async revalidateBaseline(entry: ImportObjectInternal): Promise<void> {
-    const matches = await this.deps.client.searchObject(entry.objectName, SEARCH_TYPE[entry.objectType], 10);
-    const existing = exactMatch(matches, entry.objectName, SEARCH_TYPE[entry.objectType]);
+  private async revalidateBaseline(entry: ImportObjectInternal, existing: { url: string } | undefined): Promise<void> {
     if (entry.action === 'create' && existing) {
       throw new SafeAbapError('STATE_DRIFT', 'APPLY',
         `${entry.objectType} ${entry.objectName} was absent at preview but exists now.`);
@@ -786,7 +856,7 @@ export class RepositoryObjectImportWorkflow {
         `${entry.objectType} ${entry.objectName} existed at preview but is gone now.`);
     }
     if (entry.action !== 'update') return;
-    const currentUrl = objectUrlFromUri(String(existing!['adtcore:uri'] || '')) || entry.objectUrl;
+    const currentUrl = existing!.url;
     for (const part of entry.parts) {
       if (entry.baselineHashes[part.part] === undefined) {
         throw new SafeAbapError('STATE_DRIFT', 'APPLY',
@@ -876,6 +946,10 @@ export class RepositoryObjectImportWorkflow {
           } finally {
             sourceCache.delete(part.url);
           }
+          if (entry.action === 'update') {
+            landed = true;
+            break;
+          }
           try {
             const written = await readSourceWithRetry(this.deps.client, part.url, 'inactive');
             landed = compareSources(part.text, written).matches;
@@ -904,17 +978,13 @@ export class RepositoryObjectImportWorkflow {
       throw new RepositoryImportOutcomeUnknownError(`unlock outcome is unknown: ${errorMessage(unlockError)}`);
     }
     if (operationError) throw operationError;
+    if (plan.activationMode === 'batch') return;
 
     try {
       // preauditRequested=true：受控创建链/VSP 同款激活形态。objectReference
       // 必须带 adtcore:type 与 adtcore:parentUri（父=目标包）——字符串简写
       // body 缺这两字段时激活器无法定位非活动版本（双系统真机实证）。
-      const activation = await this.deps.client.activate({
-        'adtcore:uri': entry.objectUrl,
-        'adtcore:type': SEARCH_TYPE[entry.objectType],
-        'adtcore:name': entry.objectName,
-        'adtcore:parentUri': `/sap/bc/adt/packages/${plan.packageName.toLowerCase()}`
-      }, true);
+      const activation = await this.deps.client.activate(this.activationReference(plan, entry), true);
       assertActivation(activation, 'ACTIVATE_OBJECT');
     } catch (error) {
       if (error instanceof SafeAbapError && error.code === 'ACTIVATION_FAILED') throw error;
@@ -924,18 +994,31 @@ export class RepositoryObjectImportWorkflow {
       for (const part of partUrls) sourceCache.delete(part.url);
     }
 
-    // readback：激活后逐包含与包内源码比对（固定模板 URL；CLAS 主源用类规范化比对）
-    for (const part of partUrls) {
+    await this.verifyObject(plan, entry);
+  }
+
+  private activationReference(plan: ImportPlanInternal, entry: ImportObjectInternal) {
+    return {
+      'adtcore:uri': entry.objectUrl,
+      'adtcore:type': SEARCH_TYPE[entry.objectType],
+      'adtcore:name': entry.objectName,
+      'adtcore:parentUri': `/sap/bc/adt/packages/${plan.packageName.toLowerCase()}`
+    };
+  }
+
+  private async verifyObject(plan: ImportPlanInternal, entry: ImportObjectInternal): Promise<void> {
+    for (const part of entry.parts) {
+      const url = fixedPartSourceUrl(entry.objectType, entry.objectUrl, part.part);
       let actual: string;
       try {
-        actual = await readSourceWithRetry(this.deps.client, part.url, 'workingArea');
+        actual = await readSourceWithRetry(this.deps.client, url, 'workingArea');
       } catch (error) {
         throw new SafeAbapError('VERIFICATION_FAILED', 'readback',
           `${entry.objectType} ${entry.objectName} does not expose source for part ${part.part} after activation: ${errorMessage(error)}`);
       }
       const comparison = entry.objectType === 'CLAS' && part.part === 'main'
-        ? compareAbapClassSources(part.text, actual)
-        : compareSources(part.text, actual);
+        ? compareAbapClassSources(part.text ?? '', actual)
+        : compareSources(part.text ?? '', actual);
       if (!comparison.matches) {
         throw new SafeAbapError('SOURCE_VERIFY_FAILED', 'readback',
           `Activated source for ${entry.objectType} ${entry.objectName} part ${part.part} does not match the confirmed plan (${comparison.matchType}).`);
@@ -947,10 +1030,10 @@ export class RepositoryObjectImportWorkflow {
         timestamp: new Date(this.deps.now?.() ?? Date.now()).toISOString()
       });
       try {
-        await verifyExistingTransportRegistration(this.deps.client, {
+        await verifyExistingTransportRegistration(this.reads, {
           objectName: entry.objectName, objectType: entry.objectType, packageName: plan.packageName,
           checkUri: plan.packageUrl, exists: true
-        }, entry.transportValidation, this.deps.policy.sapUser);
+        }, entry.transportValidation, this.deps.policy.sapUser, this.deps.parallelReads);
         entry.transportValidation = { ...entry.transportValidation, registrationReadback: 'CURRENT_USER_TASK_PROVEN' };
       } catch (error) {
         throw new RepositoryImportOutcomeUnknownError(errorMessage(error), 'transport-registration');
@@ -1001,6 +1084,7 @@ export class RepositoryObjectImportWorkflow {
     return {
       importPlanId, createdAt, expiresAt, status, systemHost, client, systemRole, toolProfile,
       packageName, mode, source, filters, skips, counts, notes, payloadHash, stages,
+      ...(plan.activationMode ? { activationMode: plan.activationMode } : {}),
       ...(transportRequest ? { transportRequest } : {}),
       ...(identity ? { identity } : {}),
       objects: plan.objects.map(entry => ({

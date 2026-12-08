@@ -26,6 +26,24 @@ function harness() {
 }
 
 describe('existing-request compatibility evidence', () => {
+  it.each([true, false])('checks E071 only after the independent evidence reads finish (parallel=%s)', async parallel => {
+    const test = harness();
+    const run = test.query.getMockImplementation()!;
+    let active = 0;
+    let peak = 0;
+    let completed = 0;
+    test.query.mockImplementation(async sql => {
+      if (/from e071/i.test(sql)) expect(completed).toBe(3);
+      peak = Math.max(peak, ++active);
+      try {
+        await Promise.resolve();
+        return await run(sql);
+      } finally { active--; completed++; }
+    });
+    await expect(validateExistingTransport(test.client, target, 'DEVK900001', 'DEVEL', undefined, undefined, parallel))
+      .resolves.toMatchObject({ task: 'DEVK900002' });
+    expect(peak).toBe(parallel ? 3 : 1);
+  });
   it('proves a current-user task with sparse initial cells, predicates and projected column metadata', async () => {
     const test = harness();
     await expect(test.validate()).resolves.toEqual({

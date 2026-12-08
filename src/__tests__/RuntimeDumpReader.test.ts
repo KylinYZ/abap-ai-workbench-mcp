@@ -32,6 +32,19 @@ function dump(index: number): Dump {
 }
 
 describe('RuntimeDumpReader', () => {
+  it('reuses a feed across filters and refreshes the window after 30 seconds', async () => {
+    let now = 0;
+    const dumps = jest.fn(async () => feed([dump(1)]));
+    const reader = new RuntimeDumpReader({ dumps }, () => now);
+    const [all, filtered] = await Promise.all([reader.read(baseInput), reader.read({ ...baseInput, user: 'OTHER' })]);
+    expect([all.returnedCount, filtered.returnedCount]).toEqual([1, 0]);
+    now = 29_999;
+    await reader.read(baseInput);
+    expect(dumps).toHaveBeenCalledTimes(1);
+    now = 30_000;
+    await reader.read(baseInput);
+    expect(dumps).toHaveBeenCalledTimes(2);
+  });
   it.each(['readRuntimeDumps', 'groupRuntimeDumps', 'findSimilarDumps'])(
     '%s returns sanitized diagnostics through the actual ADT request path', async toolName => {
       const request = jest.fn().mockRejectedValue({

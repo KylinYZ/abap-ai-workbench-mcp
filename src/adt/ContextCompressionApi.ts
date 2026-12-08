@@ -1299,7 +1299,10 @@ export function analyzeEffects(object: string, source: string): AnalyzeEffectsRe
  * ========================================================================== */
 
 /** 取源通道：给定种类与名字取回完整源码（对齐 VSP SourceProvider）。 */
-export type SourceFetcher = (kind: SourceKind, name: string) => Promise<string>
+export type SourceFetcher = ((kind: SourceKind, name: string) => Promise<string>) & {
+  functionGroups?: (names: string[]) => Promise<Map<string, string>>
+  readFunction?: (name: string, group: string) => Promise<string>
+}
 
 /** maxDeps 默认值（VSP NewCompressor L14-18）。 */
 export const DEFAULT_MAX_DEPS = 20
@@ -1330,7 +1333,8 @@ export interface CompressInput {
  */
 export async function compress(
   fetchSource: SourceFetcher,
-  input: CompressInput
+  input: CompressInput,
+  parallelReads = false
 ): Promise<{ dependencies: Dependency[]; contracts: Contract[]; prologue: string; stats: ContextStats }> {
   const objectName = input.objectName.trim().toUpperCase()
   const maxDeps = normalizeMaxDeps(input.maxDeps)
@@ -1389,13 +1393,22 @@ export async function compress(
       let batch = ordered.slice(offset)
       const want = (remaining - levelKept.length) * 2
       if (want > 0 && batch.length > want) batch = batch.slice(0, want)
-      // 串行取源（VSP 用 5 路并发；本项目保持 SAP 调用串行的产品红线）。
-      // 串行下逐个取数即可达成同一预算语义：槽位满即停，不浪费取数。
+      if (parallelReads) batch = batch.slice(0, Math.min(6, remaining - levelKept.length))
+      const functions = await fetchSource.functionGroups?.(batch.filter(dep => dep.kind === 'FUNC').map(dep => dep.name))
+      const reads = parallelReads ? await mapReadOperations(batch, async dep => {
+        try {
+          const group = dep.kind === 'FUNC' && functions?.get(dep.name)
+          return { source: await (group && fetchSource.readFunction ? fetchSource.readFunction(dep.name, group) : fetchSource(dep.kind, dep.name)) }
+        }
+        catch (error) { return { error } }
+      }, true) : undefined
       for (let i = 0; i < batch.length; i++) {
         const d = batch[i]
         if (levelKept.length >= remaining) break
         try {
-          const fullSource = await fetchSource(d.kind, d.name)
+          const read = reads?.[i]
+          if (read && 'error' in read) throw read.error
+          const fullSource = read?.source ?? await fetchSource(d.kind, d.name)
           const compressed = extractContract(fullSource, d.kind)
           const methods = d.methods ?? []
           const [narrowed, total, shown] = narrowContract(compressed, methods)
@@ -1523,6 +1536,7 @@ export interface AdtContextSourceCapability {
   searchObject(query: string, objType?: string, max?: number): Promise<Array<Record<string, any>>>
   objectStructure(objectUrl: string, version?: string): Promise<any>
   getObjectSource(objectSourceUrl: string, options?: unknown): Promise<string>
+  runQuery?(sql: string, limit: number, decode?: boolean): Promise<{ values?: Record<string, unknown>[] }>
 }
 
 /** 处理器注入用的窄客户端接口。 */
@@ -1622,8 +1636,8 @@ function absolutizeSourceUrl(value: string, objectUrl: string): string {
  * 每个依赖三次只读往返，全程串行；任何一步失败即抛错，由调用方（compress）
  * 归档为该依赖的 unresolved 缺口。
  */
-export function createSourceFetcher(client: AdtContextSourceCapability): SourceFetcher {
-  return async (kind, name) => {
+export function createSourceFetcher(client: AdtContextSourceCapability, canonical = false): SourceFetcher {
+  const legacy: SourceFetcher = async (kind, name) => {
     const upper = name.trim().toUpperCase()
     const results = await client.searchObject(upper, undefined, 50)
     const exact = pickExactObject(results ?? [], kind, upper)
@@ -1645,15 +1659,28 @@ export function createSourceFetcher(client: AdtContextSourceCapability): SourceF
       throw new Error(`ADT metadata provided no source URI for ${kind} ${upper}`)
     }
     const sourceUrl = absolutizeSourceUrl(rawSourceUrl, objectUri)
-    return await client.getObjectSource(sourceUrl)
+    return canonical ? readCachedSource(sourceUrl, () => client.getObjectSource(sourceUrl)) : client.getObjectSource(sourceUrl)
   }
+  if (!canonical) return legacy
+  const read: SourceFetcher = (kind, name) => readCanonicalSource(kind, name, url => client.getObjectSource(url), () => legacy(kind, name))
+  if (client.runQuery) read.functionGroups = names => functionGroupsForModules(names, client.runQuery!.bind(client)).catch(() => new Map())
+  read.readFunction = async (name, group) => {
+    const segment = (value: string) => encodeURIComponent(value.toLowerCase())
+    const url = `/sap/bc/adt/functions/groups/${segment(group)}/fmodules/${segment(name)}/source/main`
+    try { return await readCachedSource(url, () => client.getObjectSource(url)) }
+    catch (error) {
+      if (!isAdtNotFound(error)) throw error
+      return legacy('FUNC', name)
+    }
+  }
+  return read
 }
 
 /**
  * 把取源通道绑定成处理器可注入的四能力客户端（本任务的对外入口）。
  */
-export function createContextAnalysisClient(client: AdtContextSourceCapability): ContextAnalysisClient {
-  const fetchSource = createSourceFetcher(client)
+export function createContextAnalysisClient(client: AdtContextSourceCapability, parallelReads = false): ContextAnalysisClient {
+  const fetchSource = createSourceFetcher(client, parallelReads)
   return {
     async getDependencyContext(input) {
       const objectName = input.objectName.trim().toUpperCase()
@@ -1662,7 +1689,7 @@ export function createContextAnalysisClient(client: AdtContextSourceCapability):
         objectType: input.objectType,
         maxDeps: input.maxDeps,
         depth: input.depth
-      })
+      }, parallelReads)
       // 未解析名单直接从契约清单导出（error 或空契约源），与 prologue 报告行一致
       const unresolved = contracts.filter(c => c.error || !c.source).map(c => c.name)
       return {
@@ -1709,3 +1736,7 @@ async function resolveAnalysisInput(
   const source = await fetchSource(input.objectType, name)
   return { source, name }
 }
+import { readCachedSource } from '../lib/sourceCache.js'
+import { functionGroupsForModules, readCanonicalSource } from '../read/CanonicalSource.js'
+import { isAdtNotFound } from './Ui5FilestoreApi.js'
+import { mapReadOperations } from '../lib/readOperations.js'

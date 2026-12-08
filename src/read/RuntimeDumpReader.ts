@@ -1,11 +1,14 @@
 import type { ADTClient, Dump } from '../adt/index.js';
 import { ErrorCode, McpError } from '../lib/McpErrorCompat.js';
 import { RuntimeDumpDiagnosticError } from './RuntimeDumpDiagnostics.js';
+import { Singleflight } from '../lib/Singleflight.js';
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 50;
 const MAX_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_SUMMARY_LENGTH = 500;
+const WINDOW_TTL_MS = 30_000;
+const MAX_CACHED_WINDOWS = 32;
 const ISO_WITH_OFFSET = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/;
 const SAFE_FILTER_VALUE = /^[A-Za-z0-9_/$@.+\-]+$/;
 
@@ -36,7 +39,25 @@ interface ParsedSapTimestamp {
 }
 
 export class RuntimeDumpReader {
-  constructor(private readonly client: Pick<ADTClient, 'dumps'>) {}
+  private readonly pending = new Singleflight();
+  private readonly windows = new Map<string, { expiresAt: number; feed: Awaited<ReturnType<ADTClient['dumps']>> }>();
+
+  constructor(private readonly client: Pick<ADTClient, 'dumps'>, private readonly now = Date.now) {}
+
+  private loadWindow(query: string): Promise<Awaited<ReturnType<ADTClient['dumps']>>> {
+    const cached = this.windows.get(query);
+    if (cached && cached.expiresAt > this.now()) return Promise.resolve(cached.feed);
+    return this.pending.run(query, async () => {
+      const feed = await this.client.dumps(query);
+      this.windows.delete(query);
+      this.windows.set(query, { feed, expiresAt: this.now() + WINDOW_TTL_MS });
+      if (this.windows.size > MAX_CACHED_WINDOWS) {
+        const oldest = this.windows.keys().next().value;
+        if (oldest !== undefined) this.windows.delete(oldest);
+      }
+      return feed;
+    });
+  }
 
   async read(input: RuntimeDumpInput): Promise<{
     feedUpdated: Date;
@@ -51,7 +72,7 @@ export class RuntimeDumpReader {
     const query = buildRuntimeDumpQuery(input);
     let feed;
     try {
-      feed = await this.client.dumps(query);
+      feed = await this.loadWindow(query);
     } catch (error) {
       throw new RuntimeDumpDiagnosticError(error);
     }

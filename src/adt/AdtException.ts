@@ -173,7 +173,8 @@ export const isRequestCancelled = (e: unknown): boolean =>
     e.code === REQUEST_CANCELLED_CODE) ||
   (isHttpError(e) && e.code === REQUEST_CANCELLED_CODE)
 export const isLoginError = (adtErr: AdtException) =>
-  (isHttpError(adtErr) && adtErr.status === 401) || isCsrfError(adtErr)
+  (isHttpError(adtErr) && adtErr.status === 401) ||
+  (isAdtError(adtErr) && adtErr.response?.status === 401) || isCsrfError(adtErr)
 
 /**
  * Identifies an expired ADT session without treating ordinary HTTP failures
@@ -200,16 +201,15 @@ export const isSessionExpiredError = (error: unknown): boolean => {
 }
 
 const simpleError = (response: HttpClientResponse) =>
-  adtException(
-    `Error ${response.status}:${response.statusText}`,
-    response.status
-  )
+  new AdtErrorException(response.status, {}, "", `Error ${response.status}:${response.statusText}`,
+    undefined, undefined, undefined, response)
 
 const isCsrfException = (r: HttpClientResponse) =>
   (r.status === 403 && r.headers["x-csrf-token"] === "Required") ||
   (r.status === 400 && r.statusText === "Session timed out") // hack to get login refresh to work on expired sessions
 
 export const fromResponse = (data: string, response: HttpClientResponse) => {
+  if (isCsrfException(response)) return new AdtCsrfException(data || response.statusText)
   if (!data) return simpleError(response)
   if (data.match(/CSRF/)) return new AdtCsrfException(data)
   const raw = fullParse(data as string)
@@ -229,7 +229,8 @@ export const fromResponse = (data: string, response: HttpClientResponse) => {
     root.message["#text"],
     undefined,
     getf(root.namespace, "@_id"),
-    getf(root.localizedMessage, "#text")
+    getf(root.localizedMessage, "#text"),
+    response
   )
 }
 

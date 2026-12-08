@@ -1,4 +1,5 @@
 import {
+  BasisReleaseCache,
   DEFAULT_MIN_BASIS_RELEASE,
   LOW_RELEASE_TARGET_BASIS,
   REPOSITORY_CREATION_KIND_MIN_RELEASE,
@@ -18,7 +19,33 @@ import {
   unavailableToolsForBasisRelease,
   type CversRow
 } from '../config/SapReleaseCapability.js';
+import { mkdtempSync, readdirSync, unlinkSync, rmdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { RfcError } from '../rfc/errors';
+
+it('persists only the release for the exact target, expires after two hours and tolerates filesystem errors', () => {
+  const directory = mkdtempSync(join(process.cwd(), '.basis-test-'));
+  const identity = { url: 'https://example.test:443', client: '100', user: 'USER' };
+  let now = 0;
+  const cache = (target = identity) => new BasisReleaseCache(target, directory, () => now);
+  try {
+    expect(cache().read()).toBeUndefined();
+    expect(cache().write(751)).toEqual({ value: 751, expiresAt: 7_200_000 });
+    expect(cache().read()?.value).toBe(751);
+    for (const target of [{ ...identity, url: 'https://example.test:444' }, { ...identity, client: '200' }, { ...identity, user: 'OTHER' }]) {
+      expect(cache(target).read()).toBeUndefined();
+    }
+    const file = join(directory, readdirSync(directory)[0]);
+    const unavailable = new BasisReleaseCache(identity, file, () => now);
+    expect(unavailable.write(757).value).toBe(757);
+    expect(unavailable.read()).toBeUndefined();
+    now = 7_200_000;
+    expect(cache().read()).toBeUndefined();
+  } finally {
+    for (const file of readdirSync(directory)) unlinkSync(join(directory, file));
+    rmdirSync(directory);
+  }
+});
 import { REPOSITORY_OBJECT_KINDS } from '../safe/repositoryCreationTypes.js';
 import {
   BUSINESS_READONLY_TOOL_NAMES,

@@ -1,6 +1,7 @@
 import { performance } from 'perf_hooks';
 import type { SyntaxCheckResult } from '../adt/index.js';
 import { sourceCache } from '../lib/sourceCache.js';
+import { readPair } from '../lib/readOperations.js';
 import { summarizeActivation } from './ActivationDiagnostics.js';
 import { AbapObjectResolver } from './AbapObjectResolver.js';
 import type { AuditEvent } from './AuditLogger.js';
@@ -132,10 +133,12 @@ export class AbapChangeWorkflow {
     const transportRequest = this.policy.assertTransportFormat(input.transportRequest);
     validateSourceInput(input);
 
-    const object = await this.resolver.resolve(input.objectType, input.objectName, input.classInclude);
-    const transportValidation = await this.validateTransport(object, transportRequest);
-    // Write-chain baselines and verification require live reads on the write session.
-    const originalSource = await this.client.getObjectSource(object.sourceUrl);
+    const object = await this.readResolver.resolve(input.objectType, input.objectName, input.classInclude);
+    const [transportValidation, originalSource] = await readPair(
+      () => this.validateTransport(object, transportRequest),
+      () => this.readClient.getObjectSource(object.sourceUrl),
+      this.readClient !== this.client
+    );
     const originalHash = sourceHash(originalSource);
     const targetSource = input.newSource !== undefined
       ? input.newSource
@@ -152,7 +155,7 @@ export class AbapChangeWorkflow {
     // before Eclipse-compatible activation, so the checked source is the planned one.
     const syntaxMessages = object.objectType === 'FUNCTION_MODULE'
       ? []
-      : await this.syntaxCheck(object, targetSource);
+      : await this.syntaxCheck(object, targetSource, this.readClient);
     assertSyntaxSuccess(syntaxMessages, 'preview');
     const { diff, summary } = createUnifiedDiff(originalSource, targetSource);
     const plan = this.plans.create({
@@ -189,7 +192,6 @@ export class AbapChangeWorkflow {
       status: 'preview',
       transportValidation,
       plan: this.plans.view(plan.changePlanId),
-      diff: diffPage.diff,
       confirmationRequired: true,
       chatConfirmationRequired: false,
       diffPage
@@ -212,10 +214,13 @@ export class AbapChangeWorkflow {
 
     try {
       await this.recordStage(plan, 'APPLY_STARTED', true);
-      const transportValidation = await this.validateTransport(plan.object, plan.transportRequest);
+      const [transportValidation, currentSource] = await readPair(
+        () => this.validateTransport(plan.object, plan.transportRequest),
+        () => this.readClient.getObjectSource(plan.object.sourceUrl),
+        this.readClient !== this.client
+      );
       assertTransportEvidenceUnchanged(plan.transportValidation, transportValidation);
 
-      const currentSource = await this.client.getObjectSource(plan.object.sourceUrl);
       if (sourceHash(currentSource) !== plan.originalHash) {
         throw new SafeAbapError(
           'SOURCE_DRIFT',
@@ -300,13 +305,13 @@ export class AbapChangeWorkflow {
       }
       await this.recordStage(plan, 'SOURCE_VERIFIED', true);
       try {
-        await verifyExistingTransportRegistration(this.client, {
+        await verifyExistingTransportRegistration(this.readClient, {
           objectName: plan.object.objectName,
           objectType: plan.object.objectType,
           packageName: plan.object.packageName,
           checkUri: plan.object.sourceUrl,
           exists: true
-        }, transportValidation, this.policy.sapUser);
+        }, transportValidation, this.policy.sapUser, this.readClient !== this.client);
       } catch (error) {
         // Source is already written. An unproven CTS outcome must not cause another write.
         plan.executionPhase = 'OUTCOME_UNKNOWN';
@@ -447,18 +452,18 @@ export class AbapChangeWorkflow {
   }
 
   private async validateTransport(object: ResolvedAbapObject, transportRequest: string): Promise<ExistingTransportEvidence> {
-    return validateExistingTransport(this.client, {
+    return validateExistingTransport(this.readClient, {
       objectName: object.objectName,
       objectType: object.objectType,
       packageName: object.packageName,
       checkUri: object.sourceUrl,
       exists: true
     }, transportRequest, this.policy.sapUser, ['D', 'L', 'MODIFIABLE'],
-    packageName => this.policy.assertTransportablePackage(packageName));
+    packageName => this.policy.assertTransportablePackage(packageName), this.readClient !== this.client);
   }
 
-  private syntaxCheck(object: ResolvedAbapObject, source: string): Promise<SyntaxCheckResult[]> {
-    return this.client.syntaxCheck(
+  private syntaxCheck(object: ResolvedAbapObject, source: string, client = this.client): Promise<SyntaxCheckResult[]> {
+    return client.syntaxCheck(
       object.sourceUrl,
       object.activationUrl,
       source,

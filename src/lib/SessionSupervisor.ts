@@ -51,8 +51,8 @@ export class SessionSupervisor {
   async execute<T>(toolName: string, operation: () => Promise<T>): Promise<T> {
     const operationClass = toolOperationClass(toolName);
     if (toolName === 'login') {
-      this.explicitlyLoggedOut = false;
       const result = await operation();
+      this.explicitlyLoggedOut = false;
       this.markConnected();
       return result;
     }
@@ -66,13 +66,7 @@ export class SessionSupervisor {
       }
     }
 
-    if (this.explicitlyLoggedOut && operationClass && operationClass !== 'local') {
-      throw new SafeAbapError(
-        'SESSION_EXPLICITLY_LOGGED_OUT',
-        'session',
-        'The SAP session was explicitly logged out; automatic login is disabled.'
-      );
-    }
+    if (operationClass && operationClass !== 'local') this.assertLoginAllowed();
 
     const observedGeneration = this.generation;
     try {
@@ -85,6 +79,7 @@ export class SessionSupervisor {
 
       if (operationClass === 'read-only' && this.enabled && !this.explicitlyLoggedOut) {
         await this.reconnectIfNeeded(observedGeneration);
+        this.assertLoginAllowed();
         const result = await operation();
         this.markConnected();
         return result;
@@ -99,6 +94,12 @@ export class SessionSupervisor {
       }
       throw error;
     }
+  }
+
+  private assertLoginAllowed(): void {
+    if (!this.explicitlyLoggedOut) return;
+    throw new SafeAbapError('SESSION_EXPLICITLY_LOGGED_OUT', 'session',
+      'The SAP session was explicitly logged out; automatic login is disabled.');
   }
 
   handleEvent(event: SessionEvent): void {

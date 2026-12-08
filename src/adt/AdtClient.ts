@@ -1,4 +1,5 @@
 import { adtException } from "./AdtException"
+import { sourceCache } from '../lib/sourceCache.js'
 import {
   AdtHTTP,
   ClientOptions,
@@ -500,10 +501,10 @@ export class ADTClient {
   }
 
   private wrapFetcher: (f: BearerFetcher) => BearerFetcher = fetcher => {
-    let fetchBearer: Promise<string>
+    let fetchBearer: Promise<string> | undefined
     if (this.fetcher) return this.fetcher
     this.fetcher = () => {
-      fetchBearer = fetchBearer || fetcher()
+      fetchBearer ??= Promise.resolve().then(fetcher).finally(() => { fetchBearer = undefined })
       return fetchBearer
     }
     return this.fetcher
@@ -530,6 +531,10 @@ export class ADTClient {
       this.pClone.pIsClone = true
     }
     return this.pClone
+  }
+  public close(): void {
+    this.pClone?.close()
+    this.h.close()
   }
   public get stateful() {
     return this.h.stateful
@@ -821,7 +826,8 @@ export class ADTClient {
     responsible: string = "",
     transport: string = ""
   ) {
-    if (isCreatableTypeId(optionsOrType)) {
+    const write = () => {
+      if (!isCreatableTypeId(optionsOrType)) return createObject(this.h, optionsOrType)
       if (!name || !parentName || !parentPath || !description)
         throw adtException("")
       return createObject(this.h, {
@@ -833,7 +839,18 @@ export class ADTClient {
         responsible,
         transport
       })
-    } else return createObject(this.h, optionsOrType)
+    }
+    return this.pIsClone ? this.#invalidateSourceCacheAround(write) : write()
+  }
+
+  async #invalidateSourceCacheAround<T>(write: () => Promise<T>): Promise<T> {
+    // Explicit shell writes on the clone must still fence late source reads.
+    sourceCache.clear()
+    try {
+      return await write()
+    } finally {
+      sourceCache.clear()
+    }
   }
 
   public createObjectStateless(options: NewObjectOptions): Promise<void> {
@@ -873,7 +890,8 @@ export class ADTClient {
   }
 
   public createControlledSourceObjectShell(input: ControlledSourceObjectInput) {
-    return createControlledSourceObjectShell(this.h, input)
+    const write = () => createControlledSourceObjectShell(this.h, input)
+    return this.pIsClone ? this.#invalidateSourceCacheAround(write) : write()
   }
 
   public getStatelessControlledCreationClient(): ADTClient {

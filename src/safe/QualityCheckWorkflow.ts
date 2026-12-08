@@ -7,6 +7,9 @@ import { QualityCheckPlanStore } from './QualityCheckPlanStore.js';
 import { SafetyPolicy } from './SafetyPolicy.js';
 import { atcFailureContext, AtcResponseParseError } from '../adt/api/atc.js';
 import { backendDiagnostic } from './PreviewDiagnostics.js';
+import { mapReadOperations } from '../lib/readOperations.js';
+import { canonicalSourceUrl } from '../read/CanonicalSource.js';
+import { isAdtNotFound } from '../adt/index.js';
 import type {
   AtcResultSummary,
   QualityCheckContext,
@@ -42,10 +45,13 @@ export interface PreviewQualityCheckInput {
 export class QualityCheckWorkflow {
   constructor(
     private readonly client: QualityCheckClient,
-    private readonly resolver: Pick<AbapObjectResolver, 'resolve'>,
+    resolver: Pick<AbapObjectResolver, 'resolve'>,
     private readonly policy: SafetyPolicy,
     private readonly plans: QualityCheckPlanStore,
-    private readonly audit: QualityAuditSink
+    private readonly audit: QualityAuditSink,
+    private readonly readClient: Pick<QualityCheckClient, 'getObjectSource' | 'atcCustomizing'> = client,
+    private readonly readResolver = resolver,
+    private readonly canonicalReads = false
   ) {}
 
   async preview(input: PreviewQualityCheckInput): Promise<QualityCheckPreviewResult | QualityVariantRequiredResult> {
@@ -60,7 +66,7 @@ export class QualityCheckWorkflow {
       throw new SafeAbapError('VALIDATION_FAILED', 'PREVIEW', 'variant is only valid for ATC quality checks.');
     }
     if (kind === 'ATC' && !variant) {
-      const customizing = await this.client.atcCustomizing();
+      const customizing = await this.readClient.atcCustomizing();
       return {
         status: 'variant_required',
         kind: 'ATC',
@@ -70,13 +76,8 @@ export class QualityCheckWorkflow {
       };
     }
 
-    const snapshots: QualityObjectSnapshot[] = [];
-    for (const objectInput of objectInputs) {
-      this.policy.assertQualityCheckAllowed(objectInput.objectName);
-      const object = await this.resolver.resolve(objectInput.objectType, objectInput.objectName);
-      const source = await this.client.getObjectSource(object.sourceUrl, { version: 'active' });
-      snapshots.push({ object, sourceHash: hash(source) });
-    }
+    for (const object of objectInputs) this.policy.assertQualityCheckAllowed(object.objectName);
+    const snapshots = await mapReadOperations(objectInputs, object => this.snapshot(object), this.readClient !== this.client);
     const plan = this.plans.create({
       context: qualityContext(this.policy),
       kind,
@@ -104,6 +105,28 @@ export class QualityCheckWorkflow {
     return this.plans.view(qualityPlanId, qualityContext(this.policy));
   }
 
+  private async snapshot(input: PreviewQualityCheckInput['objects'][number]): Promise<QualityObjectSnapshot> {
+    const { objectType, objectName } = input;
+    const kind = objectType === 'CLASS' ? 'CLAS' : objectType === 'PROGRAM' ? 'PROG' : undefined;
+    const sourceUrl = this.canonicalReads && kind ? canonicalSourceUrl(kind, objectName) : undefined;
+    if (sourceUrl) {
+      try {
+        const source = await this.readClient.getObjectSource(sourceUrl, { version: 'active' });
+        const url = sourceUrl.slice(0, -'/source/main'.length);
+        return { object: {
+          objectType: objectType as 'CLASS' | 'PROGRAM', objectName,
+          adtType: kind === 'CLAS' ? 'CLAS/OC' : 'PROG/P', objectUrl: url, sourceUrl,
+          lockUrl: url, activationName: objectName, activationUrl: url
+        }, sourceHash: hash(source) };
+      } catch (error) {
+        if (!isAdtNotFound(error)) throw error;
+      }
+    }
+    const object = await this.readResolver.resolve(objectType, objectName);
+    const source = await this.readClient.getObjectSource(object.sourceUrl, { version: 'active' });
+    return { object, sourceHash: hash(source) };
+  }
+
   async run(
     qualityPlanId: string,
     /** 确认层如实传入的确认方式：native elicitation / 部署级 auto-config；缺省 elicitation 保持旧行为 */
@@ -117,14 +140,11 @@ export class QualityCheckWorkflow {
     const payload = previewed.payload;
     if (!payload) throw new SafeAbapError('PLAN_NOT_EXECUTABLE', 'quality-plan', 'Quality check plan payload is unavailable.');
 
-    const currentSnapshots: QualityObjectSnapshot[] = [];
-    for (const snapshot of payload.objects) {
-      this.policy.assertQualityCheckAllowed(snapshot.object.objectName);
-      const resolved = await this.resolver.resolve(snapshot.object.objectType, snapshot.object.objectName);
-      const source = await this.client.getObjectSource(resolved.sourceUrl, { version: 'active' });
-      currentSnapshots.push({ object: resolved, sourceHash: hash(source) });
-    }
-    if (!sameSnapshots(payload.objects, currentSnapshots)) {
+    for (const snapshot of payload.objects) this.policy.assertQualityCheckAllowed(snapshot.object.objectName);
+    const driftChecks = await mapReadOperations(payload.objects, async snapshot =>
+      hash(await this.readClient.getObjectSource(snapshot.object.sourceUrl, { version: 'active' })) === snapshot.sourceHash,
+    this.readClient !== this.client);
+    if (driftChecks.some(matches => !matches)) {
       return this.failBeforeExecution(previewed, new SafeAbapError(
         'STATE_DRIFT', 'DRIFT_CHECK', 'One or more quality-check objects changed after preview.'
       ));
@@ -271,19 +291,6 @@ function unitFlags(
 function systemVariant(customizing: AtcCustomizing): string | undefined {
   const variant = customizing.properties.find(property => property.name === 'systemCheckVariant')?.value;
   return typeof variant === 'string' && variant.trim() ? variant.trim() : undefined;
-}
-
-function sameSnapshots(expected: QualityObjectSnapshot[], actual: QualityObjectSnapshot[]): boolean {
-  if (expected.length !== actual.length) return false;
-  return expected.every((snapshot, index) => {
-    const current = actual[index];
-    return snapshot.object.objectType === current.object.objectType
-      && snapshot.object.objectName === current.object.objectName
-      && snapshot.object.adtType === current.object.adtType
-      && snapshot.object.objectUrl === current.object.objectUrl
-      && snapshot.object.sourceUrl === current.object.sourceUrl
-      && snapshot.sourceHash === current.sourceHash;
-  });
 }
 
 function summarizeUnitTests(classes: UnitTestClass[]): UnitTestResultSummary {

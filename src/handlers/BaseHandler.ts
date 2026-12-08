@@ -1,5 +1,6 @@
 import type { ToolDefinition } from "../types/tools";
 import type { ADTClient } from "../adt/index.js";
+import { isSessionExpiredError } from '../adt/index.js';
 import { performance } from 'perf_hooks';
 import { createLogger } from '../lib/logger';
 import { ErrorCode, McpError } from '../lib/McpErrorCompat.js';
@@ -64,8 +65,9 @@ export abstract class BaseHandler {
           text: serializeJsonText({ status: 'success', result })
         }]
       };
-    } catch {
+    } catch (error) {
       this.trackRequest(startTime, false);
+      if (isSessionExpiredError(error)) throw error;
       // Raw ADT errors can contain headers or target details; expose neither.
       throw new McpError(ErrorCode.InternalError, `${action} failed.`);
     }

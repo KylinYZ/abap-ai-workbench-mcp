@@ -14,6 +14,24 @@ function classPool(name: string, suffix = 'CM001'): string {
 }
 
 describe('getImpactAnalysis（反向影响面 BFS）', () => {
+  it('combines each depth frontier into one query and partitions rows by target', async () => {
+    const rows = [
+      { ...wbRow(classPool('zcl_a')), NAME: 'ZCL_TARGET' },
+      { ...wbRow(classPool('zcl_b')), NAME: 'ZCL_TARGET' },
+      { ...wbRow(classPool('zcl_x')), NAME: 'ZCL_A\\ME:RUN' },
+      { ...wbRow(classPool('zcl_y')), NAME: 'ZCL_B\\ME:RUN' }
+    ];
+    const run = jest.fn(async (sql: string) => ({ values: rows.filter(row =>
+      [...sql.matchAll(/LIKE '([^']+)%'/g)].some(match => row.NAME.startsWith(match[1]))) }));
+    const input = { objectType: 'CLAS', objectName: 'ZCL_TARGET', maxDepth: 2 };
+    const serial = await getImpactAnalysis(run, input);
+    run.mockClear();
+    const batch = await getImpactAnalysis(run, input, 12);
+    expect(batch.edges).toEqual(serial.edges);
+    expect(batch.levels).toEqual(serial.levels);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[1][0]).toMatch(/ZCL_A%'.* OR\s+name LIKE 'ZCL_B%'/s);
+  });
   it('collects direct callers at depth 1 and expands deeper levels via BFS', async () => {
     const callerA = classPool('zcl_caller_a');
     const callerB = classPool('zcl_caller_b');

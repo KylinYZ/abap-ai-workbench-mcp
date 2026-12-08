@@ -13,6 +13,7 @@ export interface RuntimeGuardrailValues {
   maxResponseBytes: number;
   sourceCacheMaxEntries: number;
   sourceCacheMaxItemBytes: number;
+  sourceCacheMaxTotalBytes: number;
   sourceCacheTtlMs: number;
   changePlanMaxEntries: number;
   rollbackFailedRetentionMs: number;
@@ -51,11 +52,7 @@ export class RuntimeGuardrails {
       adtTimeoutMs: publicInteger('SAP_MCP_ADT_TIMEOUT_MS'),
       // 写槽并发：SAP 写路径（stateful 会话/锁链）必须串行，默认 1。
       maxConcurrentTools: integer(environment, 'SAP_MCP_MAX_CONCURRENT_TOOLS', 1, 1, 1),
-      // 读槽并发：read-only 类工具走独立读域会话（永远 stateless），
-      // 可安全并发。默认 2——零配置即获得"多个只读工具同时发"的收益
-      //（此前全局串行门会把并行只读调用排队进各自的 30s 客户端计时，
-      // 偶发慢请求即放大成双超时）。写槽语义不受本值影响。
-      maxReadConcurrentTools: integer(environment, 'SAP_MCP_MAX_READ_CONCURRENT_TOOLS', 2, 1, 8),
+      maxReadConcurrentTools: integer(environment, 'SAP_MCP_MAX_READ_CONCURRENT_TOOLS', 6, 1, 12),
       maxQueuedTools: integer(environment, 'SAP_MCP_MAX_QUEUED_TOOLS', 50, 0, 1_000),
       queryDefaultRows: publicInteger('SAP_MCP_QUERY_DEFAULT_ROWS'),
       queryMaxRows: publicInteger('SAP_MCP_QUERY_MAX_ROWS'),
@@ -63,8 +60,9 @@ export class RuntimeGuardrails {
       searchMaxResults: publicInteger('SAP_MCP_SEARCH_MAX_RESULTS'),
       maxArgumentBytes: publicInteger('SAP_MCP_MAX_ARGUMENT_BYTES'),
       maxResponseBytes: publicInteger('SAP_MCP_MAX_RESPONSE_BYTES'),
-      sourceCacheMaxEntries: integer(environment, 'SAP_MCP_SOURCE_CACHE_MAX_ENTRIES', 20, 0, 1_000),
+      sourceCacheMaxEntries: integer(environment, 'SAP_MCP_SOURCE_CACHE_MAX_ENTRIES', 256, 0, 1_000),
       sourceCacheMaxItemBytes: integer(environment, 'SAP_MCP_SOURCE_CACHE_MAX_ITEM_BYTES', 2_097_152, 65_536, 20_971_520),
+      sourceCacheMaxTotalBytes: integer(environment, 'SAP_MCP_SOURCE_CACHE_MAX_TOTAL_BYTES', 32 * 1024 * 1024, 1, 256 * 1024 * 1024),
       sourceCacheTtlMs: integer(environment, 'SAP_MCP_SOURCE_CACHE_TTL_SECONDS', 900, 60, 3_600) * 1_000,
       changePlanMaxEntries: integer(environment, 'SAP_MCP_CHANGE_PLAN_MAX_ENTRIES', 100, 1, 1_000),
       rollbackFailedRetentionMs: integer(environment, 'SAP_MCP_ROLLBACK_FAILED_RETENTION_SECONDS', 86_400, 3_600, 604_800) * 1_000,

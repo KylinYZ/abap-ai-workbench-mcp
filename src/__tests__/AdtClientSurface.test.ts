@@ -15,7 +15,7 @@ describe('embedded ADTClient public surface', () => {
       .filter(name => ['hasTransportConfig', 'isProposalMessage'].includes(name)
         && typeof (client as unknown as Record<string, unknown>)[name] === 'function');
 
-    expect([...prototypeMethods, ...callableProperties].sort()).toEqual(expectedSurface);
+    expect([...prototypeMethods, ...callableProperties].sort()).toEqual([...expectedSurface, 'close'].sort());
     expect(expectedSurface).toHaveLength(209);
   });
 

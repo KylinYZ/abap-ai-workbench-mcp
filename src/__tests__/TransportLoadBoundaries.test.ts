@@ -13,7 +13,7 @@ function fixture(members: Record<string, unknown>[], loads: Record<string, unkno
       if (sql.includes('FROM e070 WHERE trkorr IN')) return { values: [{ TRKORR: tr, STRKORR: '' }] };
       if (sql.includes('FROM e070 WHERE strkorr IN')) return { values: [] };
       if (sql.includes('FROM e071')) return { values: members };
-      expect(sql).toContain('FROM D010INC WHERE MASTER LIKE'); expect(limit).toBe(2000);
+      expect(sql).toMatch(/FROM D010INC WHERE \(?MASTER LIKE/); expect(limit).toBe(2000);
       if (loads instanceof Error) throw loads;
       return { values: loads };
     } finally { active--; }
@@ -23,6 +23,17 @@ function fixture(members: Record<string, unknown>[], loads: Record<string, unkno
 const input = { transports: [tr] };
 
 describe('transport member and outgoing-load boundary composition', () => {
+  it('collects one batched D010INC slice for several members with serial graph parity', async () => {
+    const input = { transports: [tr], includeLoadBoundaries: true };
+    const f = fixture([member('ZA'), member('ZB')], [load('ZA', 'ZB'), load('ZB', 'ZOUT')]);
+    const serial = await collectTransportLoadBoundaries(f.run, input);
+    f.run.mockClear();
+    const batch = await collectTransportLoadBoundaries(f.run, input, true, true);
+    expect(batch.graph).toEqual(serial.graph);
+    expect(batch.analysis).toEqual(serial.analysis);
+    expect(batch.collection.dependencyQueryCount).toBe(1);
+    expect(f.run.mock.calls[3][0]).toMatch(/MASTER LIKE 'ZA%'.* OR\s+\(MASTER LIKE 'ZB%'/s);
+  });
   it('collects every supported member once, classifies internal/external dependencies and never follows external targets', async () => {
     const f = fixture([member('ZA'), member('ZB')], [load('ZA', 'ZB'), load('ZB', 'ZOUT'), load('ZOUT', 'ZFAR')]);
     const result = await collectTransportLoadBoundaries(f.run, input);

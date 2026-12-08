@@ -85,6 +85,22 @@ describe('health verdict semantics (VSP summarizeHealth port)', () => {
 });
 
 describe('health signal collectors (package level)', () => {
+  it('batches AUnit and reuses the package directory for boundaries and staleness', async () => {
+    const classes = [{ name: 'ZCL_TEST_A', type: 'CLAS' }, { name: 'ZCL_TEST_B', type: 'CLAS' }];
+    const programs = [{ name: 'ZPROG', type: 'PROG' }];
+    const runUnitTestBatch = jest.fn().mockResolvedValue([{ alerts: [], testmethods: [] }]);
+    const cap = capability({
+      sharedPackageScan: true,
+      parallelReads: true,
+      runUnitTestBatch,
+      listPackageObjects: jest.fn(async (_package, kinds) => kinds.includes('CLAS') ? classes : programs)
+    });
+    await analyzeHealth(cap, { packageName: 'ZPKG', now: NOW });
+    expect(cap.listPackageObjects).toHaveBeenCalledTimes(2);
+    expect(cap.checkPackageBoundaries).toHaveBeenCalledWith({ packageName: 'ZPKG', objectLimit: 30 }, [...classes, ...programs]);
+    expect(runUnitTestBatch).toHaveBeenCalledWith(['/sap/bc/adt/oo/classes/zcl_test_a', '/sap/bc/adt/oo/classes/zcl_test_b']);
+    expect(cap.runUnitTest).not.toHaveBeenCalled();
+  });
   it('runs at most 5 test classes and records unrun ones as unsearched', async () => {
     const cap = capability({
       listPackageObjects: jest.fn().mockResolvedValue(

@@ -192,7 +192,7 @@ describe('SafeAbapHandlers', () => {
         transportRequest: 'DEVK900001',
         diffSummary: { addedLines: 1, removedLines: 1 }
       },
-      diff: '@@ -1,2 +1,2 @@\n REPORT ztest.\n-WRITE / old.\n+WRITE / new.',
+      diffPage: { diff: '@@ -1,2 +1,2 @@\n REPORT ztest.\n-WRITE / old.\n+WRITE / new.' },
       confirmationRequired: true
     };
     const workflow = {

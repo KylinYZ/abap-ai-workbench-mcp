@@ -50,6 +50,7 @@ export interface UsageExample {
 export interface GetUsageExamplesResult {
   target: UsageTarget
   totalCallers: number
+  earlyStopped?: true
   examples: UsageExample[]
   unsearched: Array<{ object: string; reason: string }>
   notes: string[]
@@ -206,7 +207,7 @@ function exampleRank(e: UsageExample): number {
  * objectName 之外的 method/form 为可选组件（影响形态匹配）。
  */
 export async function getUsageExamples(
-  deps: { runSql: UsageExamplesSqlRunner; readSource: UsageExamplesSourceReader },
+  deps: { runSql: UsageExamplesSqlRunner; readSource: UsageExamplesSourceReader; parallelReads?: boolean },
   input: UsageTarget & { maxExamples?: number }
 ): Promise<GetUsageExamplesResult> {
   const capability = 'getUsageExamples'
@@ -266,27 +267,33 @@ export async function getUsageExamples(
     }
   }
 
-  // Step 2：逐候选读源码（读不到/空源码 → unsearched，不计入 totalCallers）
-  const callers: CallerSource[] = []
-  for (const c of candidates.values()) {
-    try {
-      const source = await deps.readSource({ objectType: c.objectType, objectName: c.objectName })
-      if (!source || !source.trim()) {
-        unsearched.push({ object: `${c.objectType} ${c.objectName}`, reason: 'the source came back empty' })
+  const ordered = [...candidates.values()].sort((a, b) => Number(a.objectName.includes('TEST')) - Number(b.objectName.includes('TEST')))
+  const examples: UsageExample[] = []
+  const waveSize = deps.parallelReads ? 6 : 1
+  let totalCallers = 0
+  let highConfidence = 0
+  let earlyStopped = false
+  for (let offset = 0; offset < ordered.length; offset += waveSize) {
+    const wave = ordered.slice(offset, offset + waveSize)
+    const reads = await mapReadOperations(wave, async candidate => {
+      try { return { source: await deps.readSource(candidate) } }
+      catch { return { reason: 'source read failed' } }
+    }, Boolean(deps.parallelReads))
+    for (const [index, read] of reads.entries()) {
+      const caller = wave[index]
+      if (!read.source?.trim()) {
+        unsearched.push({ object: `${caller.objectType} ${caller.objectName}`, reason: read.reason ?? 'the source came back empty' })
         continue
       }
-      callers.push({ objectType: c.objectType, objectName: c.objectName, source })
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      unsearched.push({ object: `${c.objectType} ${c.objectName}`, reason: 'source read failed' })
-      void message
+      totalCallers++
+      const matches = extractCallSites(target, { ...caller, source: read.source })
+      examples.push(...matches)
+      highConfidence += matches.filter(match => exampleRank(match) <= 1).length
     }
-  }
-
-  // Step 3：片段提取（纯函数）+ 排序 + 截断
-  const examples: UsageExample[] = []
-  for (const caller of callers) {
-    examples.push(...extractCallSites(target, caller))
+    if (highConfidence >= maxExamples && offset + waveSize < ordered.length) {
+      earlyStopped = true
+      break
+    }
   }
   examples.sort((a, b) => exampleRank(a) - exampleRank(b)
     || a.callerObjectName.localeCompare(b.callerObjectName)
@@ -295,7 +302,8 @@ export async function getUsageExamples(
 
   return {
     target,
-    totalCallers: callers.length,
+    totalCallers,
+    ...(earlyStopped ? { earlyStopped: true as const } : {}),
     examples: truncatedExamples,
     unsearched,
     notes
@@ -311,6 +319,8 @@ export interface UsageExamplesClient {
 export function createUsageExamplesClient(deps: {
   runSql: UsageExamplesSqlRunner
   readSource: UsageExamplesSourceReader
+  parallelReads?: boolean
 }): UsageExamplesClient {
   return { getUsageExamples: input => getUsageExamples(deps, input) }
 }
+import { mapReadOperations } from '../lib/readOperations.js'

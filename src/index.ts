@@ -105,7 +105,10 @@ import { RuntimeGuardrails, type RuntimeGuardrailValues } from './config/Runtime
 import { ToolExecutionGate } from './lib/ToolExecutionGate.js';
 import { adtClientOptions, createGateSelector, executeGuardedToolCall } from './lib/serverGuardrails.js';
 import type { ToolDefinition } from './types/tools.js';
-import { sourceCache } from './lib/sourceCache.js';
+import { sourceCache, sourceCacheScope } from './lib/sourceCache.js';
+import { cacheableReadRequest, checkPackageBoundaries, createSourceFetcher, type SourceKind } from './adt/index.js';
+import { Singleflight, stableRequestKey } from './lib/Singleflight.js';
+import { StatelessConcurrencyLimiter } from './lib/StatelessConcurrencyLimiter.js';
 import { configureLogLevel } from './lib/logger.js';
 import { AdtHttpSm21Client } from './sm21/AdtHttpSm21Client.js';
 import { sm21ConfigFromEnvironment } from './sm21/config.js';
@@ -115,6 +118,7 @@ import { handleAdvancedRead } from './handlers/AdvancedReadTools.js';
 import { applyToolArgumentLimits } from './lib/requestLimits.js';
 import {
   detectBasisReleaseFromSystemInfo,
+  BasisReleaseCache,
   isToolAvailableForBasisRelease,
   resolveConfiguredBasisRelease,
   TOOL_MIN_BASIS_RELEASE,
@@ -221,6 +225,7 @@ import type { WorkerCall } from './multi/SystemWorkerProtocol.js';
 import { runSystemWorker } from './multi/runSystemWorker.js';
 
 const systemWorker = Boolean(process.send && process.env.SAP_MCP_WORKER_SYSTEM);
+const BASIS_PROBE_RETRY_DELAY_MS = 5 * 60 * 1000;
 const multiSystemFile = process.env.SAP_MCP_CONFIG_FILE?.trim();
 if (!systemWorker && !multiSystemFile) {
   const environmentFile = selectEnvironmentFile(
@@ -237,6 +242,10 @@ if (!systemWorker && !multiSystemFile) {
 export class AbapAdtServer extends Server {
   private adtClient: ADTClient;
   private sessionSupervisor?: SessionSupervisor;
+  private readSessionSupervisor?: SessionSupervisor;
+  private readonly readCalls = new Singleflight();
+  private readonly cacheIdentity: string;
+  private readonly closeResources: Array<() => void | Promise<void>> = [];
   private safetyPolicy: SafetyPolicy;
   private readonly guardrails: RuntimeGuardrailValues;
   private readonly executionGate: ToolExecutionGate;
@@ -249,13 +258,11 @@ export class AbapAdtServer extends Server {
   private readonly analyticReadHandlers = new Map<string, {
     handle(toolName: string, args: Record<string, unknown>): unknown;
   }>();
-  /**
-   * M1 版本指纹缓存：懒探测一次并定格（resolved 标记探测已尝试——undefined
-   * 也是有效结论"指纹不可得 = 不裁剪"，避免每次 listTools 重复探测失败）。
-   * 优先级：env SAP_MCP_BASIS_RELEASE 显式配置 > RFC_SYSTEM_INFO 探测。
-   */
+  private readonly basisReleaseCache: BasisReleaseCache;
   private basisReleaseProbe?: Promise<number | undefined>;
-  private basisReleaseProbeResult?: { value: number | undefined };
+  private basisReleaseRetryAfter = 0;
+  private basisDiskRefreshStarted = false;
+  private basisReleaseProbeResult?: { value: number; expiresAt: number; source: 'disk-cache' | 'rfc-probe' };
   private safeAbapHandlers: SafeAbapHandlers;
   private safeDebugHandlers: SafeDebugHandlers;
   private safeAdvancedHandlers: SafeAdvancedHandlers;
@@ -353,7 +360,7 @@ export class AbapAdtServer extends Server {
     // - 写槽：SAP 写路径（stateful 会话/锁链/受控 apply）必须串行，默认 1。
     //   受控链确认层内部的 applyConfirmed 等调用点也复用本实例（自持写槽）。
     // - 读槽：read-only 类工具绑定读域会话（statelessClone，永远 stateless），
-    //   可安全并发；默认 2，SAP_MCP_MAX_READ_CONCURRENT_TOOLS 可调。
+    //   可安全并发；默认 6，SAP_MCP_MAX_READ_CONCURRENT_TOOLS 可调。
     // 两槽独立排队与 429 背压，互不占对方的槽。
     this.executionGate = new ToolExecutionGate(this.guardrails.maxConcurrentTools, this.guardrails.maxQueuedTools);
     this.readExecutionGate = this.sessionResilience.statelessReads
@@ -363,6 +370,7 @@ export class AbapAdtServer extends Server {
     sourceCache.configure({
       maxEntries: this.guardrails.sourceCacheMaxEntries,
       maxItemBytes: this.guardrails.sourceCacheMaxItemBytes,
+      maxTotalBytes: this.guardrails.sourceCacheMaxTotalBytes,
       ttlMs: this.guardrails.sourceCacheTtlMs
     });
     const sapPassword = passwordOverride || process.env.SAP_PASSWORD;
@@ -376,6 +384,12 @@ export class AbapAdtServer extends Server {
     }
     if (!/^\d{3}$/.test(sapClient)) throw new Error('SAP_CLIENT must be a three-digit SAP client.');
     const sapLanguage = process.env.SAP_LANGUAGE?.trim() || 'ZH';
+    this.cacheIdentity = JSON.stringify([sapUrl, sapClient, sapUser, sapLanguage]);
+    this.basisReleaseCache = new BasisReleaseCache({ url: sapUrl, client: sapClient, user: sapUser });
+    if (resolveConfiguredBasisRelease(process.env.SAP_MCP_BASIS_RELEASE) === undefined) {
+      const cached = this.basisReleaseCache.read();
+      if (cached) this.basisReleaseProbeResult = { ...cached, source: 'disk-cache' };
+    }
     
     this.adtClient = new ADTClient(
       sapUrl,
@@ -385,6 +399,8 @@ export class AbapAdtServer extends Server {
       sapLanguage,
       {
         ...adtClientOptions(this.guardrails),
+        statelessLimiter: this.sessionResilience.statelessReads
+          ? new StatelessConcurrencyLimiter(this.guardrails.maxReadConcurrentTools) : undefined,
         restrictToConfiguredTarget: systemWorker,
         sessionEventCallback: event => this.sessionSupervisor?.handleEvent(event)
       }
@@ -419,6 +435,10 @@ export class AbapAdtServer extends Server {
     const readClient = this.sessionResilience.statelessReads
       ? this.adtClient.statelessClone
       : this.adtClient;
+    this.closeResources.push(() => this.adtClient.close());
+    if (readClient !== this.adtClient) {
+      this.readSessionSupervisor = new SessionSupervisor(readClient, { enabled: this.sessionResilience.sessionRecovery });
+    }
     const objectResolver = new AbapObjectResolver(this.adtClient);
     const readObjectResolver = this.sessionResilience.statelessReads
       ? new AbapObjectResolver(readClient)
@@ -462,7 +482,7 @@ export class AbapAdtServer extends Server {
         client: this.safetyPolicy.client,
         toolProfile: this.safetyPolicy.toolProfile,
         systemRole: this.safetyPolicy.systemRole
-      }),
+      }, this.sessionResilience.statelessReads),
       new AbapMemberSourceReader(readClient, readObjectResolver)
     );
     // CDS 依赖分析三工具（read.cds-analysis）：只读 ADT 能力，与 highLevelRead
@@ -482,10 +502,13 @@ export class AbapAdtServer extends Server {
     // 验证的包边界证据链（readClient），TADIR 枚举走同款自由 SQL 通道。
     const healthCapability: HealthCapability = {
       runUnitTest: url => runUnitTest(this.adtClient.httpClient, url),
+      runUnitTestBatch: urls => runUnitTest(this.adtClient.httpClient, urls),
+      parallelReads: this.sessionResilience.statelessReads,
+      sharedPackageScan: true,
       createAtcRun: (variant, mainUrl, maxResults) => this.adtClient.createAtcRun(variant, mainUrl, maxResults),
       atcWorklists: runResultId => this.adtClient.atcWorklists(runResultId),
-      checkPackageBoundaries: input => createBoundaryCheckClient(readClient).checkPackageBoundaries(input),
-      revisions: objectUrl => this.adtClient.revisions(objectUrl),
+      checkPackageBoundaries: (input, objects) => checkPackageBoundaries(readClient, input, this.sessionResilience.statelessReads, objects),
+      revisions: objectUrl => readClient.revisions(objectUrl),
       listPackageObjects: async (packageName, kinds, limit) => {
         const kindList = kinds.map(k => `'${k}'`).join(', ');
         const rows = (await readClient.runQuery(
@@ -516,7 +539,7 @@ export class AbapAdtServer extends Server {
     const bridgeTarget = createGitBridgeTarget(sapUrl, sapClient, sapUser, sapPassword);
     this.gitBridgeHandlers = new GitBridgeHandlers(bridgeTarget);
     const knownBasisRelease = async () => resolveConfiguredBasisRelease(process.env.SAP_MCP_BASIS_RELEASE)
-      ?? this.basisReleaseProbeResult?.value;
+      ?? this.cachedBasisRelease()?.value;
     const spoolJobClient = createSpoolJobClient(bindSpoolJobQueryRunner(readClient), knownBasisRelease);
     // 报表执行面（report.run/async/variants 收编，2026-10-07 所有者放开）：
     // variants=纯 ADT SQL（readClient）；runReport=桥 report 域（同 git 桥目标）；
@@ -539,12 +562,12 @@ export class AbapAdtServer extends Server {
     this.analyzeLintHandlers = new AnalyzeLintHandlers();
     this.applicationLogHandlers = new ApplicationLogHandlers(createApplicationLogClient(readClient.httpClient, knownBasisRelease));
     this.crossReferenceHandlers = new CrossReferenceHandlers(
-      createCrossReferenceClient(bindRunSqlToAdtQuery(readClient))
+      createCrossReferenceClient(bindRunSqlToAdtQuery(readClient), this.sessionResilience.statelessReads)
     );
     // 依赖上下文四工具（codeintel.context）：只读客户端侧分析，SAP 交互仅有
     // searchObject/objectStructure/getObjectSource 组成的 GET 取源链（串行执行），
     // 与 highLevelRead 相同复用 readClient 的 AdtHTTP 会话。
-    this.contextAnalysisHandlers = new ContextAnalysisHandlers(createContextAnalysisClient(readClient));
+    this.contextAnalysisHandlers = new ContextAnalysisHandlers(createContextAnalysisClient(readClient, this.sessionResilience.statelessReads));
     // UI5/Fiori BSP 只读三工具（ui5.read）：filestore GET（列表/文件树/文件内容），
     // 与 CDS 分析同型绑定 readClient 的 AdtHTTP 会话。
     this.ui5Handlers = new Ui5Handlers(createUi5FilestoreClient(readClient.httpClient));
@@ -566,7 +589,7 @@ export class AbapAdtServer extends Server {
     this.i18nReadHandlers = new I18nReadHandlers(createI18nReadClient(readClient));
     // 包边界只读检查工具（analysis.boundaries 只读子集）：TADIR 枚举 + 源码
     // 依赖提取 + TADIR 目标包反查，全部只读 SQL/GET。
-    this.boundaryCheckHandlers = new BoundaryCheckHandlers(createBoundaryCheckClient(readClient));
+    this.boundaryCheckHandlers = new BoundaryCheckHandlers(createBoundaryCheckClient(readClient, this.sessionResilience.statelessReads));
     // 事务码元数据只读工具（read.transaction）：TSTC/TSTCT 自由 SQL（该 DEV 的
     // vit/wb TRAN 端点无映射，VSP 同源受限）。
     this.transactionReadHandlers = new TransactionReadHandlers(createTransactionReadClient(readClient));
@@ -607,13 +630,14 @@ export class AbapAdtServer extends Server {
     this.transportScopeHandlers = new TransportScopeHandlers(async (sql, limit) => {
       const result = await readClient.runQuery(sql, limit, true);
       return result ?? {};
-    });
+    }, this.sessionResilience.statelessReads);
     // D010INC 加载图只读工具（analysis.history 的 loads 子操作）：编译期加载
     // 关系（INCLUDE 拆分依赖），datapreview SQL 通道同款只读。
-    this.loadGraphHandlers = new LoadGraphHandlers(createLoadGraphClient(readClient));
+    this.loadGraphHandlers = new LoadGraphHandlers(createLoadGraphClient(readClient, this.sessionResilience.statelessReads));
     // where-used-config 只读工具（analysis.history 的 where_used_config 子操作）：
     // TVARVC 配置引用分析 = 交叉表 SQL + grepObjects 源码确认两通道组合。
     this.whereUsedConfigHandlers = new WhereUsedConfigHandlers(createWhereUsedConfigClient({
+      parallelReads: this.sessionResilience.statelessReads,
       runSql: async (sql, rowLimit) => {
         const result = await readClient.runQuery(sql, rowLimit, true);
         return { values: result?.values ?? [] };
@@ -623,25 +647,15 @@ export class AbapAdtServer extends Server {
     // usage-examples 只读工具（analysis.history 的 usage_examples 子操作）：
     // 交叉表候选 + 逐候选源码读取（source/main GET）做形态匹配片段提取。
     this.usageExamplesHandlers = new UsageExamplesHandlers(createUsageExamplesClient({
+      parallelReads: this.sessionResilience.statelessReads,
       runSql: async (sql, rowLimit) => {
         const result = await readClient.runQuery(sql, rowLimit, true);
         return { values: result?.values ?? [] };
       },
-      readSource: async input => {
-        // 候选只产 CLAS/INTF/PROG 三类（FUGR 已排除），URI 模板同 grepObjects
-        const uriByType: Record<string, string> = {
-          CLAS: `/sap/bc/adt/oo/classes/${input.objectName.toLowerCase()}`,
-          INTF: `/sap/bc/adt/oo/interfaces/${input.objectName.toLowerCase()}`,
-          PROG: `/sap/bc/adt/programs/programs/${input.objectName.toLowerCase()}`
-        };
-        const uri = uriByType[input.objectType];
-        if (!uri) throw new Error(`no source URL for ${input.objectType} ${input.objectName}`);
-        const response = await readClient.httpClient.request(`${uri}/source/main`, {
-          method: 'GET',
-          headers: { Accept: 'text/plain' }
-        });
-        return typeof response.body === 'string' ? response.body : '';
-      }
+      readSource: (() => {
+        const fetchSource = createSourceFetcher(readClient, true);
+        return input => fetchSource(input.objectType as SourceKind, input.objectName);
+      })()
     }));
     // RFC 探测只读工具（rfc.remote-enabled.discovery 直链）：open-rfc 直连
     // SAP 网关（node:net，无 SDK），连接参数由既有 ADT 环境推导（主机/
@@ -649,6 +663,7 @@ export class AbapAdtServer extends Server {
     // 主实例号为 00）。
     const rfcTargetHost = new URL(sapUrl).hostname;
     const rfcPool = new RfcConnectionPool({ adapterFactory: params => new OpenRfcTransport(params) });
+    this.closeResources.push(() => rfcPool.dispose());
     this.rfcProbeHandlers = new RfcProbeHandlers(
       {
         host: rfcTargetHost,
@@ -739,6 +754,7 @@ export class AbapAdtServer extends Server {
     // 不走 workbench 对象锁，事务边界由 preview 冻结 + apply 漂移复核/readback 补齐。
     const ui5WriteWorkflow = new Ui5WriteWorkflow({
       client: createUi5WriteClient(this.adtClient.httpClient),
+      readClient: createUi5FilestoreClient(readClient.httpClient),
       policy: this.safetyPolicy,
       audit: auditLogger
     });
@@ -766,6 +782,7 @@ export class AbapAdtServer extends Server {
       lock: (objectUrl, accessMode) => this.adtClient.lock(objectUrl, accessMode),
       unLock: (objectUrl, lockHandle) => this.adtClient.unLock(objectUrl, lockHandle),
       activate: (object, preauditRequested) => this.adtClient.activate(object, preauditRequested),
+      activateBatch: objects => this.adtClient.activate(objects, true),
       readControlledPackage: packageName => this.adtClient.readControlledPackage(packageName),
       transportInfo: (objectUrl, devClass, operation) => this.adtClient.transportInfo(objectUrl, devClass, operation),
       transportDetails: transportNumber => this.adtClient.transportDetails(transportNumber),
@@ -774,6 +791,8 @@ export class AbapAdtServer extends Server {
     };
     const repositoryImportWorkflow = new RepositoryObjectImportWorkflow({
       client: repositoryImportClient,
+      readClient,
+      parallelReads: this.sessionResilience.statelessReads,
       policy: this.safetyPolicy,
       audit: auditLogger
     }, this.safetyPolicy.planTtlMs);
@@ -989,6 +1008,7 @@ export class AbapAdtServer extends Server {
     const listenerClient = this.compactCatalog ? new ADTClient(sapUrl, sapUser, sapPassword, sapClient, sapLanguage, {
       ...adtClientOptions(this.guardrails), keepAlive: false, restrictToConfiguredTarget: systemWorker
     }) : undefined;
+    if (listenerClient) this.closeResources.push(() => listenerClient.close());
     const listenerGate = new ToolExecutionGate(1, 0);
     const debugWorkflow = new DebugControlWorkflow(
       this.adtClient,
@@ -1066,7 +1086,10 @@ export class AbapAdtServer extends Server {
       objectResolver,
       this.safetyPolicy,
       qualityPlans,
-      auditLogger
+      auditLogger,
+      readClient,
+      readObjectResolver,
+      true
     );
     this.safeQualityHandlers = new SafeQualityHandlers(qualityWorkflow, {
       supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
@@ -1141,7 +1164,12 @@ export class AbapAdtServer extends Server {
       this.adtClient,
       this.safetyPolicy,
       transportReleasePlans,
-      auditLogger
+      auditLogger,
+      undefined,
+      this.sessionResilience.statelessReads ? {
+        release: number => this.executionGate.run(() => this.adtClient.transportRelease(number)),
+        readback: number => this.readExecutionGate.run(() => readClient.transportDetails(number))
+      } : undefined
     );
     this.safeTransportCreationHandlers = new SafeTransportCreationHandlers(transportCreationWorkflow, {
       supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
@@ -1160,7 +1188,9 @@ export class AbapAdtServer extends Server {
       // 部署级自动确认开关：SAP_MCP_CONFIRMATION_MODE=auto（仅 DEV）时各确认链跳过人工表单
       autoApprove: () => this.safetyPolicy.confirmationAutoApprove,
       elicitInput: (params, timeoutMs) => this.elicitViaActiveRequest(params, timeoutMs),
-      applyConfirmed: (planId, confirmationMode) => this.executionGate.run(() => transportReleaseWorkflow.apply(planId, confirmationMode))
+      applyConfirmed: (planId, confirmationMode) => this.sessionResilience.statelessReads
+        ? transportReleaseWorkflow.apply(planId, confirmationMode)
+        : this.executionGate.run(() => transportReleaseWorkflow.apply(planId, confirmationMode))
     });
 
     this.focusedTaskHandlers = new FocusedTaskHandlers(
@@ -1284,8 +1314,7 @@ export class AbapAdtServer extends Server {
       // v2 era 校验层在运行时把关（0.8.x 起该目录即按 JSON Schema 输出）。
       // M1 releaseGate 出口裁剪：低 BASIS 版本（如 S/4 1610）隐藏登记了
       // minBasisRelease 的工具（当前=RAP 面）；指纹不可得/高版本 = 目录零变化。
-      const basisRelease = this.compactCatalog ? undefined : await this.resolveBasisRelease();
-      const tools = this.getConfiguredToolCatalog(basisRelease);
+      const tools = this.getConfiguredToolCatalog();
       return { tools } as unknown as import("@modelcontextprotocol/server").ListToolsResult;
     });
 
@@ -1299,8 +1328,13 @@ export class AbapAdtServer extends Server {
     }, ctx.mcpReq.signal));
   }
 
-  getConfiguredToolCatalog(release = resolveConfiguredBasisRelease(process.env.SAP_MCP_BASIS_RELEASE)): ToolDefinition[] {
-    return filterCatalogForBasisRelease(this.visibleToolCatalog, release);
+  getConfiguredToolCatalog(release?: number): ToolDefinition[] {
+    const known = resolveConfiguredBasisRelease(process.env.SAP_MCP_BASIS_RELEASE)
+      ?? (arguments.length > 0 ? release : this.cachedBasisRelease()?.value);
+    if (arguments.length === 0 && !this.compactCatalog && process.env.SAP_MCP_WORKER_CATALOGUE !== '1') {
+      void this.resolveBasisRelease();
+    }
+    return filterCatalogForBasisRelease(this.visibleToolCatalog, known);
   }
 
   private dispatchDelegatedTool(toolName: string, args: Record<string, unknown>, signal?: AbortSignal) {
@@ -1310,7 +1344,34 @@ export class AbapAdtServer extends Server {
       return this.dispatchTool(toolName, limited, signal, this.toolCatalog);
     };
     const gate = this.gateSelector(toolName);
-    return gate ? gate.run(dispatch) : dispatch();
+    const supervised = () => this.superviseTool(toolName, dispatch);
+    return gate ? gate.run(supervised) : supervised();
+  }
+
+  private superviseTool<T>(name: string, dispatch: () => Promise<T>): Promise<T> {
+    if (name === 'login' || name === 'logout') {
+      const operation = async () => {
+        const readHttp = this.readSessionSupervisor ? this.adtClient.statelessClone.httpClient : undefined;
+        if (name === 'logout' && readHttp) {
+          const readLogout = readHttp.pauseAuthentication();
+          const [primary, secondary] = await Promise.allSettled([dispatch(), readLogout]);
+          sourceCache.clear();
+          if (primary.status === 'rejected') throw primary.reason;
+          if (secondary.status === 'rejected') throw secondary.reason;
+          return primary.value;
+        }
+        const result = await dispatch();
+        if (name === 'login') readHttp?.resumeAuthentication();
+        return result;
+      };
+      const execute = () => this.sessionSupervisor?.execute(name, operation) ?? operation();
+      return this.readSessionSupervisor?.execute(name, execute) ?? execute();
+    }
+    const readDomain = this.readSessionSupervisor && this.gateSelector(name) === this.readExecutionGate;
+    const supervisor = readDomain ? this.readSessionSupervisor : this.sessionSupervisor;
+    return sourceCacheScope.run(this.cacheIdentity, () =>
+      cacheableReadRequest.run(Boolean(readDomain && toolOperationClass(name) === 'read-only' && !name.startsWith('preview')),
+        () => supervisor?.execute(name, dispatch) ?? dispatch()));
   }
 
   executeToolRequest(call: WorkerCall, signal?: AbortSignal) {
@@ -1320,23 +1381,29 @@ export class AbapAdtServer extends Server {
       clientCapabilities
     }, async () => {
       try {
-        return await executeGuardedToolCall(
+        const shared = Boolean(this.readSessionSupervisor && this.gateSelector(name) === this.readExecutionGate &&
+          !name.startsWith('preview'));
+        const execute = () => executeGuardedToolCall(
           name,
           callArguments,
           this.guardrails,
           (toolName: string) => this.gateSelector(toolName),
           dispatchArgs => {
             const dispatch = () => {
-              signal?.throwIfAborted();
-              return this.dispatchTool(name, dispatchArgs, signal);
+              if (!shared) signal?.throwIfAborted();
+              return this.dispatchTool(name, dispatchArgs, shared ? undefined : signal);
             };
-            return this.sessionSupervisor
-              ? this.sessionSupervisor.execute(name, dispatch)
-              : dispatch();
+            return this.superviseTool(name, dispatch);
           },
           result => this.serializeResult(result) as import("@modelcontextprotocol/server").CallToolResult,
           error => this.handleError(error) as import("@modelcontextprotocol/server").CallToolResult
         );
+        if (!shared) return await execute();
+        if (signal?.aborted) return this.handleError(signal.reason ?? new Error('Request cancelled')) as import('@modelcontextprotocol/server').CallToolResult;
+        const result = await this.readCalls.run(stableRequestKey([name, callArguments, sourceCache.generation]), execute);
+        return signal?.aborted
+          ? this.handleError(signal.reason ?? new Error('Request cancelled')) as import('@modelcontextprotocol/server').CallToolResult
+          : result;
       } catch (error) {
         // 确认请求穿透守卫链（handleError 原样 rethrow），转 MRTR input_required 结果
         if (error instanceof ConfirmationRequiredError) {
@@ -1423,7 +1490,7 @@ export class AbapAdtServer extends Server {
             );
           }
         }
-        if (toolName === 'sapDoctor') await this.resolveBasisRelease();
+        if (toolName === 'sapDoctor') void this.resolveBasisRelease();
         if (this.focusedTaskHandlers.supports(toolName)) {
           return this.focusedTaskHandlers.handle(toolName, limitedArguments);
         }
@@ -1798,25 +1865,37 @@ export class AbapAdtServer extends Server {
   }
 
   /** 当前生效指纹的来源标注（healthcheck report 用）。 */
-  private basisReleaseSource(): 'configured-env' | 'rfc-probe' | 'unresolved' | 'unavailable' {
-    if (resolveConfiguredBasisRelease(process.env.SAP_MCP_BASIS_RELEASE) !== undefined) return 'configured-env';
-    if (!this.basisReleaseProbeResult) return 'unresolved';
-    return this.basisReleaseProbeResult.value !== undefined ? 'rfc-probe' : 'unavailable';
+  private cachedBasisRelease() {
+    const entry = this.basisReleaseProbeResult;
+    return entry && entry.expiresAt > Date.now() ? entry : undefined;
   }
 
-  /**
-   * M1 指纹解析（懒探测 + 缓存）：env SAP_MCP_BASIS_RELEASE 显式配置优先
-   * （部署者声明即对目标系统负责，探测跳过）；否则 RFC_SYSTEM_INFO 探测一次
-   * （RFCSAPRL = BASIS release，ED1/7.51 真机证实）。探测失败缓存为 undefined
-   * 且只记日志不抛错——指纹不可得时 releaseGate 关闭，目录与 dispatch 行为
-   * 与既有版本完全一致（fail-closed：不得猜测裁剪）。
-   */
   private resolveBasisRelease(): Promise<number | undefined> {
     const configured = resolveConfiguredBasisRelease(process.env.SAP_MCP_BASIS_RELEASE);
     if (configured !== undefined) return Promise.resolve(configured);
+    const cached = this.cachedBasisRelease();
+    if (cached) {
+      if (cached.source === 'disk-cache' && !this.basisDiskRefreshStarted && Date.now() >= this.basisReleaseRetryAfter) {
+        this.basisDiskRefreshStarted = true;
+        void this.startBasisReleaseProbe();
+      }
+      return Promise.resolve(cached.value);
+    }
+    if (Date.now() < this.basisReleaseRetryAfter) return Promise.resolve(undefined);
+    return this.startBasisReleaseProbe();
+  }
+
+  private startBasisReleaseProbe(): Promise<number | undefined> {
     this.basisReleaseProbe ??= this.probeBasisRelease().then(value => {
-      this.basisReleaseProbeResult = { value };
-      return value;
+      if (value === undefined) {
+        this.basisReleaseRetryAfter = Date.now() + BASIS_PROBE_RETRY_DELAY_MS;
+      } else {
+        this.basisReleaseRetryAfter = 0;
+        this.basisReleaseProbeResult = { ...this.basisReleaseCache.write(value), source: 'rfc-probe' };
+      }
+      return resolveConfiguredBasisRelease(process.env.SAP_MCP_BASIS_RELEASE) ?? value;
+    }).finally(() => {
+      this.basisReleaseProbe = undefined;
     });
     return this.basisReleaseProbe;
   }
@@ -1838,14 +1917,15 @@ export class AbapAdtServer extends Server {
 
   private sapReleaseReport(): Record<string, unknown> {
     const configured = resolveConfiguredBasisRelease(process.env.SAP_MCP_BASIS_RELEASE);
-    const basisRelease = configured ?? this.basisReleaseProbeResult?.value;
+    const cached = this.cachedBasisRelease();
+    const basisRelease = configured ?? cached?.value;
     const catalogNames = this.toolCatalog.map(tool => tool.name);
     const unavailableTools = unavailableToolsForBasisRelease(catalogNames, basisRelease);
     return {
       basisRelease: basisRelease ?? null,
       configured: configured ?? null,
-      probe: this.basisReleaseProbeResult ? this.basisReleaseProbeResult.value ?? null : 'unresolved',
-      source: this.basisReleaseSource(),
+      probe: cached?.source === 'rfc-probe' ? cached.value : 'unresolved',
+      source: configured !== undefined ? 'configured-env' : cached?.source ?? 'unresolved',
       timestamp: new Date().toISOString(),
       // 口径声明（0.10.0 ED1 实测口径差反馈）：unavailableTools/unavailableCreationKinds
       // 基于**当前 profile 目录**（this.toolCatalog 已按 profile 选定）计算——不在当前
@@ -1883,6 +1963,14 @@ export class AbapAdtServer extends Server {
     this.onerror = (error) => {
       console.error('[MCP Error]', error);
     };
+  }
+
+  override async close(): Promise<void> {
+    try {
+      await super.close();
+    } finally {
+      await Promise.all(this.closeResources.splice(0).map(async close => close()));
+    }
   }
 }
 

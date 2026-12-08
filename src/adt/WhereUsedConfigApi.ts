@@ -82,7 +82,7 @@ function cellText(row: Record<string, unknown>, columnName: string): string {
  * variable 白名单校验后仅作字面 grep 模式（A-Z0-9_ 无正则元字符）。
  */
 export async function getWhereUsedConfig(
-  deps: { runSql: WhereUsedConfigSqlRunner; grepObjects: WhereUsedConfigGrepRunner },
+  deps: { runSql: WhereUsedConfigSqlRunner; grepObjects: WhereUsedConfigGrepRunner; parallelReads?: boolean },
   input: { variable: string; grep?: boolean; maxGrep?: number }
 ): Promise<GetWhereUsedConfigResult> {
   const capability = 'getWhereUsedConfig'
@@ -115,8 +115,10 @@ export async function getWhereUsedConfig(
       failedFlag()
     }
   }
-  await collect(`SELECT INCLUDE FROM WBCROSSGT WHERE OTYPE = 'TY' AND NAME = 'TVARVC'`, () => { wbFailed = true })
-  await collect(`SELECT INCLUDE FROM CROSS WHERE TYPE = 'S' AND NAME = 'TVARVC'`, () => { crossFailed = true })
+  await readPair(
+    () => collect(`SELECT INCLUDE FROM WBCROSSGT WHERE OTYPE = 'TY' AND NAME = 'TVARVC'`, () => { wbFailed = true }),
+    () => collect(`SELECT INCLUDE FROM CROSS WHERE TYPE = 'S' AND NAME = 'TVARVC'`, () => { crossFailed = true }),
+    Boolean(deps.parallelReads))
   if (wbFailed) unsearched.push({ object: 'WBCROSSGT (object-oriented code)', reason: 'cross-reference read failed' })
   if (crossFailed) unsearched.push({ object: 'CROSS (classic procedural code)', reason: 'cross-reference read failed' })
   if (wbFailed && crossFailed) {
@@ -137,8 +139,10 @@ export async function getWhereUsedConfig(
         unsearched.push({ object: `${c.objectType} ${c.objectName}`, reason: 'no source URL for this object type; listed unconfirmed rather than grepped' })
       }
     }
-    for (let start = 0; start < greppable.length && greppedKeys.size < maxGrep; start += GREP_BATCH_SIZE) {
-      const batch = greppable.slice(start, start + Math.min(GREP_BATCH_SIZE, maxGrep - greppedKeys.size))
+    const selected = greppable.slice(0, maxGrep)
+    const batches = Array.from({ length: Math.ceil(selected.length / GREP_BATCH_SIZE) }, (_, index) =>
+      selected.slice(index * GREP_BATCH_SIZE, (index + 1) * GREP_BATCH_SIZE))
+    await mapReadOperations(batches, async batch => {
       try {
         const result = await deps.grepObjects({
           objects: batch.map(c => ({ name: c.objectName, objectType: c.objectType })),
@@ -160,7 +164,7 @@ export async function getWhereUsedConfig(
           unsearched.push({ object: `${c.objectType} ${c.objectName}`, reason: `source grep failed: ${message.slice(0, 120)}` })
         }
       }
-    }
+    }, Boolean(deps.parallelReads))
     for (const c of greppable) {
       const key = `${c.objectType}:${c.objectName}`
       if (!greppedKeys.has(key)) unsearched.push({ object: `${c.objectType} ${c.objectName}`, reason: 'grep budget exceeded' })
@@ -190,6 +194,8 @@ export interface WhereUsedConfigClient {
 export function createWhereUsedConfigClient(deps: {
   runSql: WhereUsedConfigSqlRunner
   grepObjects: WhereUsedConfigGrepRunner
+  parallelReads?: boolean
 }): WhereUsedConfigClient {
   return { getWhereUsedConfig: input => getWhereUsedConfig(deps, input) }
 }
+import { mapReadOperations, readPair } from '../lib/readOperations.js'

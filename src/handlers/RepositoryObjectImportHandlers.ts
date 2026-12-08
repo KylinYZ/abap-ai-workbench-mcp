@@ -62,6 +62,7 @@ export class RepositoryObjectImportHandlers {
             zipBase64: { type: 'string', description: 'abapGit-format ZIP content as base64 (exactly one of zipBase64/zipPath).', optional: true },
             zipPath: { type: 'string', description: 'Absolute local path to an abapGit-format ZIP file (exactly one of zipBase64/zipPath).', optional: true },
             nameFilter: { type: 'string', description: 'Optional case-insensitive substring filter on object names.', optional: true },
+            activationMode: { type: 'string', enum: ['per-object', 'batch'], description: 'Defaults to per-object. Batch explicitly stages all changes before one activation and per-object readback.', optional: true },
             typeFilter: {
               type: 'array',
               description: 'Optional object type filter (subset of CLAS/INTF/PROG).',

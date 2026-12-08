@@ -95,7 +95,8 @@ function cellText(row: Record<string, unknown>, columnName: string): string {
  */
 export async function getImpactAnalysis(
   runQuery: FmTestDataQueryRunner,
-  input: { objectType: string; objectName: string; maxDepth?: number }
+  input: { objectType: string; objectName: string; maxDepth?: number },
+  frontierBatchSize = 1
 ): Promise<ImpactAnalysisResult> {
   const capability = 'getImpactAnalysis'
   const target: ImpactNode = {
@@ -121,22 +122,27 @@ export async function getImpactAnalysis(
     const nextFrontier: Array<{ node: ImpactNode; rawInclude: string }> = []
     const levelNodes = new Map<string, ImpactNode>()
 
-    for (const front of frontier) {
+    for (let offset = 0; offset < frontier.length; offset += frontierBatchSize) {
       if (rounds >= MAX_QUERIES_PER_RUN) break
+      const batch = frontier.slice(offset, offset + frontierBatchSize)
       rounds += 1
-      // 目标名为空安全（validate 已保证非空）
       let rows: Record<string, unknown>[] = []
+      const predicates = batch.map(front => `name LIKE '${front.node.name.replace(/'/g, "''")}%'`)
+      const rowLimit = Math.min(2_000, ROWS_PER_QUERY * batch.length)
       try {
         rows = (await runQuery(
-          `SELECT include, otype, name FROM wbcrossgt WHERE name LIKE '${front.node.name.replace(/'/g, "''")}%'`,
-          ROWS_PER_QUERY
+          `SELECT include, otype, name FROM wbcrossgt WHERE ${predicates.join(' OR\n')}`,
+          rowLimit
         )).values ?? []
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
-        notes.push(`depth ${depth} query for ${front.node.name} failed and was skipped: ${message.slice(0, 120)}`)
+        notes.push(`depth ${depth} query for ${batch.map(item => item.node.name).join(', ')} failed and was skipped: ${message.slice(0, 120)}`)
         continue
       }
+      if (rows.length >= rowLimit) notes.push(`depth ${depth} hit the WBCROSSGT row limit (${rowLimit}); the frontier is partial.`)
+      for (const front of batch) {
       for (const row of rows) {
+        if (batch.length > 1 && !cellText(row, 'NAME').startsWith(front.node.name)) continue
         const rawInclude = cellText(row, 'INCLUDE')
         if (rawInclude === '' || rawInclude.includes(BS)) continue
         const from = normalizeLoadName(rawInclude)
@@ -154,12 +160,13 @@ export async function getImpactAnalysis(
           nextFrontier.push({ node: entry, rawInclude })
         }
       }
+      }
     }
 
     levels.push({ depth, nodes: [...levelNodes.values()] })
     frontier = nextFrontier
   }
-  if (frontier.length > 0) {
+  if (frontier.length > 0 && rounds >= MAX_QUERIES_PER_RUN) {
     notes.push(`Query budget (${MAX_QUERIES_PER_RUN} WBCROSSGT queries) reached before depth ${maxDepth}: deeper levels were not explored. Raise nothing — narrow the target or accept the bounded frontier.`)
   }
 
@@ -189,6 +196,6 @@ export function createImpactAnalysisClient(client: {
   const runner: FmTestDataQueryRunner = async (sql, rowLimit) =>
     (await client.runQuery(sql, rowLimit, true)) ?? { values: [] }
   return {
-    getImpactAnalysis: input => getImpactAnalysis(runner, input)
+    getImpactAnalysis: input => getImpactAnalysis(runner, input, 12)
   }
 }

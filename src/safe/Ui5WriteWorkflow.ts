@@ -137,6 +137,7 @@ export class Ui5WriteWorkflow {
         ui5GetFileContent(input: { appName: string; filePath: string }): Promise<{ appName: string; filePath: string; content: string; size: number }>
       }
       policy: SafetyPolicy
+      readClient?: Pick<Ui5WriteWorkflow['deps']['client'], 'ui5GetApp' | 'ui5GetFileContent'>
       audit: Ui5WriteAuditSink
       now?: () => number
     },
@@ -154,9 +155,9 @@ export class Ui5WriteWorkflow {
   }
 
   /** 读应用存在性与文件树（404 归一化为 appExists=false，其余错误上抛）。 */
-  private async readAppState(appName: string): Promise<Ui5WriteOldState> {
+  private async readAppState(appName: string, client = this.deps.client as Pick<Ui5WriteWorkflow['deps']['client'], 'ui5GetApp'>): Promise<Ui5WriteOldState> {
     try {
-      const app = await this.deps.client.ui5GetApp({ appName });
+      const app = await client.ui5GetApp({ appName });
       return { appExists: true, fileCount: app.files.length };
     } catch (error) {
       if (isAdtNotFound(error)) return { appExists: false };
@@ -165,9 +166,9 @@ export class Ui5WriteWorkflow {
   }
 
   /** 读文件存在性与字节数（404 归一化为 fileExists=false，其余错误上抛）。 */
-  private async readFileState(appName: string, filePath: string): Promise<{ fileExists: boolean; fileSize?: number; content?: string }> {
+  private async readFileState(appName: string, filePath: string, client = this.deps.client as Pick<Ui5WriteWorkflow['deps']['client'], 'ui5GetFileContent'>): Promise<{ fileExists: boolean; fileSize?: number; content?: string }> {
     try {
-      const file = await this.deps.client.ui5GetFileContent({ appName, filePath });
+      const file = await client.ui5GetFileContent({ appName, filePath });
       return { fileExists: true, fileSize: file.size, content: file.content };
     } catch (error) {
       if (isAdtNotFound(error)) return { fileExists: false };
@@ -177,6 +178,7 @@ export class Ui5WriteWorkflow {
 
   /** preview：只读预检并冻结 immutable plan。 */
   async preview(input: Ui5WriteInput): Promise<Record<string, unknown>> {
+    const readClient = this.deps.readClient ?? this.deps.client;
     const kind = String(input?.kind ?? '').trim() as Ui5WriteOperationKind;
     if (!KINDS.includes(kind)) {
       throw new SafeAbapError('VALIDATION_FAILED', 'PREVIEW', `kind must be one of ${KINDS.join(', ')}.`);
@@ -207,7 +209,7 @@ export class Ui5WriteWorkflow {
         throw new SafeAbapError('VALIDATION_FAILED', 'PREVIEW', 'description must be at most 60 characters (adtcore:description attribute).');
       }
       // fail-closed：目标应用必须不存在（重复创建会污染 filestore）
-      oldState = await this.readAppState(appName);
+      oldState = await this.readAppState(appName, readClient);
       if (oldState.appExists) {
         throw new SafeAbapError('OBJECT_ALREADY_EXISTS', 'PREVIEW', `UI5 app ${appName} already exists (${oldState.fileCount ?? 0} entries). Preview refuses to duplicate it.`);
       }
@@ -223,22 +225,22 @@ export class Ui5WriteWorkflow {
       }
       contentType = input?.contentType === undefined ? undefined : String(input.contentType);
       // 上传目标应用必须已存在（filestore 不自动建应用——与 VSP 行为一致）
-      oldState = await this.readAppState(appName);
+      oldState = await this.readAppState(appName, readClient);
       if (!oldState.appExists) {
         throw new SafeAbapError('OBJECT_NOT_FOUND', 'PREVIEW', `UI5 app ${appName} does not exist; upload_file cannot create it (use kind=create_app first).`);
       }
-      const fileState = await this.readFileState(appName, filePath);
+      const fileState = await this.readFileState(appName, filePath, readClient);
       oldState.fileExists = fileState.fileExists;
       oldState.fileSize = fileState.fileSize;
       content = rawContent;
       Object.assign(planBase, { filePath });
     } else if (kind === 'delete_file') {
       const filePath = normalizeUi5FilePath(input?.filePath, 'previewUi5Operation');
-      oldState = await this.readAppState(appName);
+      oldState = await this.readAppState(appName, readClient);
       if (!oldState.appExists) {
         throw new SafeAbapError('OBJECT_NOT_FOUND', 'PREVIEW', `UI5 app ${appName} does not exist.`);
       }
-      const fileState = await this.readFileState(appName, filePath);
+      const fileState = await this.readFileState(appName, filePath, readClient);
       // fail-closed：删除目标必须存在（幂等删除不成立——避免掩盖他人已删的现实）
       if (!fileState.fileExists) {
         throw new SafeAbapError('OBJECT_NOT_FOUND', 'PREVIEW', `file ${filePath} does not exist in app ${appName}.`);
@@ -248,7 +250,7 @@ export class Ui5WriteWorkflow {
       Object.assign(planBase, { filePath });
     } else {
       // delete_app：破坏面最大——必须存在且冻结文件数作为影响面证据
-      oldState = await this.readAppState(appName);
+      oldState = await this.readAppState(appName, readClient);
       if (!oldState.appExists) {
         throw new SafeAbapError('OBJECT_NOT_FOUND', 'PREVIEW', `UI5 app ${appName} does not exist.`);
       }

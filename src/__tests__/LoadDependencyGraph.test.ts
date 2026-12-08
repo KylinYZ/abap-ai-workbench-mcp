@@ -22,6 +22,19 @@ function fixture(edges: LoadGraphEdge[]) {
 const root = { objectType: 'CLAS' as const, objectName: 'A' };
 
 describe('bounded load dependency graph composition', () => {
+  it('partitions a batched D010INC frontier with the same graph as serial reads', async () => {
+    const row = (from: string, to: string) => ({ MASTER: `${from}===CP`, INCLUDE: `${to}===CP`, OBSOLETE_IN_VERSION: 0 });
+    const rows = [row('B', 'A'), row('D', 'A'), row('C', 'B'), row('E', 'D')];
+    const runQuery = jest.fn(async (sql: string) => ({ values: rows.filter(result =>
+      [...sql.matchAll(/INCLUDE LIKE '([^']+)%'/g)].some(match => result.INCLUDE.startsWith(match[1]))) }));
+    const reader = createLoadGraphClient({ runQuery });
+    const result = await buildLoadDependencyGraph(reader, { ...root, maxDepth: 2 });
+    const legacy = await buildLoadDependencyGraph({ getLoadGraph: reader.getLoadGraph }, { ...root, maxDepth: 2 });
+    expect(result.graph).toEqual(legacy.graph);
+    expect(result.collection.queryCount).toBe(2);
+    expect(legacy.collection.queryCount).toBe(3);
+    expect(runQuery.mock.calls[1][0]).toMatch(/INCLUDE LIKE 'B%'.* OR\s+\(INCLUDE LIKE 'D%'/s);
+  });
   it('collects reverse LOADS serially with shortest-path impact and directly reusable snapshot', async () => {
     const edges = [edge('B', 'A'), edge('C', 'B'), edge('D', 'A'), edge('C', 'D')];
     const reader = fixture(edges);

@@ -1,6 +1,7 @@
 import type { TransportHistoryQueryRunner } from './TransportHistoryApi.js';
 import { collectTransportScope, TransportScopeInputError } from './TransportScope.js';
-import { getLoadGraph, includeBelongsToName } from './LoadGraphApi.js';
+import { getLoadGraph, getLoadGraphBatch, includeBelongsToName } from './LoadGraphApi.js';
+import { mapReadOperations } from '../lib/readOperations.js';
 import { buildLoadDependencyGraph, type LoadDependencyInput } from './LoadDependencyGraph.js';
 import { transportBoundaries } from '../lib/TransportBoundaries.js';
 import { dependencyGraphStats, type DependencyNode, type DependencySnapshot } from '../lib/DependencyGraph.js';
@@ -142,7 +143,8 @@ async function collectCrossRefOutgoingEdges(
 /** One outgoing read per supported member per source; global budgets, not per-member budgets.
  * Boundary analysis requires only member-origin edges, not expansion of external targets.
  */
-export async function collectTransportLoadBoundaries(runQuery: TransportHistoryQueryRunner, input: TransportLoadBoundaryInput) {
+export async function collectTransportLoadBoundaries(runQuery: TransportHistoryQueryRunner, input: TransportLoadBoundaryInput,
+  batchReads = false, parallelReads = false) {
   const maxDependencyQueries = limit(input?.maxDependencyQueries, 5, 10);
   const maxEntries = limit(input?.maxEntries, 200, 500);
   // 缺省行为：未给任何开关时 loads 开（兼容旧调用）；显式给 crossref 时 loads 缺省关
@@ -166,31 +168,72 @@ export async function collectTransportLoadBoundaries(runQuery: TransportHistoryQ
   const skipped: { nodeId: string; reason: string }[] = [];
   const reads: { nodeId: string; status: string; rowCount?: number }[] = [];
   let queryCount = 0;
+  const supported = membership.boundaryScope.objectIds.map(id => nodes.get(id)!)
+    .filter(node => SUPPORTED_LOAD_TYPES.includes(node.type) && /^[A-Z0-9_/]{1,40}$/.test(node.name));
+  const batchMembers = new Map<string, {
+    crossRef?: TransportHistoryQueryRunner;
+    loads?: Awaited<ReturnType<typeof getLoadGraphBatch>>;
+  }>();
+  if (batchReads) {
+    const cost = Number(includeLoad) + (includeCrossRef ? 2 : 0);
+    for (let offset = 0; offset < supported.length && queryCount + cost <= maxDependencyQueries; offset += 12) {
+      const members = supported.slice(offset, offset + 12);
+      const predicate = members.map(member => `(${crossRefPredicate(member.type, member.name)})`).join(' OR\n');
+      const sources = [...(includeCrossRef ? ['WBCROSSGT', 'CROSS'] as const : []), ...(includeLoad ? ['D010INC'] as const : [])];
+      const wave = await mapReadOperations(sources, async table => {
+        try {
+          if (table === 'D010INC') return { table, loads: await getLoadGraphBatch(runQuery, [...new Set(members.map(node => node.name))], 'loads') };
+          const columns = table === 'WBCROSSGT' ? 'INCLUDE, OTYPE, NAME, DIRECT' : 'INCLUDE, TYPE, NAME, PROG';
+          return { table, rows: (await runQuery(`SELECT ${columns} FROM ${table} WHERE ${predicate}`, 2000))?.values };
+        } catch { return { table, failed: true as const }; }
+      }, parallelReads);
+      queryCount += cost;
+      for (const member of members) {
+        for (const result of wave) {
+          if (result.rows && result.rows.length >= 2000) issues.push({ nodeId: member.id, reason: `${result.table.toLowerCase()}-row-limit` });
+        }
+        batchMembers.set(member.id, {
+          loads: wave.find(result => result.table === 'D010INC')?.loads,
+          crossRef: async sql => {
+            const result = wave.find(item => item.table === (sql.includes('FROM WBCROSSGT') ? 'WBCROSSGT' : 'CROSS'));
+            if (!result || result.failed) throw new Error('Batched cross-reference read failed');
+            return { values: result.rows?.filter(row => includeBelongsToName(text(row, 'INCLUDE'), member.name)) };
+          }
+        });
+      }
+    }
+  }
   for (const nodeId of membership.boundaryScope.objectIds) {
     const node = nodes.get(nodeId)!;
     if (!SUPPORTED_LOAD_TYPES.includes(node.type) || !/^[A-Z0-9_/]{1,40}$/.test(node.name)) {
       skipped.push({ nodeId, reason: 'unsupported-load-identity' }); continue;
     }
-    if (queryCount >= maxDependencyQueries) { skipped.push({ nodeId, reason: 'dependency-query-limit' }); continue; }
+    const batch = batchMembers.get(nodeId);
+    if (batchReads ? !batch : queryCount >= maxDependencyQueries) { skipped.push({ nodeId, reason: 'dependency-query-limit' }); continue; }
     if (graph.edges.length >= 2000) { skipped.push({ nodeId, reason: 'graph-edge-limit' }); continue; }
 
     let crossRefEdges: Awaited<ReturnType<typeof collectCrossRefOutgoingEdges>>['edges'] = [];
     let crossRefFailed = false;
     if (includeCrossRef) {
-      if (maxDependencyQueries - queryCount < 2) { skipped.push({ nodeId, reason: 'dependency-query-limit' }); continue; }
-      const result = await collectCrossRefOutgoingEdges(runQuery, { type: node.type, name: node.name }, memberIndexByName, nodeId, reads, issues);
-      queryCount += 2;
+      if (!batch && maxDependencyQueries - queryCount < 2) { skipped.push({ nodeId, reason: 'dependency-query-limit' }); continue; }
+      const result = await collectCrossRefOutgoingEdges(batch?.crossRef ?? runQuery, { type: node.type, name: node.name }, memberIndexByName, nodeId, reads, issues);
+      if (!batch) queryCount += 2;
       crossRefEdges = result.edges;
       crossRefFailed = result.failed;
       // crossref 读失败的成员不再叠加 loads 读（半瞎数据无意义），预算让给后续成员
       if (crossRefFailed) { skipped.push({ nodeId, reason: 'crossref-read-failed' }); continue; }
     }
     if (includeLoad) {
-      const result = await buildLoadDependencyGraph({ getLoadGraph: args => getLoadGraph(runQuery, args) }, {
+      const result = await buildLoadDependencyGraph({ getLoadGraph: async args => {
+        if (!batch) return getLoadGraph(runQuery, args);
+        const response = batch.loads?.get(args.objectName);
+        if (!response) throw new Error('Batched load read failed');
+        return response;
+      } }, {
         objectType: node.type as LoadDependencyInput['objectType'], objectName: node.name,
         direction: 'loads', maxDepth: 1, maxQueries: 1, maxNodes: 500, maxEdges: 2000
       });
-      queryCount += result.collection.queryCount;
+      if (!batch) queryCount += result.collection.queryCount;
       reads.push(...result.collection.reads);
       issues.push(...result.collection.issues);
       if (result.collection.nodeLimitReached) issues.push({ nodeId, reason: 'reader-node-limit' });
@@ -245,7 +288,7 @@ export async function collectTransportLoadBoundaries(runQuery: TransportHistoryQ
     notes: [
       ...membership.notes,
       includeLoad ? 'Only direct outgoing D010INC LOADS from observed R3TR members are collected. LOADS are not CALLS or all structural dependencies.' : '',
-      includeCrossRef ? 'WBCROSSGT/CROSS outgoing edges are collected as REFERENCES/CALLS. Component-level references (methods, forms) merge into object-level edges; INDIRECT WBCROSSGT rows are type-reference noise and are dropped. Each member costs two queries (one per table).' : '',
+      includeCrossRef ? 'WBCROSSGT/CROSS outgoing edges are collected as REFERENCES/CALLS. Component-level references (methods, forms) merge into object-level edges; INDIRECT WBCROSSGT rows are type-reference noise and are dropped.' : '',
       includeCrossRef ? 'External target identity resolves by exact name against the member set when unique; otherwise targets land as UNKNOWN-typed nodes classified by the Z/Y naming heuristic. Same-named multi-type members are ambiguous and reported.' : '',
       'Unsupported member types, partial membership and failed/truncated reads prevent complete reader-scope coverage.',
       'External targets are not expanded. Missing custom classifications are provisional when membership is partial.',

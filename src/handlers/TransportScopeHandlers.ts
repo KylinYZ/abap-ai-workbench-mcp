@@ -3,10 +3,10 @@ import type { ToolDefinition } from '../types/tools.js';
 import type { TransportHistoryQueryRunner } from '../adt/TransportHistoryApi.js';
 import { collectTransportScope, TransportScopeInputError } from '../adt/TransportScope.js';
 import { collectTransportLoadBoundaries, type TransportLoadBoundaryInput } from '../adt/TransportLoadBoundaries.js';
-import { serializeJsonText } from '../lib/jsonResponse';
+import { jsonToolResult } from '../lib/jsonResponse.js';
 
 export class TransportScopeHandlers {
-  constructor(private readonly runQuery: TransportHistoryQueryRunner) {}
+  constructor(private readonly runQuery: TransportHistoryQueryRunner, private readonly parallelReads = false) {}
 
   supports(name: string): boolean { return name === 'getTransportScope'; }
 
@@ -42,10 +42,9 @@ export class TransportScopeHandlers {
     }
     try {
       const result = args.includeLoadBoundaries === true || args.includeCrossRefBoundaries === true
-        ? await collectTransportLoadBoundaries(this.runQuery, args as unknown as TransportLoadBoundaryInput)
+        ? await collectTransportLoadBoundaries(this.runQuery, args as unknown as TransportLoadBoundaryInput, true, this.parallelReads)
         : await collectTransportScope(this.runQuery, args as unknown as { transports: string[] });
-      const structuredContent = { status: 'success', result };
-      return { content: [{ type: 'text' as const, text: serializeJsonText(structuredContent) }], structuredContent };
+      return jsonToolResult({ status: 'success', result });
     } catch (error) {
       if (error instanceof TransportScopeInputError) throw new McpError(ErrorCode.InvalidParams, error.message);
       throw new McpError(ErrorCode.InternalError, 'Transport scope collection failed.');

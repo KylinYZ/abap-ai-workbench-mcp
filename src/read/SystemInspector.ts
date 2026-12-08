@@ -47,12 +47,12 @@ export interface SystemInspectionResult {
 export class SystemInspector {
   constructor(
     private readonly client: SystemInspectionClient,
-    private readonly configuredTarget: ConfiguredTargetIdentity
+    private readonly configuredTarget: ConfiguredTargetIdentity,
+    private readonly parallelReads = false
   ) {}
 
   async inspect(): Promise<SystemInspectionResult> {
-    // Keep probes sequential so one high-level read respects the single SAP execution budget.
-    const discovery = await captureCapability(
+    const readDiscovery = () => captureCapability(
       () => this.client.adtDiscovery(),
       value => {
         const workspaces = arrayValue(value);
@@ -64,14 +64,16 @@ export class SystemInspector {
         };
       }
     );
-    const feeds = await captureCapability(
+    const readFeeds = () => captureCapability(
       () => this.client.feeds(),
       value => ({ feedCount: arrayValue(value).length })
     );
-    const objectTypes = await captureCapability(
+    const readObjectTypes = () => captureCapability(
       () => this.client.objectTypes(),
       value => ({ objectTypeCount: arrayValue(value).length })
     );
+    const [discovery, [feeds, objectTypes]] = await readPair(readDiscovery,
+      () => readPair(readFeeds, readObjectTypes, this.parallelReads), this.parallelReads);
 
     const capabilities = {
       adtDiscovery: discovery.result,
@@ -160,3 +162,4 @@ function arrayValue(value: unknown): unknown[] {
 function recordValue(value: unknown): Record<string, any> | undefined {
   return typeof value === 'object' && value !== null ? value as Record<string, any> : undefined;
 }
+import { readPair } from '../lib/readOperations.js';

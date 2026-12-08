@@ -95,7 +95,7 @@ describe('tiered execution gate (read/write slots + read domain isolation)', () 
   it('routes controlled-chain read-only previews to the WRITE gate', () => {
     // 受控链只读前段绑定写域主客户端（常驻 stateful），必须挂写槽
     // 保证 stateful 会话永无并发，并与同链 apply 天然互斥
-    expect(selector('previewAbapChange')).toBe(writeGate);
+    expect(selector('previewAbapChange')).toBe(readGate);
     expect(selector('previewAbapObjectCreation')).toBe(writeGate);
     expect(selector('previewObjectActivation')).toBe(writeGate);
     expect(selector('previewTransportCreation')).toBe(writeGate);
@@ -109,7 +109,7 @@ describe('tiered execution gate (read/write slots + read domain isolation)', () 
     expect(selector('previewRapOperation')).toBe(writeGate);
     expect(selector('previewDebugOperation')).toBe(writeGate);
     expect(selector('previewDebugVariableChange')).toBe(writeGate);
-    expect(selector('previewQualityCheck')).toBe(writeGate);
+    expect(selector('previewQualityCheck')).toBe(readGate);
   });
 
   it('lets read tools run while a write tool holds the write gate (cross-slot isolation)', async () => {

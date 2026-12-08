@@ -254,7 +254,7 @@ describe('TransportReleaseWorkflow', () => {
     expect(outcome.plan.result?.releaseReport?.status).toBe('released');
     // 单次释放调用 + 轮询读回按固定间隔
     expect(client.transportRelease).toHaveBeenCalledTimes(1);
-    expect(sleeps).toEqual([2000]);
+    expect(sleeps).toEqual([]);
     expect(auditEvents.map(e => e.eventType)).toEqual([
       'TRANSPORT_RELEASE_PREVIEW_CREATED', 'TRANSPORT_RELEASE_CONFIRMED', 'TRANSPORT_RELEASE_COMPLETED'
     ]);
@@ -295,7 +295,7 @@ describe('TransportReleaseWorkflow', () => {
     await expect(workflow.apply(previewed.plan.transportReleasePlanId)).rejects.toThrow(/read-back still reports status 'D'/);
     expect(workflow.status(previewed.plan.transportReleasePlanId).status).toBe('UNKNOWN_OUTCOME');
     // 轮询恰好 5 次后保守终结，写操作只发生一次
-    expect(sleeps).toHaveLength(5);
+    expect(sleeps).toHaveLength(4);
     expect(client.transportRelease).toHaveBeenCalledTimes(1);
   });
 

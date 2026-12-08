@@ -211,6 +211,49 @@ describe('RepositoryObjectImportWorkflow', () => {
   beforeEach(() => sourceCache.clear());
   afterEach(() => sourceCache.clear());
 
+  it.each([true, false])('falls back from unauthorized TADIR to object searches during preview and revalidation (parallel=%s)', async parallelReads => {
+    const url = '/sap/bc/adt/programs/programs/zprog';
+    const { client, raw } = clientHarness({ [url]: {
+      adtType: 'PROG/P', activated: true, sources: { [`${url}/source/main`]: 'REPORT zprog.' }
+    } });
+    const runQuery = jest.fn(async (_sql: string) => { throw Object.assign(new Error('TADIR access denied'), { status: 403 }); });
+    const search = client.searchObject.bind(client);
+    let active = 0;
+    let peak = 0;
+    const searchObject = jest.fn(async (name: string, type?: string) => {
+      if (type !== 'PROG/P') return search(name, type);
+      peak = Math.max(peak, ++active);
+      try {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        return await search(name, type);
+      } finally {
+        active--;
+      }
+    });
+    const workflow = new RepositoryObjectImportWorkflow({
+      client, readClient: { ...client, runQuery, searchObject }, parallelReads, policy: policy(),
+      audit: { append: jest.fn().mockResolvedValue(undefined) }
+    });
+    const preview = await workflow.preview({ packageName: '$FIXTURE', zipBase64: base64Zip([
+      ...progOnlyZipEntries(), { path: 'znew.prog.abap', text: 'REPORT znew.' }
+    ]) }) as any;
+    expect(preview.plan.objects).toEqual(expect.arrayContaining([
+      expect.objectContaining({ objectName: 'ZPROG', action: 'update' }),
+      expect.objectContaining({ objectName: 'ZNEW', action: 'create' })
+    ]));
+    expect(runQuery).toHaveBeenCalledTimes(1);
+    expect(runQuery.mock.calls[0][0]).toMatch(/FROM tadir/);
+    expect(peak).toBe(parallelReads ? 2 : 1);
+    searchObject.mockClear();
+
+    await expect(workflow.applyConfirmed(preview.plan.importPlanId)).resolves.toMatchObject({ plan: { status: 'APPLIED' } });
+    expect(runQuery.mock.calls.length).toBeGreaterThan(1);
+    expect(searchObject).toHaveBeenCalledWith('ZPROG', 'PROG/P', 10);
+    expect(searchObject).toHaveBeenCalledWith('ZNEW', 'PROG/P', 10);
+    expect(raw.createImportShell).toHaveBeenCalledTimes(1);
+    expect(raw.createImportShell).toHaveBeenCalledWith(expect.objectContaining({ name: 'ZNEW' }));
+  });
+
   function compatibilityHarness() {
     const test = harness({ initial: {
       '/sap/bc/adt/programs/programs/zprog': {
@@ -238,7 +281,7 @@ describe('RepositoryObjectImportWorkflow', () => {
     const result = await test.workflow.applyConfirmed(preview.plan.importPlanId) as any;
     expect(result.plan.status).toBe('APPLIED');
     expect(result.plan.objects[0].transportValidation.registrationReadback).toBe('CURRENT_USER_TASK_PROVEN');
-    expect(test.evidence.query).toHaveBeenCalledTimes(16);
+    expect(test.evidence.query).toHaveBeenCalledTimes(18);
     expect(test.client.createImportShell).not.toHaveBeenCalled();
   });
 
@@ -479,8 +522,27 @@ describe('RepositoryObjectImportWorkflow', () => {
     expect(result.status).toBe('success');
     expect(sourceCache.get(sourceUrl)).toBeUndefined();
     expect(client.createImportShell).not.toHaveBeenCalled();
+    expect(client.getObjectSource).not.toHaveBeenCalledWith(sourceUrl, { version: 'inactive' });
+    expect(client.getObjectSource).toHaveBeenCalledWith(sourceUrl, { version: 'workingArea' });
     expect((client.setObjectSource as jest.Mock).mock.calls.some(call =>
       call[0] === '/sap/bc/adt/programs/programs/zprog/source/main' && String(call[1]).includes('hello'))).toBe(true);
+  });
+
+  it('stages and activates a batch only when explicitly requested, then verifies each source', async () => {
+    const { workflow, client } = harness();
+    const activateBatch = jest.fn(async (references: Parameters<NonNullable<RepositoryImportAdtClient['activateBatch']>>[0]) => {
+      for (const ref of references) await client.activate({ 'adtcore:objectUrl': ref['adtcore:uri'], ...ref });
+      return { success: true, messages: [] };
+    });
+    Object.assign(client, { activateBatch });
+    const zipBase64 = base64Zip([...progOnlyZipEntries(), { path: 'zsecond.prog.abap', text: 'REPORT zsecond.' }]);
+    const preview = await workflow.preview({ packageName: '$IMPORT', zipBase64, activationMode: 'batch' }) as any;
+    expect(preview.plan.activationMode).toBe('batch');
+    await expect(workflow.applyConfirmed(preview.plan.importPlanId)).resolves.toMatchObject({ status: 'success', applied: 2 });
+    expect(activateBatch).toHaveBeenCalledTimes(1);
+    expect(activateBatch.mock.calls[0][0]).toHaveLength(2);
+    expect(client.getObjectSource).toHaveBeenCalledWith('/sap/bc/adt/programs/programs/zprog/source/main', { version: 'workingArea' });
+    expect(client.getObjectSource).toHaveBeenCalledWith('/sap/bc/adt/programs/programs/zsecond/source/main', { version: 'workingArea' });
   });
 
   it('fails fast with STATE_DRIFT when an update target changed after preview (no write issued)', async () => {

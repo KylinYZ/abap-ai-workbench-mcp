@@ -142,7 +142,9 @@ function tadirObjectFor(kind: Dependency['kind']): string {
  */
 export async function checkPackageBoundaries(
   client: BoundaryCheckCapability,
-  input: BoundaryCheckInput
+  input: BoundaryCheckInput,
+  parallelReads = false,
+  packageObjects?: Array<{ name: string; type: string }>
 ): Promise<BoundaryReport> {
   const capability = 'checkPackageBoundaries'
   const rootPackage = normalizeRepositoryName(input?.packageName, capability)
@@ -166,7 +168,7 @@ export async function checkPackageBoundaries(
 
   // 1) TADIR 枚举包内对象
   const kindList = kinds.map(k => `'${k}'`).join(', ')
-  const tadirRows =
+  const tadirRows: Record<string, unknown>[] = packageObjects?.map(({ name, type }) => ({ obj_name: name, object: type })) ??
     (
       await client.runQuery(
         `SELECT obj_name, object FROM tadir WHERE pgmid = 'R3TR' AND devclass = '${rootPackage}'`
@@ -207,26 +209,22 @@ export async function checkPackageBoundaries(
     }
   }
 
-  // 2) 逐对象串行取源码并提取依赖
   const depsByObject = new Map<string, Dependency[]>()
   const allDeps = new Map<string, Dependency['kind']>()
-  for (const obj of objects) {
-    let source = ''
+  const sources = await mapReadOperations(objects, async obj => {
     try {
-      // 对象源 URL 解析（searchObject → objectStructure → 源 URI）
-      const searchResults = await client.searchObject(obj.name, undefined, 50)
-      const uri = resolveObjectUriFromSearch(searchResults ?? [], obj.kind, obj.name)
-      if (!uri) {
-        depsByObject.set(obj.name, [])
-        continue
+      const fallback = async () => {
+        const searchResults = await client.searchObject(obj.name, undefined, 50)
+        const uri = resolveObjectUriFromSearch(searchResults ?? [], obj.kind, obj.name)
+        return uri ? readObjectSource(client, uri, parallelReads) : ''
       }
-      source = await readObjectSource(client, uri)
+      return parallelReads ? await readCanonicalSource(obj.kind, obj.name, url => client.getObjectSource(url), fallback) : await fallback()
     } catch {
-      // 读不到源码的对象：记 0 依赖继续（不中断整体分析）
-      depsByObject.set(obj.name, [])
-      continue
+      return ''
     }
-    const deps = extractDependencies(source)
+  }, parallelReads)
+  for (const [index, obj] of objects.entries()) {
+    const deps = extractDependencies(sources[index])
     depsByObject.set(obj.name, deps)
     for (const d of deps) allDeps.set(d.name, d.kind)
   }
@@ -349,7 +347,8 @@ function resolveObjectUriFromSearch(
 /** 读对象源码：objectStructure 取源 URI（main include 优先）→ 相对 URI 绝对化 → GET。 */
 async function readObjectSource(
   client: BoundaryCheckCapability,
-  objectUri: string
+  objectUri: string,
+  cache = false
 ): Promise<string> {
   const structure = await client.objectStructure(objectUri, 'active')
   const classIncludes: Array<Record<string, any>> = structure && 'includes' in structure ? structure.includes : []
@@ -369,7 +368,7 @@ async function readObjectSource(
     }
     sourceUrl = `${objectUri.replace(/\/+$/, '')}/${relative}`
   }
-  return await client.getObjectSource(sourceUrl)
+  return cache ? readCachedSource(sourceUrl, () => client.getObjectSource(sourceUrl)) : client.getObjectSource(sourceUrl)
 }
 
 /** 处理器注入用的窄客户端接口。 */
@@ -378,8 +377,11 @@ export interface BoundaryCheckClient {
 }
 
 /** 把 ADT 客户端绑定成处理器可注入的窄客户端（串行执行由调用方会话保证）。 */
-export function createBoundaryCheckClient(client: BoundaryCheckCapability): BoundaryCheckClient {
+export function createBoundaryCheckClient(client: BoundaryCheckCapability, parallelReads = false): BoundaryCheckClient {
   return {
-    checkPackageBoundaries: input => checkPackageBoundaries(client, input)
+    checkPackageBoundaries: input => checkPackageBoundaries(client, input, parallelReads)
   }
 }
+import { mapReadOperations } from '../lib/readOperations.js'
+import { readCachedSource } from '../lib/sourceCache.js'
+import { readCanonicalSource } from '../read/CanonicalSource.js'

@@ -94,6 +94,7 @@ export function createGateSelector(
     if (!usesSapExecutionGate(toolName)) return undefined;
     if (statelessReads && toolName === 'runReport') return undefined;
     if (CONTROLLED_WRITE_CHAIN_READONLY_TOOLS.has(toolName)) return writeGate;
+    if (toolName === 'previewQualityCheck') return readGate;
     const operationClass = toolOperationClass(toolName);
     return operationClass === 'read-only' ? readGate : writeGate;
   };

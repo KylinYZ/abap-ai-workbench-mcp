@@ -487,7 +487,7 @@ function mergeCallees(inRows: readonly Callee[]): Callee[] {
  * @param runSql 注入的 SQL 查询通道（见 RunSql / bindRunSqlToAdtQuery）
  * @param input  objectType + objectName + 可选 maxResults
  */
-export async function getCallees(runSql: RunSql, input: GetCalleesInput): Promise<GetCalleesResult> {
+export async function getCallees(runSql: RunSql, input: GetCalleesInput, parallelReads = false): Promise<GetCalleesResult> {
   // 1) 名字规范化 + 白名单校验：任何注入样本在此被拒绝，SQL 永远不会生成
   const capability = 'getCallees'
   if (!input || typeof input !== 'object') {
@@ -514,24 +514,17 @@ export async function getCallees(runSql: RunSql, input: GetCalleesInput): Promis
   // 4) 两表独立读取，单表失败进入 failedSources 而不中断聚合
   const failedSources: FailedSource[] = []
   const sourcesSearched: string[] = []
-  let wbRows: readonly CrossReferenceRow[] | undefined
-  let crossRows: readonly CrossReferenceRow[] | undefined
-
-  // WBCROSSGT：OO 半（VSP callees.go 第 106-107 行 SQL 逐字对齐）
-  try {
-    wbRows = await runSql(`${WBCROSSGT_SQL_PREFIX}${includePredicate}`)
-    sourcesSearched.push('WBCROSSGT')
-  } catch (error) {
-    failedSources.push({ source: 'WBCROSSGT', reason: summarizeReason(error) })
+  const results = await mapReadOperations([
+    ['WBCROSSGT', WBCROSSGT_SQL_PREFIX], ['CROSS', CROSS_SQL_PREFIX]
+  ] as const, async ([source, sql]) => {
+    try { return { source, rows: await runSql(`${sql}${includePredicate}`) } }
+    catch (error) { return { source, reason: summarizeReason(error) } }
+  }, parallelReads)
+  for (const result of results) {
+    if (result.rows) sourcesSearched.push(result.source)
+    else failedSources.push({ source: result.source, reason: result.reason! })
   }
-
-  // CROSS：过程化半（VSP callees.go 第 136-137 行 SQL 逐字对齐）
-  try {
-    crossRows = await runSql(`${CROSS_SQL_PREFIX}${includePredicate}`)
-    sourcesSearched.push('CROSS')
-  } catch (error) {
-    failedSources.push({ source: 'CROSS', reason: summarizeReason(error) })
-  }
+  const [wbRows, crossRows] = results.map(result => result.rows)
 
   // 两表全部失败且无结果：不能把"查不了"报告成"没有引用"（VSP 第 158-162 行）
   if (!wbRows && !crossRows) {
@@ -606,8 +599,9 @@ export interface CrossReferenceClient {
 }
 
 /** 把 RunSql 通道绑定成处理器可注入的窄客户端。 */
-export function createCrossReferenceClient(runSql: RunSql): CrossReferenceClient {
+export function createCrossReferenceClient(runSql: RunSql, parallelReads = false): CrossReferenceClient {
   return {
-    getCallees: input => getCallees(runSql, input)
+    getCallees: input => getCallees(runSql, input, parallelReads)
   }
 }
+import { mapReadOperations } from '../lib/readOperations.js'

@@ -1,4 +1,4 @@
-import { fromException, isCsrfError } from "./AdtException"
+import { fromException, isAdtError, isCsrfError, isHttpError } from "./AdtException"
 import https from "https"
 import type http from "node:http"
 import {
@@ -11,6 +11,10 @@ import {
 import { logError, logResponse } from "./requestLogger"
 import { isString } from "./utilities"
 import { AxiosHttpClient } from "./AxiosHttpClient"
+import type { StatelessConcurrencyLimiter } from '../lib/StatelessConcurrencyLimiter.js'
+import { Singleflight, stableRequestKey } from '../lib/Singleflight.js'
+import { sourceCache } from '../lib/sourceCache.js'
+import { AsyncLocalStorage } from 'node:async_hooks'
 
 export type Method =
   | "get"
@@ -69,6 +73,7 @@ export interface ClientOptions {
   keepAlive?: boolean
   restrictToConfiguredTarget?: boolean
   sessionEventCallback?: (event: SessionEvent) => void
+  statelessLimiter?: StatelessConcurrencyLimiter
 }
 
 export type SessionEvent = {
@@ -154,6 +159,40 @@ export const isHttpClientException = (
   error: unknown
 ): error is HttpClientException => error instanceof HttpClientException
 
+interface SessionSnapshot {
+  readonly cookies: Readonly<Record<string, string>>
+  readonly cookieHeader: string
+  readonly csrfToken: string
+  readonly generation: number
+}
+
+function sessionSnapshot(generation: number, csrfToken = FETCH_CSRF_TOKEN, cookies: Record<string, string> = {}): SessionSnapshot {
+  return Object.freeze({ cookies: Object.freeze(cookies), cookieHeader: Object.values(cookies).join('; '), csrfToken, generation })
+}
+
+export const cacheableReadRequest = new AsyncLocalStorage<boolean>()
+
+function isRepositoryReadPost(url: string): boolean {
+  const path = url.split(/[?#]/, 1)[0]
+  return /^\/sap\/bc\/adt\/repository\/(?:nodestructure\/?$|informationsystem\/)/i.test(path) ||
+    /\/validation(?:\/|$)/i.test(path)
+}
+
+function isReadOnlyRequest(url: string, method: string): boolean {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(method)) return true
+  if (method !== 'POST') return false
+  const path = url.split(/[?#]/, 1)[0]
+  return isRepositoryReadPost(path) ||
+    /^\/sap\/bc\/adt\/(?:datapreview\/(?:freestyle|ddic)$|checkruns\/?$|navigation\/target$)/i.test(path) ||
+    /^\/sap\/bc\/adt\/abapsource\/(?:codecompletion\/|typehierarchy$|prettyprinter$)/i.test(path)
+}
+
+function isDatapreviewBudgetError(error: AdtException, reusedSession: boolean): boolean {
+  if (/query (?:budget|limit)|session limit|maximum number of queries/i.test(error.message)) return true
+  if (!reusedSession) return false
+  return (isHttpError(error) ? error.status : isAdtError(error) ? error.response?.status : undefined) === 500
+}
+
 export class AdtHTTP {
   readonly baseURL: string
   readonly id: number
@@ -170,7 +209,12 @@ export class AdtHTTP {
   private auth?: BasicCredentials
   private httpclient: HttpClient
   private debugCallback?: LogCallback
-  private loginPromise?: Promise<HttpClientResponse>
+  private loginPromise?: Promise<void>
+  private session = sessionSnapshot(0)
+  private authenticationPaused = false
+  private datapreviewQueries = 0
+  private readonly statelessLimiter?: StatelessConcurrencyLimiter
+  private readonly singleflight = new Singleflight()
   private sessionEventCallback?: (event: SessionEvent) => void
   get isStateful(): boolean {
     return (
@@ -192,10 +236,10 @@ export class AdtHTTP {
     if (value !== session_types.keep) this.currentSession = value
   }
   get csrfToken() {
-    return this.commonHeaders[CSRF_TOKEN_HEADER] || FETCH_CSRF_TOKEN
+    return this.session.csrfToken
   }
   set csrfToken(token: string) {
-    this.commonHeaders[CSRF_TOKEN_HEADER] = token
+    this.session = sessionSnapshot(this.session.generation, token, { ...this.session.cookies })
   }
   get loggedin(): boolean {
     return this.csrfToken !== FETCH_CSRF_TOKEN
@@ -221,14 +265,14 @@ export class AdtHTTP {
     this.commonHeaders = {
       ...config?.headers,
       Accept: "*/*",
-      "Cache-Control": "no-cache",
-      [CSRF_TOKEN_HEADER]: FETCH_CSRF_TOKEN
+      "Cache-Control": "no-cache"
     }
     this.httpclient = isString(baseURLOrClient)
       ? new AxiosHttpClient(baseURLOrClient, config, client)
       : baseURLOrClient
     this.debugCallback = config?.debugCallback
     this.sessionEventCallback = config?.sessionEventCallback
+    this.statelessLimiter = config?.statelessLimiter
     if (config?.keepAlive) {
       const timer = setInterval(() => this.keep_session(), 120000)
       // Keepalive must not prevent graceful process/test shutdown.
@@ -237,52 +281,72 @@ export class AdtHTTP {
     }
   }
 
-  async login(): Promise<any> {
+  login(): Promise<void> {
+    this.resumeAuthentication()
+    return this.loginSession()
+  }
+  private loginSession(refreshBearer = false): Promise<void> {
+    if (this.authenticationPaused) return Promise.reject(adtException('The SAP session was explicitly logged out'))
     if (this.loginPromise) return this.loginPromise
-    this.cookie.clear()
-    // oauth
-    if (this.getToken && !this.bearer) {
-      await this.getToken().then(bearer => (this.bearer = bearer))
-    } else
-      this.auth = {
-        username: this.username || "",
-        password: this.password || ""
-      }
+    const observed = this.session.generation
     const qs: Record<string, string> = {}
     if (this.client) qs["sap-client"] = this.client
     if (this.language) qs["sap-language"] = this.language
-    this.csrfToken = FETCH_CSRF_TOKEN
-    try {
-      this.loginPromise = this._request("/sap/bc/adt/compatibility/graph", {
-        qs
-      })
-      await this.loginPromise
-    } finally {
+    this.loginPromise = Promise.resolve().then(async () => {
+      const bearer = this.getToken ? (refreshBearer ? undefined : this.bearer) ?? await this.getToken() : undefined
+      if (this.authenticationPaused || this.session.generation !== observed) throw adtException('The SAP login was cancelled')
+      if (bearer) this.bearer = bearer
+      else this.auth = { username: this.username, password: this.password || '' }
+      const fresh = sessionSnapshot(observed + 1)
+      const response = await this.send('/sap/bc/adt/compatibility/graph', { qs }, fresh)
+      if (this.session.generation !== observed) throw adtException('The SAP login was cancelled')
+      this.session = this.snapshotFromResponse(fresh, response)
+      this.datapreviewQueries = 0
+    }).finally(() => {
       this.loginPromise = undefined
-    }
+    })
+    return this.loginPromise
   }
   async reconnect(): Promise<void> {
     this.applySessionMode(this.configuredSession)
-    this.resetLocalSessionState(true)
-    await this.login()
+    await this.loginSession(true)
     this.notifySessionEvent({ type: "reconnect" })
   }
-  private cookie = new Map<string, string>()
   ascookies(): string {
-    return [...this.cookie.values()].join("; ")
+    return this.session.cookieHeader
   }
   async logout(): Promise<void> {
     const previousMode = this.stateful
+    const snapshot = this.session
+    this.authenticationPaused = true
+    this.resetLocalSessionState()
     this.applySessionMode(session_types.stateless)
     try {
-      await this._request("/sap/public/bc/icf/logoff", {})
+      await this.send("/sap/public/bc/icf/logoff", {}, snapshot)
     } finally {
       // Keep configured credentials available for an explicit future login;
       // local session state must be cleared even when SAP logoff fails.
-      this.resetLocalSessionState(true)
+      this.bearer = undefined
       this.applySessionMode(previousMode)
       this.notifySessionEvent({ type: "logout" })
     }
+  }
+  async pauseAuthentication(): Promise<void> {
+    this.authenticationPaused = true
+    const snapshot = this.session
+    this.resetLocalSessionState()
+    if (snapshot.csrfToken !== FETCH_CSRF_TOKEN) {
+      try {
+        await this.send('/sap/public/bc/icf/logoff', {}, snapshot)
+      } finally {
+        this.bearer = undefined
+      }
+    } else {
+      this.bearer = undefined
+    }
+  }
+  resumeAuthentication(): void {
+    this.authenticationPaused = false
   }
   async dropSession(): Promise<void> {
     const previousMode = this.stateful
@@ -290,36 +354,53 @@ export class AdtHTTP {
     try {
       await this._request("/sap/bc/adt/compatibility/graph", {})
     } finally {
-      this.resetLocalSessionState(false)
+      this.resetLocalSessionState()
       this.applySessionMode(previousMode)
       this.notifySessionEvent({ type: "drop-session" })
     }
   }
-  async request(
+  request(
     url: string,
     config?: RequestOptions
   ): Promise<HttpClientResponse> {
-    let autologin = false
-    try {
-      if (!this.loggedin) {
-        autologin = true
-        await this.login()
-      }
-      return await this._request(url, config || {})
-    } catch (e) {
-      const adtErr = fromException(e, config)
-      // if the logon ticket expired try to logon again, unless in stateful mode
-      // or already tried a login
-      if (isLoginError(adtErr) && !autologin && !this.isStateful) {
-        try {
-          this.csrfToken = FETCH_CSRF_TOKEN
-          await this.login()
-          return await this._request(url, config || {})
-        } catch (e2) {
-          throw fromException(e2, config)
-        }
-      } else throw adtErr
+    const options = config ?? {}
+    const method = (options.method ?? 'GET').toUpperCase()
+    const datapreview = this.isClone && !this.isStateful && method === 'POST' &&
+      /^\/sap\/bc\/adt\/datapreview\/(freestyle|ddic)$/.test(url)
+    const execute = () => this.requestWithSession(url, options, datapreview, isReadOnlyRequest(url, method))
+    if (this.isClone && !this.isStateful && cacheableReadRequest.getStore() && !options.signal && (method === 'GET' || datapreview)) {
+      const key = stableRequestKey([this.baseURL, this.client, this.username, this.language, method, url,
+        options.qs, options.headers, options.body, this.session.generation, sourceCache.generation])
+      return this.singleflight.run(key, execute)
     }
+    return execute()
+  }
+  private async requestWithSession(url: string, options: RequestOptions, datapreview: boolean, readOnly: boolean): Promise<HttpClientResponse> {
+    const autologin = !this.loggedin
+    while (this.loginPromise || !this.loggedin || (datapreview && this.datapreviewQueries >= 15)) {
+      await this.loginSession()
+      if (!this.loggedin) break
+    }
+    const reusedSession = datapreview && ++this.datapreviewQueries > 1
+    const observed = this.session.generation
+    try {
+      return await this._request(url, options)
+    } catch (error) {
+      if (this.isStateful || this.authenticationPaused || !readOnly) throw error
+      const adtErr = fromException(error, options)
+      const expired = !autologin && isLoginError(adtErr)
+      const budgetExceeded = datapreview && isDatapreviewBudgetError(adtErr, reusedSession)
+      if (!expired && !budgetExceeded) throw error
+      if (this.session.generation === observed) await this.loginSession(expired)
+      // Reserve a slot in the current session, even if another request performed the rotation.
+      while (this.loginPromise || (datapreview && this.datapreviewQueries >= 15)) await this.loginSession()
+      if (datapreview) this.datapreviewQueries++
+      return this._request(url, options)
+    }
+  }
+  close(): void {
+    if (this.keepAlive) clearInterval(this.keepAlive as unknown as NodeJS.Timeout)
+    if (this.httpclient instanceof AxiosHttpClient) this.httpclient.close()
   }
   private keep_session = async () => {
     if (this.needKeepalive && this.loggedin) {
@@ -339,27 +420,23 @@ export class AdtHTTP {
     }
     this.needKeepalive = true
   }
-  private resetLocalSessionState(clearBearer: boolean) {
-    this.cookie.clear()
-    this.csrfToken = FETCH_CSRF_TOKEN
+  private resetLocalSessionState() {
+    this.session = sessionSnapshot(this.session.generation + 1)
+    this.datapreviewQueries = 0
     this.needKeepalive = false
-    if (clearBearer) this.bearer = undefined
   }
   private notifySessionEvent(event: SessionEvent) {
     this.sessionEventCallback?.(event)
   }
-  private updateCookies(response: HttpClientResponse) {
-    if (runningInNode) {
-      const cookies = response.headers["set-cookie"] || []
-      cookies.forEach(cookie => {
-        const cleaned = cookie
-          .replace(/path=\/,/g, "")
-          .replace(/path=\//g, "")
-          .split(";")[0]
-        const [key] = cookie.split("=", 1)
-        this.cookie.set(key, cleaned)
-      })
+  private snapshotFromResponse(snapshot: SessionSnapshot, response: HttpClientResponse): SessionSnapshot {
+    const token = response.headers[CSRF_TOKEN_HEADER]
+    const cookies = { ...snapshot.cookies }
+    if (runningInNode) for (const cookie of response.headers['set-cookie'] ?? []) {
+      const [key] = cookie.split('=', 1)
+      cookies[key] = cookie.replace(/path=\/,|path=\//g, '').split(';')[0]
     }
+    return sessionSnapshot(snapshot.generation,
+      snapshot.csrfToken === FETCH_CSRF_TOKEN && isString(token) ? token : snapshot.csrfToken, cookies)
   }
 
   private logResponse(
@@ -382,11 +459,33 @@ export class AdtHTTP {
     url: string,
     options: RequestOptions
   ): Promise<HttpClientResponse> {
+    const snapshot = this.session
+    const method = (options.method ?? 'GET').toUpperCase()
+    const changesRepository = !this.isClone && (['PUT', 'DELETE', 'PATCH'].includes(method) ||
+      (method === 'POST' && /^\/sap\/bc\/adt\/(?:activation|oo\/|programs\/|functions\/|ddic\/|packages|repository\/|filestore\/)/i.test(url)
+        && !options.qs?._action && !isRepositoryReadPost(url)))
+    let response: HttpClientResponse
+    if (changesRepository) sourceCache.clear()
+    try {
+      response = await this.send(url, options, snapshot)
+    } finally {
+      if (changesRepository) sourceCache.clear()
+    }
+    if (this.session.generation === snapshot.generation) {
+      this.session = this.snapshotFromResponse(this.session, response)
+    }
+    return response
+  }
+  private async send(
+    url: string,
+    options: RequestOptions,
+    snapshot: SessionSnapshot
+  ): Promise<HttpClientResponse> {
     this.needKeepalive = false
-    const headers = { ...this.commonHeaders, ...options.headers }
+    const headers: Record<string, string> = { ...this.commonHeaders, [CSRF_TOKEN_HEADER]: snapshot.csrfToken, ...options.headers }
     headers[SESSION_HEADER] = this.stateful
     if (!headers["Cookie"] && runningInNode)
-      headers["Cookie"] = this.ascookies()
+      headers["Cookie"] = snapshot.cookieHeader
 
     adtRequestNumber++
     const adtStartTime = new Date()
@@ -398,20 +497,16 @@ export class AdtHTTP {
       adtRequestNumber,
       url
     }
-    try {
-      if (this.getToken && !this.bearer) this.bearer = await this.getToken()
-      if (this.bearer) headers.Authorization = `bearer ${this.bearer}`
+    if (this.bearer) headers.Authorization = `bearer ${this.bearer}`
+    const execute = async () => {
+      if (this.authenticationPaused && url !== '/sap/public/bc/icf/logoff') throw adtException('The SAP session was explicitly logged out')
       const response = await this.httpclient.request(config)
-
-      this.updateCookies(response)
       if (response.status >= 400) throw fromException(response, config)
-      if (
-        this.csrfToken === FETCH_CSRF_TOKEN &&
-        isString(response.headers[CSRF_TOKEN_HEADER])
-      )
-        this.csrfToken = response.headers[CSRF_TOKEN_HEADER]
       this.logResponse(response, config)
       return response
+    }
+    try {
+      return await (this.isClone && !this.isStateful && this.statelessLimiter ? this.statelessLimiter.run(execute) : execute())
     } catch (error) {
       const exc = fromException(error, config)
       this.logResponse(exc, config)

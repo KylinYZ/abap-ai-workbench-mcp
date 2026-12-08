@@ -381,6 +381,8 @@ async function readGrepSource(h: AdtHTTP, candidate: GrepCandidate): Promise<str
     && !ddlsName.endsWith('/source/main')
     && !ddlsName.endsWith('/')
   const options = { method: 'GET' as const, headers: { Accept: 'text/plain' } }
+  return h.isClone ? readCachedSource(candidate.sourceUrl, load) : load()
+  async function load(): Promise<string> {
   let source = ''
   let fallback = false
   try {
@@ -400,6 +402,7 @@ async function readGrepSource(h: AdtHTTP, candidate: GrepCandidate): Promise<str
   // 元数据、HTML 登录页及其它 XML 不可算作已搜索源码，包括回退后的响应。
   if (ddls && source.trimStart().startsWith('<')) throw new Error('DDLS source text unavailable')
   return source
+  }
 }
 
 /** 行文本截断：去除行尾 CR 后限制回显长度（对超长源码行保持输出有界）。 */
@@ -505,9 +508,15 @@ async function searchCandidates(
   let totalMatches = 0
   let searchedObjects = 0
   let truncated = false
+  const waveSize = h.isClone ? 6 : 1
+  let wave: Array<SourceGrepObjectResult | undefined> = []
 
   for (let index = 0; index < candidates.length; index++) {
     const candidate = candidates[index]
+    if (index % waveSize === 0) {
+      wave = await Promise.all(candidates.slice(index, index + waveSize).map(item =>
+        item.sourceUrl ? grepSingleObject(h, item, regex, contextLines) : undefined))
+    }
 
     // 缺 URI 的枚举节点无法读取源码：记入 skipped 而不是静默丢弃
     if (!candidate.sourceUrl) {
@@ -515,7 +524,7 @@ async function searchCandidates(
       continue
     }
 
-    const result = await grepSingleObject(h, candidate, regex, contextLines)
+    const result = wave[index % waveSize]
     if (!result) {
       skipped.push({
         objectName: candidate.objectName,
@@ -711,3 +720,4 @@ export function createSourceGrepClient(h: AdtHTTP): SourceGrepClient {
     grepObjects: input => grepObjects(h, input)
   }
 }
+import { readCachedSource } from '../lib/sourceCache.js'

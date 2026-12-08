@@ -97,6 +97,17 @@ describe('getUsageExamples（候选采集 + 片段组合）', () => {
     expect(result.totalCallers).toBe(0);
   });
 
+  it('reports early stopping only after finding enough high-confidence production examples', async () => {
+    const cross = Array.from({ length: 10 }, (_, i) => ({ INCLUDE: `ZPROG_C${i}` }));
+    const sources = Object.fromEntries(cross.map(({ INCLUDE }) => [INCLUDE, "CALL FUNCTION 'ZTARGET'."]));
+    const result = await getUsageExamples({ ...depsWith(cross, sources), parallelReads: true },
+      { objectType: 'FUNC', objectName: 'ZTARGET', maxExamples: 2 });
+    expect(result.earlyStopped).toBe(true);
+    expect(result.totalCallers).toBeLessThan(10);
+    expect(result.examples).toHaveLength(2);
+    expect(result.examples.every(example => example.confidence === 'HIGH')).toBe(true);
+  });
+
   it('caps examples at maxExamples after ranking', async () => {
     const cross = Array.from({ length: 5 }, (_, i) => ({ INCLUDE: `ZPROG_C${i}` }));
     const sources: Record<string, string> = {};
@@ -105,6 +116,7 @@ describe('getUsageExamples（候选采集 + 片段组合）', () => {
     const result = await getUsageExamples(deps, { objectType: 'SUBMIT', objectName: 'ZTARGET', maxExamples: 3 });
     expect(result.totalCallers).toBe(5);
     expect(result.examples).toHaveLength(3);
+    expect(result.earlyStopped).toBeUndefined();
   });
 
   it('reports cross-table read failures as unsearched (redacted) and survives on the other source', async () => {

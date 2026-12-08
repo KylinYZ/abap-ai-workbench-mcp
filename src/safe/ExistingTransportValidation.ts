@@ -2,6 +2,7 @@ import type { TransportInfo, TransportRequest } from '../adt/index.js';
 import { backendDiagnostic, previewDiagnosticError } from './PreviewDiagnostics.js';
 import { assertTrkorrToken, quoteSqlToken } from './TransportRegistration.js';
 import { SafeAbapError } from './errors.js';
+import { mapReadOperations } from '../lib/readOperations.js';
 
 /** Existing-request validation only. This interface never creates or changes CTS records. */
 export interface ExistingTransportClient {
@@ -57,11 +58,12 @@ export async function validateExistingTransport(
   transportRequest: string,
   sapUser: string,
   allowedStatuses: readonly string[] = ['D', 'L', 'MODIFIABLE'],
-  assertPackage?: (packageName?: string) => unknown
+  assertPackage?: (packageName?: string) => unknown,
+  parallelReads = false
 ): Promise<ExistingTransportEvidence> {
   const compatibilityRequired = await validateAvailability(client, target, transportRequest, allowedStatuses, assertPackage);
   if (!compatibilityRequired) return { channel: 'ADT', transportRequest };
-  return readTaskEvidence(client, target, transportRequest, sapUser);
+  return readTaskEvidence(client, target, transportRequest, sapUser, parallelReads);
 }
 
 /** One package check for a ZIP batch. Query snapshots live only for this invocation. */
@@ -70,7 +72,8 @@ export async function validateExistingTransportBatch(
   targets: ExistingTransportTarget[],
   transportRequest: string,
   sapUser: string,
-  assertPackage: (packageName?: string) => unknown
+  assertPackage: (packageName?: string) => unknown,
+  parallelReads = false
 ): Promise<ExistingTransportEvidence[]> {
   if (!targets.length) return [];
   if (targets.some(target => target.checkUri !== targets[0].checkUri || target.packageName !== targets[0].packageName)) {
@@ -87,7 +90,7 @@ export async function validateExistingTransportBatch(
     }
   };
   const result: ExistingTransportEvidence[] = [];
-  for (const target of targets) result.push(await readTaskEvidence(queryClient, target, transportRequest, sapUser));
+  for (const target of targets) result.push(await readTaskEvidence(queryClient, target, transportRequest, sapUser, parallelReads));
   return result;
 }
 
@@ -225,7 +228,8 @@ async function readTaskEvidence(
   client: Pick<ExistingTransportClient, 'runQuery'>,
   target: ExistingTransportTarget,
   transportRequest: string,
-  sapUser: string
+  sapUser: string,
+  parallelReads = false
 ): Promise<ExistingTransportEvidence> {
   const r3trType = R3TR_TYPES[target.objectType];
   const packageName = String(target.packageName ?? '').trim().toUpperCase();
@@ -243,9 +247,17 @@ async function readTaskEvidence(
   const type = quoteSqlToken(r3trType);
   const name = quoteSqlToken(objectName);
   try {
-    const headerResult = await runner(
+    const readHeader = () => runner(
       `SELECT trkorr, strkorr, trstatus, trfunction, as4user FROM e070 WHERE trkorr = ${request} AND strkorr = ''`, 3, true
     );
+    const readDirectory = () => runner(
+      `SELECT pgmid, object, obj_name, devclass FROM tadir WHERE pgmid = 'R3TR' AND object = ${type} AND obj_name = ${name}`, 3, true
+    );
+    const readTasks = () => runner(
+      `SELECT trkorr, strkorr, trstatus, trfunction, as4user FROM e070 WHERE strkorr = ${request} AND as4user = ${quoteSqlToken(user)}`, 101, true
+    );
+    const wave = parallelReads ? await mapReadOperations([readHeader, readDirectory, readTasks], read => read(), true) : undefined;
+    const headerResult = wave ? wave[0] : await readHeader();
     const headers = headerResult.values;
     if (!headers || headers.length !== 1
       || column(headers[0], 'TRKORR') !== transportRequest
@@ -254,9 +266,7 @@ async function readTaskEvidence(
       || column(headers[0], 'TRFUNCTION') !== 'K') {
       throw evidenceMissing('EXACT_MODIFIABLE_WORKBENCH_REQUEST_REQUIRED');
     }
-    const directory = (await runner(
-      `SELECT pgmid, object, obj_name, devclass FROM tadir WHERE pgmid = 'R3TR' AND object = ${type} AND obj_name = ${name}`, 3, true
-    )).values;
+    const directory = (wave ? wave[1] : await readDirectory()).values;
     if (!directory || directory.length !== 1
       || column(directory[0], 'PGMID') !== 'R3TR'
       || column(directory[0], 'OBJECT') !== r3trType
@@ -264,9 +274,7 @@ async function readTaskEvidence(
       || column(directory[0], 'DEVCLASS') !== packageName) {
       throw evidenceMissing('EXACT_OBJECT_PACKAGE_MEMBERSHIP_REQUIRED');
     }
-    const tasks = (await runner(
-      `SELECT trkorr, strkorr, trstatus, trfunction, as4user FROM e070 WHERE strkorr = ${request} AND as4user = ${quoteSqlToken(user)}`, 101, true
-    )).values;
+    const tasks = (wave ? wave[2] : await readTasks()).values;
     if (!tasks || tasks.length >= 101) throw evidenceMissing('COMPLETE_CURRENT_USER_TASK_LIST_REQUIRED');
     const eligible = tasks.filter(row => column(row, 'STRKORR') === transportRequest
       && column(row, 'AS4USER') === user && column(row, 'TRSTATUS') === 'D' && column(row, 'TRFUNCTION') === 'S')
@@ -297,10 +305,11 @@ export async function revalidateExistingTransportTask(
   client: ExistingTransportClient,
   target: ExistingTransportTarget,
   evidence: ExistingTransportEvidence,
-  sapUser: string
+  sapUser: string,
+  parallelReads = false
 ): Promise<void> {
   if (evidence.channel !== 'CURRENT_USER_TASK') return;
-  const current = await readTaskEvidence(client, target, evidence.transportRequest, sapUser);
+  const current = await readTaskEvidence(client, target, evidence.transportRequest, sapUser, parallelReads);
   assertTransportEvidenceUnchanged(evidence, current);
 }
 
@@ -309,11 +318,12 @@ export async function verifyExistingTransportRegistration(
   client: ExistingTransportClient,
   target: ExistingTransportTarget,
   evidence: ExistingTransportEvidence,
-  sapUser: string
+  sapUser: string,
+  parallelReads = false
 ): Promise<void> {
   if (evidence.channel !== 'CURRENT_USER_TASK') return;
   try {
-    await revalidateExistingTransportTask(client, target, evidence, sapUser);
+    await revalidateExistingTransportTask(client, target, evidence, sapUser, parallelReads);
   } catch (error) {
     throw new SafeAbapError('TRANSPORT_REGISTRATION_UNKNOWN', 'transport-registration',
       `Source was written but registration under the validated current-user task could not be verified. ${GUIDANCE}`,

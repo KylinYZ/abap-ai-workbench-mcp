@@ -10,6 +10,16 @@ const guardrails = {
 };
 
 describe('request limits', () => {
+  it('forwards the explicit repository import batch activation mode', () => {
+    const args = { packageName: '$FIXTURE', activationMode: 'batch' };
+    expect(applyToolArgumentLimits('previewRepositoryObjectImport', args, guardrails)).toEqual(args);
+  });
+
+  it.each(['ba\u0000tch', 'x'.repeat(17)])('rejects an invalid activationMode %p', activationMode => {
+    expect(() => applyToolArgumentLimits('previewRepositoryObjectImport', { activationMode }, guardrails))
+      .toThrow('activationMode');
+  });
+
   it.each([
     ['tableContents', 'rowNumber', 200],
     ['runQuery', 'rowNumber', 200],

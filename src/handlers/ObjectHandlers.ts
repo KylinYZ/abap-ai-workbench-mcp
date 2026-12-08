@@ -1,6 +1,7 @@
 import { McpError, ErrorCode } from "../lib/McpErrorCompat.js";
 import { BaseHandler } from './BaseHandler.js';
 import type { ToolDefinition } from '../types/tools.js';
+import { isSessionExpiredError } from '../adt/index.js';
 import { ADTClient } from "../adt/index.js";
 import { readOnlyRawTool } from './rawToolMetadata.js';
 import { serializeJsonText } from '../lib/jsonResponse';
@@ -139,6 +140,7 @@ export class ObjectHandlers extends BaseHandler {
             this.trackRequest(startTime, false);
             const errorMessage = error.message || 'Unknown error';
             const detailedError = error.response?.data?.message || errorMessage;
+            if (isSessionExpiredError(error)) throw error;
             throw new McpError(
                 ErrorCode.InternalError,
                 `Failed to get object structure: ${detailedError}`
@@ -199,6 +201,7 @@ export class ObjectHandlers extends BaseHandler {
             this.trackRequest(startTime, false);
             const errorMessage = error.message || 'Unknown error';
             const detailedError = error.response?.data?.message || errorMessage;
+              if (isSessionExpiredError(error)) throw error;
             throw new McpError(
                 ErrorCode.InternalError,
                 `Failed to search objects: ${detailedError}`

@@ -24,6 +24,48 @@
  */
 
 import { RfcError } from '../rfc/errors.js';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+export class BasisReleaseCache {
+  private readonly file: string;
+
+  constructor(
+    target: { url: string; client: string; user: string },
+    private readonly directory = join(tmpdir(), 'abap-ai-workbench-basis'),
+    private readonly now = Date.now
+  ) {
+    const key = createHash('sha256').update(JSON.stringify([target.url, target.client, target.user])).digest('hex');
+    this.file = join(directory, `${key}.json`);
+  }
+
+  read(): { value: number; expiresAt: number } | undefined {
+    try {
+      const { value, expiresAt } = JSON.parse(readFileSync(this.file, 'utf8'));
+      const remaining = expiresAt - this.now();
+      if (Number.isInteger(value) && value >= 700 && value <= 999 && remaining > 0 && remaining <= BASIS_RELEASE_TTL_MS) {
+        return { value, expiresAt };
+      }
+    } catch {
+      return undefined;
+    }
+  }
+
+  write(value: number): { value: number; expiresAt: number } {
+    const entry = { value, expiresAt: this.now() + BASIS_RELEASE_TTL_MS };
+    try {
+      mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+      writeFileSync(this.file, JSON.stringify(entry), { mode: 0o600 });
+    } catch {
+      // Read-only hosts still retain the result in memory for the same TTL.
+    }
+    return entry;
+  }
+}
+
+const BASIS_RELEASE_TTL_MS = 2 * 60 * 60 * 1000;
 
 /** 不登记版本要求的工具的默认最低 BASIS release：即全部支持（7.00 起）。 */
 export const DEFAULT_MIN_BASIS_RELEASE = 700;

@@ -1,6 +1,6 @@
 import { AbapAdtServer } from '../index';
 import { buildStaticToolCatalog } from '../config/StaticToolCatalog';
-import type { ADTClient } from '../adt/index.js';
+import { AdtErrorException, type ADTClient } from '../adt/index.js';
 import { createGitBridgeTarget } from '../handlers/GitBridgeHandlers';
 import { sourceCache } from '../lib/sourceCache';
 import { RfcConnectionPool } from '../rfc/pool';
@@ -26,7 +26,9 @@ function configureServer(role: string, profile: string, overrides: NodeJS.Proces
     SAP_MCP_ALLOWED_NAMESPACES: 'Z,Y',
     ...overrides
   });
-  return new AbapAdtServer();
+  const server = new AbapAdtServer();
+  jest.spyOn(server as any, 'probeBasisRelease').mockResolvedValue(undefined);
+  return server;
 }
 
 describe('tool catalog integrity and raw advanced role policy', () => {
@@ -210,9 +212,9 @@ describe('tool catalog integrity and raw advanced role policy', () => {
       jest.spyOn(workflow.readResolver, 'resolve').mockResolvedValue(resolved);
       jest.spyOn(workflow.readClient, 'getObjectSource').mockResolvedValue('REPORT ztest.');
     }
-    jest.spyOn(workflow.client, 'transportInfo').mockResolvedValue({ DEVCLASS: 'ZPKG', TRANSPORTS: [{ TRKORR: 'DEVK900001' }] });
-    jest.spyOn(workflow.client, 'transportDetails').mockResolvedValue({ 'tm:status': 'D' });
-    jest.spyOn(workflow.client, 'syntaxCheck').mockResolvedValue([]);
+    jest.spyOn(workflow.readClient, 'transportInfo').mockResolvedValue({ DEVCLASS: 'ZPKG', TRANSPORTS: [{ TRKORR: 'DEVK900001' }] });
+    jest.spyOn(workflow.readClient, 'transportDetails').mockResolvedValue({ 'tm:status': 'D' });
+    jest.spyOn(workflow.readClient, 'syntaxCheck').mockResolvedValue([]);
     jest.spyOn(workflow.audit, 'append').mockResolvedValue(undefined);
     const write = jest.spyOn(workflow.client, 'setObjectSource').mockRejectedValue(new Error('Unexpected write'));
 
@@ -251,7 +253,7 @@ describe('tool catalog integrity and raw advanced role policy', () => {
       expect(workflow.readResolver === workflow.resolver).toBe(!useClone);
       expect(gate === server.executionGate).toBe(!useClone);
       expect(server.gateSelector('inspectAbapObject')).toBe(gate);
-      expect(server.gateSelector('previewAbapChange')).toBe(server.executionGate);
+      expect(server.gateSelector('previewAbapChange')).toBe(gate);
       const run = jest.spyOn(gate, 'run');
       const objectUrl = '/sap/bc/adt/programs/programs/ztest';
       const sourceUrl = `${objectUrl}/source/main`;
@@ -297,20 +299,205 @@ describe('tool catalog integrity and raw advanced role policy', () => {
     expect(pool.autoTickTimer).toBeUndefined();
   });
 
+  it('dispatches batch activation mode through the MCP preview and rejects malformed values before preview', async () => {
+    const server = configureServer('DEV', 'development-workbench') as any;
+    const preview = jest.spyOn(server.repositoryObjectImportHandlers.workflow, 'preview')
+      .mockResolvedValue({ activationMode: 'batch' });
+    const call = (activationMode: string) => server.executeToolRequest({
+      name: 'previewRepositoryObjectImport', arguments: { packageName: '$FIXTURE', activationMode }
+    });
+    try {
+      expect((await call('batch')).isError).not.toBe(true);
+      expect(preview).toHaveBeenCalledWith({ packageName: '$FIXTURE', activationMode: 'batch' });
+      for (const value of ['ba\u0000tch', 'x'.repeat(17)]) {
+        const result = await call(value);
+        expect(result.isError).toBe(true);
+        expect(JSON.parse(result.content[0].text)).toMatchObject({ code: 400, error: expect.stringContaining('activationMode') });
+      }
+      expect(preview).toHaveBeenCalledTimes(1);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('cools down failed RFC probes in memory and never persists failed results', async () => {
+    const previous = process.env.SAP_MCP_BASIS_RELEASE;
+    delete process.env.SAP_MCP_BASIS_RELEASE;
+    const server = configureServer('DEV', 'development') as any;
+    const start = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(start);
+    const probe = jest.mocked(server.probeBasisRelease);
+    const write = jest.spyOn(server.basisReleaseCache, 'write').mockReturnValue({ value: 751, expiresAt: start + 7_200_000 });
+    server.basisReleaseProbeResult = undefined;
+    try {
+      await expect(server.resolveBasisRelease()).resolves.toBeUndefined();
+      clock.mockReturnValue(start + 299_999);
+      expect(server.getConfiguredToolCatalog()).toHaveLength(211);
+      await expect(server.resolveBasisRelease()).resolves.toBeUndefined();
+      expect(probe).toHaveBeenCalledTimes(1);
+      expect(write).not.toHaveBeenCalled();
+      clock.mockReturnValue(start + 300_000);
+      probe.mockResolvedValueOnce(751);
+      await expect(server.resolveBasisRelease()).resolves.toBe(751);
+      expect(probe).toHaveBeenCalledTimes(2);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(write).toHaveBeenCalledWith(751);
+    } finally {
+      clock.mockRestore();
+      if (previous === undefined) delete process.env.SAP_MCP_BASIS_RELEASE;
+      else process.env.SAP_MCP_BASIS_RELEASE = previous;
+      await server.close();
+    }
+  });
+
+  it('serves a disk hit immediately and refreshes it once without probing from healthcheck', async () => {
+    const previous = process.env.SAP_MCP_BASIS_RELEASE;
+    delete process.env.SAP_MCP_BASIS_RELEASE;
+    const server = configureServer('DEV', 'legacy-full') as any;
+    const expiresAt = Date.now() + 60_000;
+    server.basisReleaseProbeResult = { value: 757, expiresAt, source: 'disk-cache' };
+    let finishProbe!: (release: number) => void;
+    const probe = jest.mocked(server.probeBasisRelease).mockReturnValue(new Promise(resolve => { finishProbe = resolve; }));
+    const write = jest.spyOn(server.basisReleaseCache, 'write').mockReturnValue({ value: 751, expiresAt });
+    try {
+      await expect(server.dispatchTool('healthcheck', {})).resolves.toMatchObject({ sapRelease: { basisRelease: 757, source: 'disk-cache' } });
+      expect(probe).not.toHaveBeenCalled();
+      process.env.SAP_MCP_BASIS_RELEASE = '753';
+      await expect(server.resolveBasisRelease()).resolves.toBe(753);
+      expect(probe).not.toHaveBeenCalled();
+      delete process.env.SAP_MCP_BASIS_RELEASE;
+      expect(server.getConfiguredToolCatalog().some((tool: { name: string }) => tool.name === 'rapGenGenerate')).toBe(true);
+      const refresh = server.basisReleaseProbe;
+      await expect(Promise.all([server.resolveBasisRelease(), server.resolveBasisRelease()])).resolves.toEqual([757, 757]);
+      expect(probe).toHaveBeenCalledTimes(1);
+      expect(write).not.toHaveBeenCalled();
+      finishProbe(751);
+      await expect(refresh).resolves.toBe(751);
+      await expect(server.dispatchTool('healthcheck', {})).resolves.toMatchObject({ sapRelease: { basisRelease: 751, source: 'rfc-probe' } });
+      expect(server.getConfiguredToolCatalog().some((tool: { name: string }) => tool.name === 'rapGenGenerate')).toBe(false);
+      expect(probe).toHaveBeenCalledTimes(1);
+      expect(write).toHaveBeenCalledWith(751);
+    } finally {
+      finishProbe(751);
+      if (previous === undefined) delete process.env.SAP_MCP_BASIS_RELEASE;
+      else process.env.SAP_MCP_BASIS_RELEASE = previous;
+      await server.close();
+    }
+  });
+
   it('keeps healthcheck local and shares an in-flight BASIS probe', async () => {
     const previous = process.env.SAP_MCP_BASIS_RELEASE;
     delete process.env.SAP_MCP_BASIS_RELEASE;
     try {
-      const server = configureServer('DEV', 'focused') as any;
-      const probe = jest.spyOn(server, 'probeBasisRelease').mockResolvedValue(751);
+      const server = configureServer('DEV', 'development') as any;
+      let finishProbe!: (release: number) => void;
+      const probe = jest.spyOn(server, 'probeBasisRelease').mockReturnValue(new Promise(resolve => { finishProbe = resolve; }));
+      server.basisReleaseProbeResult = undefined;
+      jest.spyOn(server.basisReleaseCache, 'write').mockReturnValue({ value: 751, expiresAt: Date.now() + 60_000 });
       await expect(server.dispatchTool('healthcheck', {})).resolves.toMatchObject({ sapRelease: { source: 'unresolved' } });
       expect(probe).not.toHaveBeenCalled();
-      await expect(Promise.all([server.resolveBasisRelease(), server.resolveBasisRelease()])).resolves.toEqual([751, 751]);
+      expect(server.getConfiguredToolCatalog()).toHaveLength(211);
+      const calls = Promise.all([server.resolveBasisRelease(), server.resolveBasisRelease()]);
       expect(probe).toHaveBeenCalledTimes(1);
-      await expect(server.dispatchTool('healthcheck', {})).resolves.toMatchObject({ sapRelease: { basisRelease: 751 } });
+      finishProbe(751);
+      await expect(calls).resolves.toEqual([751, 751]);
+      await expect(server.dispatchTool('healthcheck', {})).resolves.toMatchObject({ sapRelease: { basisRelease: 751, source: 'rfc-probe' } });
+      process.env.SAP_MCP_BASIS_RELEASE = '757';
+      await expect(server.dispatchTool('healthcheck', {})).resolves.toMatchObject({ sapRelease: { basisRelease: 757, source: 'configured-env' } });
+      await server.close();
     } finally {
       if (previous === undefined) delete process.env.SAP_MCP_BASIS_RELEASE;
       else process.env.SAP_MCP_BASIS_RELEASE = previous;
+    }
+  });
+
+  it.each([true, false])('binds the four preview workflows to the selected domain (stateless=%s)', async stateless => {
+    const server = configureServer('DEV', 'development-workbench', { SAP_MCP_STATELESS_READS: String(stateless) }) as any;
+    const primary = server.adtClient;
+    const reads = stateless ? primary.statelessClone : primary;
+    try {
+      const change = server.safeAbapHandlers.workflow;
+      const quality = server.safeQualityHandlers.workflow;
+      const imported = server.repositoryObjectImportHandlers.workflow;
+      expect(change.readClient).toBe(reads);
+      expect(change.readResolver.client).toBe(reads);
+      expect(quality.readClient).toBe(reads);
+      expect(quality.readResolver.client).toBe(reads);
+      expect(imported.reads).toBe(reads);
+      for (const tool of ['previewAbapChange', 'previewQualityCheck', 'previewRepositoryObjectImport', 'previewUi5Operation']) {
+        expect(server.gateSelector(tool)).toBe(server.readExecutionGate);
+      }
+      for (const tool of ['previewDebugOperation', 'previewDebugVariableChange', 'debuggerStackTrace',
+        'debuggerVariables', 'debuggerChildVariables', 'previewTransportCleanup', 'previewTransportRelease']) {
+        expect(server.gateSelector(tool)).toBe(server.executionGate);
+      }
+      expect(server.readExecutionGate === server.executionGate).toBe(!stateless);
+      const ui5 = server.ui5WriteHandlers.workflow;
+      jest.spyOn(ui5.deps.audit, 'append').mockResolvedValue(undefined);
+      const request = jest.spyOn(reads.httpClient, 'request').mockRejectedValue(AdtErrorException.create(404, {}, '', 'Not found'));
+      const writeRequest = stateless ? jest.spyOn(primary.httpClient, 'request').mockRejectedValue(new Error('wrong domain')) : undefined;
+      await expect(ui5.preview({ kind: 'create_app', appName: 'ZAPP', packageName: 'ZPKG' })).resolves.toMatchObject({ status: 'preview' });
+      expect(request).toHaveBeenCalledWith(expect.stringMatching(/filestore/), expect.objectContaining({ method: 'GET' }));
+      if (writeRequest) expect(writeRequest).not.toHaveBeenCalled();
+    } finally { await server.close(); }
+  });
+
+  it.each([true, false])('hands off release polling to the appropriate domain (stateless=%s)', async stateless => {
+    const server = configureServer('DEV', 'development-workbench', { SAP_MCP_STATELESS_READS: String(stateless) }) as any;
+    const primary = server.adtClient;
+    const reads = stateless ? primary.statelessClone : primary;
+    const handlers = server.safeTransportCreationHandlers;
+    const workflow = handlers.releaseWorkflow;
+    jest.spyOn(workflow.audit, 'append').mockResolvedValue(undefined);
+    const previewDetails = jest.spyOn(primary, 'transportDetails').mockResolvedValue({ 'tm:status': 'D', 'tm:owner': 'TEST_USER' });
+    const release = jest.spyOn(primary, 'transportRelease').mockResolvedValue([]);
+    const sleep = jest.spyOn(workflow, 'sleep').mockResolvedValue(undefined);
+    try {
+      const preview = await workflow.preview({ transportNumber: 'DEVK900001' });
+      let finish!: (value: unknown) => void;
+      const response = new Promise(resolve => { finish = resolve; });
+      let started!: () => void;
+      const polling = new Promise<void>(resolve => { started = resolve; });
+      const details = jest.spyOn(reads, 'transportDetails').mockImplementation(() => { started(); return response; });
+      const applying = handlers.releaseConfirmation.options.applyConfirmed(preview.plan.transportReleasePlanId, 'auto-config');
+      await polling;
+      let otherWrite = false;
+      const competing = server.executionGate.run(async () => { otherWrite = true; });
+      try {
+        expect(otherWrite).toBe(stateless);
+        expect(sleep).not.toHaveBeenCalled();
+      } finally { finish({ 'tm:status': 'R' }); }
+      await expect(applying).resolves.toMatchObject({ status: 'success' });
+      await competing;
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(details).toHaveBeenCalledTimes(stateless ? 1 : 2);
+      if (stateless) expect(previewDetails).toHaveBeenCalledTimes(1);
+    } finally { await server.close(); }
+  });
+
+  it('coalesces a burst of 64 MCP reads before the queue and reconnects only the read domain', async () => {
+    const server = configureServer('DEV', 'development-workbench', {
+      SAP_MCP_STATELESS_READS: 'true', SAP_MCP_MAX_READ_CONCURRENT_TOOLS: '1', SAP_MCP_MAX_QUEUED_TOOLS: '1'
+    }) as any;
+    const primary = server.adtClient;
+    const reads = primary.statelessClone;
+    const reconnect = jest.spyOn(reads, 'reconnect').mockResolvedValue(undefined);
+    const primaryReconnect = jest.spyOn(primary, 'reconnect').mockRejectedValue(new Error('wrong session'));
+    const gate = jest.spyOn(server.readExecutionGate, 'run');
+    const search = jest.spyOn(reads, 'searchObject').mockRejectedValueOnce(AdtErrorException.create(401, {}, '', 'Unauthorized'))
+      .mockResolvedValue([{ 'adtcore:name': 'ZTEST', 'adtcore:type': 'PROG/P', 'adtcore:uri': '/sap/bc/adt/programs/programs/ztest' }]);
+    try {
+      const request = { name: 'searchObject', arguments: { query: 'ZTEST' } };
+      const results = await Promise.all(Array.from({ length: 64 }, () => server.executeToolRequest(request)));
+      expect(results.filter(result => result.isError).slice(0, 1)).toEqual([]);
+      expect(gate).toHaveBeenCalledTimes(1);
+      expect(search).toHaveBeenCalledTimes(2);
+      expect(reconnect).toHaveBeenCalledTimes(1);
+      expect(primaryReconnect).not.toHaveBeenCalled();
+    } finally {
+      delete process.env.SAP_MCP_MAX_READ_CONCURRENT_TOOLS;
+      delete process.env.SAP_MCP_MAX_QUEUED_TOOLS;
+      await server.close();
     }
   });
 

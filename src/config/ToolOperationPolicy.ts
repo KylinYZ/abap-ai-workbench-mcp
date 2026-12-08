@@ -399,26 +399,24 @@ export const CLASSIFIED_TOOL_NAMES = new Set(CLASS_SETS.flatMap(([, names]) => [
  */
 export const CONTROLLED_WRITE_CHAIN_READONLY_TOOLS = new Set<string>([
   // SafeAbap 源码/对象创建链的 preview
-  'previewAbapChange', 'previewAbapObjectCreation',
+  'previewAbapObjectCreation',
   // 受控描述修改链的 preview（crud.set-description，确认层自持写槽同面）
   'previewDescriptionChange',
   // 调试受控链的 preview（执行体绑定写域调试会话）
   'previewDebugOperation', 'previewDebugVariableChange', 'debuggerStackTrace', 'debuggerVariables', 'debuggerChildVariables',
-  // 质量检查链的 preview（runQualityCheck 同链，已在豁免清单）
-  'previewQualityCheck',
   // 各受控链的 preview（apply/status 同集合，status 为本地读取挂哪侧都安全）
   ...CONTROLLED_ADVANCED_MUTATION_TOOL_NAMES,
   ...CONTROLLED_REPOSITORY_CREATION_TOOL_NAMES,
   ...CONTROLLED_MESSAGE_TEXT_TOOL_NAMES,
   ...CONTROLLED_TEXT_POOL_TOOL_NAMES,
-  ...CONTROLLED_UI5_WRITE_TOOL_NAMES,
+  ...[...CONTROLLED_UI5_WRITE_TOOL_NAMES].filter(name => name !== 'previewUi5Operation'),
   ...CONTROLLED_CLONE_TOOL_NAMES,
   ...CONTROLLED_TRANSPORT_CREATION_TOOL_NAMES,
   ...CONTROLLED_TRANSPORT_CLEANUP_TOOL_NAMES,
   ...CONTROLLED_TRANSPORT_RELEASE_TOOL_NAMES,
   ...CONTROLLED_RENAME_TOOL_NAMES,
   ...CONTROLLED_ACTIVATION_TOOL_NAMES,
-  ...CONTROLLED_REPOSITORY_IMPORT_TOOL_NAMES
+  ...[...CONTROLLED_REPOSITORY_IMPORT_TOOL_NAMES].filter(name => name !== 'previewRepositoryObjectImport')
 ]);
 
 export function toolOperationClass(toolName: string): ToolOperationClass | undefined {

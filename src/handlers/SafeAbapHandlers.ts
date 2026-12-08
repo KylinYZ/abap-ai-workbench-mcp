@@ -377,7 +377,7 @@ function renderChangePreview(preview: Record<string, unknown>): string {
   const object = plan?.object as Record<string, unknown> | undefined;
   const summary = plan?.diffSummary as Record<string, unknown> | undefined;
   const page = preview.diffPage as Record<string, unknown> | undefined;
-  const diff = String(page?.diff || preview.diff || '');
+  const diff = String(page?.diff || '');
   const fence = markdownFence(diff);
   return [
     '## ABAP 代码变更预览',

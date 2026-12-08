@@ -52,7 +52,7 @@ const STRICT_TOOL_FIELDS: Record<string, readonly string[]> = {
   applyRepositoryObjectCleanup: ['cleanupPlanId'],
   getRepositoryObjectCleanupStatus: ['cleanupPlanId'],
   // 受控对象导入链（deploy-zip/fileio.import-export）：ZIP 二选一 + 过滤器
-  previewRepositoryObjectImport: ['packageName', 'transportRequest', 'zipBase64', 'zipPath', 'nameFilter', 'typeFilter'],
+  previewRepositoryObjectImport: ['packageName', 'transportRequest', 'zipBase64', 'zipPath', 'nameFilter', 'typeFilter', 'activationMode'],
   applyRepositoryObjectImport: ['importPlanId'],
   getRepositoryObjectImportStatus: ['importPlanId'],
   previewDdicPropertyChange: ['operation'],
@@ -152,6 +152,7 @@ function assertAdvancedToolArgumentShape(toolName: string, argumentsValue: Argum
     // zipPath 是本地绝对路径（允许盘符/斜杠），限长+禁控制字符；zipBase64 的
     // 体积由全局 maxArgumentBytes 兜底，这里只做形态存在性交给工作流校验
     assertBoundedIdentifier(argumentsValue.zipPath, 'zipPath', 1024);
+    assertBoundedIdentifier(argumentsValue.activationMode, 'activationMode', 16);
     if (argumentsValue.typeFilter !== undefined) {
       assertBoundedStringArray(argumentsValue.typeFilter, 'typeFilter', 3, 8);
     }

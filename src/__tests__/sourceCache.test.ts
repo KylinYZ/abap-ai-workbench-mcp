@@ -1,4 +1,4 @@
-import { SourceCache } from '../lib/sourceCache';
+import { SourceCache, sourceCache } from '../lib/sourceCache';
 
 describe('SourceCache', () => {
   let now = 0;
@@ -45,5 +45,39 @@ describe('SourceCache', () => {
 
   it('supports explicit deletion', () => {
     const cache = createCache(); cache.set('/a', 'a'); cache.delete('/a'); expect(cache.has('/a')).toBe(false);
+  });
+
+  it('defaults to 256 entries', () => {
+    for (let index = 0; index <= 256; index++) sourceCache.set(`/object/${index}`, 'source');
+    expect(sourceCache.has('/object/0')).toBe(false);
+    expect(sourceCache.has('/object/1')).toBe(true);
+    sourceCache.clear();
+  });
+
+  it('evicts by UTF-8 bytes and accounts for replacements and deletions', () => {
+    const cache = createCache({ maxEntries: 10, maxTotalBytes: 7 });
+    cache.set('/a', '中');
+    cache.set('/b', '文');
+    cache.get('/a');
+    cache.set('/c', 'ab');
+    expect(cache.has('/b')).toBe(false);
+    expect(cache.set('/a', 'a')).toBe(true);
+    expect(cache.set('/d', '中文')).toBe(true);
+    expect(cache.has('/a')).toBe(true);
+    expect(cache.has('/c')).toBe(false);
+    expect(cache.set('/d', '中文ab')).toBe(false);
+    expect(cache.set('/e', '中文')).toBe(true);
+  });
+
+  it('rejects fills started before invalidation or reconfiguration', () => {
+    const before = sourceCache.generation;
+    sourceCache.delete('/a');
+    expect(sourceCache.set('/a', 'old', before)).toBe(false);
+    expect(sourceCache.set('/a', 'fresh')).toBe(true);
+    expect(sourceCache.get('/a')).toBe('fresh');
+    const beforeConfigure = sourceCache.generation;
+    sourceCache.configure({ maxEntries: 256, maxItemBytes: 100, ttlMs: 100 });
+    expect(sourceCache.set('/a', 'old', beforeConfigure)).toBe(false);
+    expect(sourceCache.get('/a')).toBeUndefined();
   });
 });

@@ -80,7 +80,8 @@ export type LoadGraphQueryRunner = TransportHistoryQueryRunner
  */
 export async function getLoadGraph(
   runQuery: LoadGraphQueryRunner,
-  input: { objectName: string; direction?: string }
+  input: { objectName: string; direction?: string },
+  parallelReads = false
 ): Promise<GetLoadGraphResult> {
   const capability = 'getLoadGraph'
   const objectName = validateLoadToken(input?.objectName, capability, 'objectName', 40)
@@ -93,8 +94,12 @@ export async function getLoadGraph(
     'source: D010INC, the compile-time load table. These are loads, not calls: what must be present for this to run, which is not the same as what it names.'
   ]
 
-  const down = direction === 'loaded_by' ? undefined : await loadDirection(runQuery, objectName, 'down', notes)
-  const up = direction === 'loads' ? undefined : await loadDirection(runQuery, objectName, 'up', notes)
+  const downNotes: string[] = []
+  const upNotes: string[] = []
+  const [down, up] = await readPair(
+    async () => direction === 'loaded_by' ? undefined : loadDirection(runQuery, objectName, 'down', downNotes),
+    async () => direction === 'loads' ? undefined : loadDirection(runQuery, objectName, 'up', upNotes), parallelReads)
+  notes.push(...downNotes, ...upNotes)
   const loads = down?.edges ?? []
   const loadedBy = up?.edges ?? []
 
@@ -120,11 +125,7 @@ async function loadDirection(
 ): Promise<{ edges: LoadGraphEdge[]; collection: LoadCollectionStatus }> {
   // 一个编译单元在表里的 master 形态：程序=本名、类池=填充名、函数组=SAPL<组>。
   // 一次查询覆盖三种形态，省掉调用方先判断对象类型。
-  const sql = direction === 'down'
-    ? `SELECT MASTER, INCLUDE, OBSOLETE_IN_VERSION FROM D010INC`
-      + ` WHERE MASTER LIKE ${quoteLoadToken(objectName + '%')} OR MASTER = ${quoteLoadToken('SAPL' + objectName)}`
-    : `SELECT MASTER, INCLUDE, OBSOLETE_IN_VERSION FROM D010INC`
-      + ` WHERE INCLUDE LIKE ${quoteLoadToken(objectName + '%')}`
+  const sql = `SELECT MASTER, INCLUDE, OBSOLETE_IN_VERSION FROM D010INC WHERE ${loadPredicate(objectName, direction)}`
 
   let rows: Record<string, unknown>[]
   try {
@@ -137,6 +138,17 @@ async function loadDirection(
     return { edges: [], collection: { status: 'failed', rowCount: 0, rowLimit: LOAD_ROW_LIMIT } }
   }
 
+  return parseLoadDirection(rows, objectName, direction, notes, rows.length >= LOAD_ROW_LIMIT)
+}
+
+export function loadPredicate(objectName: string, direction: 'down' | 'up'): string {
+  return direction === 'down'
+    ? `MASTER LIKE ${quoteLoadToken(objectName + '%')} OR MASTER = ${quoteLoadToken('SAPL' + objectName)}`
+    : `INCLUDE LIKE ${quoteLoadToken(objectName + '%')}`
+}
+
+function parseLoadDirection(rows: Record<string, unknown>[], objectName: string, direction: 'down' | 'up',
+  notes: string[], truncated: boolean): { edges: LoadGraphEdge[]; collection: LoadCollectionStatus } {
   const edges = new Map<string, LoadGraphEdge>()
   let rowsWithObjectPairs = false
   let invalidRowCount = 0
@@ -179,15 +191,40 @@ async function loadDirection(
       `${direction === 'down' ? 'loads' : 'loaded_by'}: ${rows.length} D010INC rows matched but all were containment or kernel machinery (no object-to-object dependency).`
     )
   }
-  if (rows.length >= LOAD_ROW_LIMIT) {
+  if (truncated) {
     notes.push(`D010INC result hit the ${LOAD_ROW_LIMIT}-row cap; narrow the query for a complete picture.`)
   }
   if (invalidRowCount) notes.push('Malformed D010INC rows were skipped; this read is incomplete.')
   return {
     edges: [...edges.values()],
-    collection: { status: rows.length >= LOAD_ROW_LIMIT ? 'truncated' : invalidRowCount ? 'partial' : 'ok',
+    collection: { status: truncated ? 'truncated' : invalidRowCount ? 'partial' : 'ok',
       rowCount: rows.length, rowLimit: LOAD_ROW_LIMIT, ...(invalidRowCount ? { invalidRowCount } : {}) }
   }
+}
+
+export async function getLoadGraphBatch(runQuery: LoadGraphQueryRunner, names: readonly string[],
+  direction: 'loads' | 'loaded_by'): Promise<Map<string, GetLoadGraphResult>> {
+  if (!names.length) return new Map()
+  const axis = direction === 'loads' ? 'down' : 'up'
+  const key = axis === 'down' ? 'MASTER' : 'INCLUDE'
+  const objects = names.map(name => validateLoadToken(name, 'getLoadGraphBatch', 'objectName', 40))
+  const predicates = objects.map(name => `(${loadPredicate(name, axis)})`)
+  const result = await runQuery(`SELECT MASTER, INCLUDE, OBSOLETE_IN_VERSION FROM D010INC WHERE ${predicates.join(' OR\n')}`, LOAD_ROW_LIMIT)
+  if (!Array.isArray(result?.values)) throw new Error('Missing D010INC row array')
+  const rows = result.values
+  return new Map(objects.map(objectName => {
+    const notes: string[] = []
+    const memberRows = rows.filter(row => {
+      if (!row || typeof row !== 'object') return true
+      const anchor = cellLoadText(row, key)
+      return !anchor || includeBelongsToName(anchor, objectName)
+    })
+    const item = parseLoadDirection(memberRows, objectName, axis, notes, rows.length >= LOAD_ROW_LIMIT)
+    const loads = axis === 'down' ? item.edges : []
+    const loadedBy = axis === 'up' ? item.edges : []
+    return [objectName, { objectName, direction, source: 'D010INC', loads, loadedBy,
+      loadsTotal: loads.length, loadedByTotal: loadedBy.length, notes, collection: { [direction]: item.collection } }]
+  }))
 }
 
 /** 对象名 token 校验（大写 A-Z 0-9 _ /，与传输历史 API 同口径）。 */
@@ -286,15 +323,18 @@ export function normalizeLoadName(include: string): LoadGraphNode | undefined {
 /** 处理器注入用的窄客户端接口。 */
 export interface LoadGraphClient {
   getLoadGraph(input: { objectName: string; direction?: string }): Promise<GetLoadGraphResult>
+  getLoadGraphBatch?(names: string[], direction: 'loads' | 'loaded_by'): Promise<Map<string, GetLoadGraphResult>>
 }
 
 /** 把 runQuery 通道绑定成处理器可注入的窄客户端（decode 固定 true；不重试）。 */
 export function createLoadGraphClient(client: {
   runQuery(sqlQuery: string, rowNumber?: number, decode?: boolean): Promise<{ values?: Record<string, unknown>[] }>
-}): LoadGraphClient {
+}, parallelReads = false): LoadGraphClient {
   const runner: LoadGraphQueryRunner = async (sql, rowLimit) =>
     await client.runQuery(sql, rowLimit, true)
   return {
-    getLoadGraph: input => getLoadGraph(runner, input)
+    getLoadGraph: input => getLoadGraph(runner, input, parallelReads),
+    getLoadGraphBatch: (names, direction) => getLoadGraphBatch(runner, names, direction)
   }
 }
+import { readPair } from '../lib/readOperations.js'

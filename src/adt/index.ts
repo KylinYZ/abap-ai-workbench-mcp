@@ -276,3 +276,7 @@ export * from "./api/tableTypeCreation"
 // AMDP 原生调试协议层（矩阵行 debug.amdp-adt 受控工作流的类型与函数入口）
 export * from "./api/amdpDebugger"
 export { createReportJobClient } from './ReportJobApi';
+export { cacheableReadRequest } from './AdtHTTP.js';
+export { createSourceFetcher, type SourceKind } from './ContextCompressionApi.js';
+export { isAdtNotFound } from './Ui5FilestoreApi.js';
+export { checkPackageBoundaries } from './BoundaryCheckApi.js';

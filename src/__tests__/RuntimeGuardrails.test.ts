@@ -5,7 +5,7 @@ describe('RuntimeGuardrails', () => {
     expect(RuntimeGuardrails.fromEnvironment({})).toEqual({
       adtTimeoutMs: 60_000,
       maxConcurrentTools: 1,
-      maxReadConcurrentTools: 2,
+      maxReadConcurrentTools: 6,
       maxQueuedTools: 50,
       queryDefaultRows: 200,
       queryMaxRows: 5_000,
@@ -13,8 +13,9 @@ describe('RuntimeGuardrails', () => {
       searchMaxResults: 500,
       maxArgumentBytes: 5_242_880,
       maxResponseBytes: 10_485_760,
-      sourceCacheMaxEntries: 20,
+      sourceCacheMaxEntries: 256,
       sourceCacheMaxItemBytes: 2_097_152,
+      sourceCacheMaxTotalBytes: 33_554_432,
       sourceCacheTtlMs: 900_000,
       changePlanMaxEntries: 100,
       rollbackFailedRetentionMs: 86_400_000,
@@ -26,7 +27,7 @@ describe('RuntimeGuardrails', () => {
     ['SAP_MCP_ADT_TIMEOUT_MS', '5000', 5_000],
     ['SAP_MCP_ADT_TIMEOUT_MS', '600000', 600_000],
     ['SAP_MCP_MAX_CONCURRENT_TOOLS', '1', 1],
-    ['SAP_MCP_MAX_READ_CONCURRENT_TOOLS', '8', 8],
+    ['SAP_MCP_MAX_READ_CONCURRENT_TOOLS', '12', 12],
     ['SAP_MCP_MAX_READ_CONCURRENT_TOOLS', '1', 1],
     ['SAP_MCP_MAX_QUEUED_TOOLS', '0', 0],
     ['SAP_MCP_SOURCE_CACHE_MAX_ENTRIES', '0', 0],
@@ -39,6 +40,11 @@ describe('RuntimeGuardrails', () => {
   it('rejects parallel writes on the stateful session', () => {
     expect(() => RuntimeGuardrails.fromEnvironment({ SAP_MCP_MAX_CONCURRENT_TOOLS: '2' }))
       .toThrow('SAP_MCP_MAX_CONCURRENT_TOOLS');
+  });
+
+  it('rejects a stateless concurrency cap above twelve', () => {
+    expect(() => RuntimeGuardrails.fromEnvironment({ SAP_MCP_MAX_READ_CONCURRENT_TOOLS: '13' }))
+      .toThrow('SAP_MCP_MAX_READ_CONCURRENT_TOOLS');
   });
 
   it.each(['abc', '1.5', 'Infinity', '0', '-1'])('rejects invalid integer %s', value => {

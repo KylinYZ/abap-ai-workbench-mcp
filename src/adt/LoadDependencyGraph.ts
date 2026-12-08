@@ -22,7 +22,7 @@ function bound(value: unknown, fallback: number, max: number): number {
   return value;
 }
 
-/** Serial, bounded composition of existing D010INC reads. No new SQL/ADT protocol. */
+/** Bounded breadth-first collection, using one D010INC query per frontier chunk. */
 export async function buildLoadDependencyGraph(client: LoadGraphClient, input: LoadDependencyInput) {
   const name = typeof input?.objectName === 'string' ? input.objectName.trim().toUpperCase() : '';
   const type = typeof input?.objectType === 'string' ? input.objectType.trim().toUpperCase() : '';
@@ -56,19 +56,34 @@ export async function buildLoadDependencyGraph(client: LoadGraphClient, input: L
     if (!types.includes(raw.objectType) || raw.objectName.length < 1 || raw.objectName.length > 40 || !namePattern.test(raw.objectName)) return;
     return { id: `${raw.objectType}:${raw.objectName}`, name: raw.objectName, type: raw.objectType };
   };
+  const frontierResponses = new Map<string, Awaited<ReturnType<LoadGraphClient['getLoadGraph']>> | undefined>();
 
   for (let cursor = 0; cursor < queue.length; cursor++) {
     const current = queue[cursor];
     const node = nodes.get(current.id)!;
     const stopReason = current.depth >= maxDepth ? 'depth-limit'
       : direction === 'loaded_by' && node.type === 'FUGR' ? 'unsupported-fugr-reverse'
-      : queryCount >= maxQueries ? 'query-limit' : undefined;
+      : queryCount >= maxQueries && !frontierResponses.has(node.id) ? 'query-limit' : undefined;
     if (stopReason) { unexpanded.push({ nodeId: current.id, reason: stopReason }); continue; }
-    queryCount++;
     let response;
     try {
-      // Deliberately await each read; no Promise.all or retry on failure.
-      response = await client.getLoadGraph({ objectName: node.name, direction });
+      if (client.getLoadGraphBatch) {
+        if (!frontierResponses.has(node.id)) {
+          const frontier = queue.slice(cursor).filter(item => item.depth === current.depth)
+            .map(item => nodes.get(item.id)!).filter(item => direction === 'loads' || item.type !== 'FUGR').slice(0, 12);
+          queryCount++;
+          const names = [...new Set(frontier.map(item => item.name))];
+          const batch = await (names.length === 1
+            ? client.getLoadGraph({ objectName: names[0], direction }).then(result => new Map([[names[0], result]]))
+            : client.getLoadGraphBatch(names, direction)).catch(() => undefined);
+          for (const item of frontier) frontierResponses.set(item.id, batch?.get(item.name));
+        }
+        response = frontierResponses.get(node.id);
+        if (!response) throw new Error('D010INC frontier read failed');
+      } else {
+        queryCount++;
+        response = await client.getLoadGraph({ objectName: node.name, direction });
+      }
     } catch {
       reads.push({ nodeId: current.id, status: 'failed' });
       issues.push({ nodeId: current.id, reason: 'read-failed' });
@@ -124,7 +139,7 @@ export async function buildLoadDependencyGraph(client: LoadGraphClient, input: L
       nodeLimitReached, edgeLimitReached, reads, issues, unexpanded
     },
     notes: [
-      'D010INC LOADS edges only, not CALLS or all dependency types. Sequential reads are not an atomic SAP snapshot.',
+      'D010INC LOADS edges only, not CALLS or all dependency types. The collected reads do not form an atomic SAP snapshot.',
       'Root identity is caller-supplied and existence is not verified. Empty data does not prove no SAP impact.',
       'Impact completeness refers only to the collected graph. Always inspect collection status and unexpanded nodes.',
       'Reverse FUGR expansion is not supported by the existing INCLUDE-prefix reader and is reported as unexpanded.'

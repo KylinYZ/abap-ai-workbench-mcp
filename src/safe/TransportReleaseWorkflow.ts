@@ -65,7 +65,11 @@ export class TransportReleaseWorkflow {
     private readonly plans: TransportReleasePlanStore,
     private readonly audit: TransportReleaseAuditSink,
     /** 可注入等待函数，测试用立即 resolve 获得确定性；生产为真实 sleep */
-    private readonly sleep: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms))
+    private readonly sleep: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms)),
+    private readonly execution?: {
+      release: TransportReleaseClient['transportRelease'];
+      readback: TransportReleaseClient['transportDetails'];
+    }
   ) {}
 
   /**
@@ -190,7 +194,7 @@ export class TransportReleaseWorkflow {
     // 单次标准释放调用：目标请求号由 plan 冻结；强制变体不在受控面
     let reports: TransportReleaseReport[];
     try {
-      reports = await this.client.transportRelease(payload.transportNumber);
+      reports = await (this.execution ? this.execution.release(payload.transportNumber) : this.client.transportRelease(payload.transportNumber));
     } catch (error) {
       // 释放调用异常：远端结果未知（超时/中断都可能导致释放作业已启动），
       // 按 UNKNOWN_OUTCOME 保守处理并停止，绝不自动重试。
@@ -218,10 +222,11 @@ export class TransportReleaseWorkflow {
     // 生效验证：轮询只读读回，status 变 R 才算释放生效
     let readbackStatus = '';
     for (let attempt = 0; attempt < READBACK_POLL_ATTEMPTS; attempt++) {
-      await this.sleep(READBACK_POLL_INTERVAL_MS);
+      if (attempt > 0) await this.sleep(READBACK_POLL_INTERVAL_MS);
       try {
+        const request = await (this.execution ? this.execution.readback(payload.transportNumber) : this.client.transportDetails(payload.transportNumber));
         readbackStatus = String(
-          (await this.client.transportDetails(payload.transportNumber))?.['tm:status'] || ''
+          request?.['tm:status'] || ''
         ).trim().toUpperCase();
       } catch {
         // 读回瞬时不稳定不立即判死：释放作业期间偶发读失败，继续下一轮
