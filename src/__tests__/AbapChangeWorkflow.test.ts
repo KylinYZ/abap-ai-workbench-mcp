@@ -44,6 +44,7 @@ function harness(options: {
   syntaxMessages?: SyntaxCheckResult[];
   initialSource?: string;
   now?: () => number;
+  releaseResolver?: () => Promise<number | undefined>;
 } = {}) {
   let source = options.initialSource ?? 'REPORT ztest.';
   const calls: string[] = [];
@@ -96,7 +97,7 @@ function harness(options: {
   const auditEvents: unknown[] = [];
   const audit: AuditSink = { append: jest.fn(async event => { auditEvents.push(event); }) };
   const plans = new ChangePlanStore(900_000, options.now ?? (() => 1_000), () => 'plan-1');
-  const workflow = new AbapChangeWorkflow(client, resolver, policy(), plans, audit);
+  const workflow = new AbapChangeWorkflow(client, resolver, policy(), plans, audit, undefined, undefined, options.releaseResolver);
   return { workflow, client, plans, calls, auditEvents, getSource: () => source, setSource: (value: string) => { source = value; } };
 }
 
@@ -104,18 +105,101 @@ describe('AbapChangeWorkflow', () => {
   beforeEach(() => sourceCache.clear());
   afterEach(() => sourceCache.clear());
 
-  function compatibilityHarness() {
-    const test = harness();
+  function compatibilityHarness(basisRelease?: number) {
+    const releaseResolver = jest.fn(async () => basisRelease);
+    const test = harness({ releaseResolver });
     const evidence = transportEvidenceFixture();
+    const query = evidence.query.getMockImplementation()!;
+    evidence.query.mockImplementation(async sql => {
+      const result = await query(sql);
+      if (/FROM e071/.test(sql)) {
+        result.values = result.values?.filter(row => sql.includes(`pgmid = '${row.PGMID}'`) && sql.includes(`object = '${row.OBJECT}'`));
+      }
+      return result;
+    });
     test.client.runQuery = evidence.query;
     jest.mocked(test.client.transportInfo).mockRejectedValue(new Error('No URI-Mapping defined for URI'));
     jest.mocked(test.client.transportDetails).mockRejectedValue(new Error('No URI-Mapping defined for URI'));
-    return { ...test, evidence };
+    return { ...test, evidence, releaseResolver };
   }
 
   const compatibilityInput = {
     objectType: 'PROGRAM', objectName: 'ZTEST', newSource: 'REPORT ztest.\nWRITE / test.', transportRequest: 'DEVK900001'
   };
+
+  it('proves a 751 LIMU lock at preview, apply revalidation and post-write readback using the resolved main source', async () => {
+    const test = compatibilityHarness(751);
+    test.evidence.registration.PGMID = 'LIMU';
+    test.evidence.registration.OBJECT = 'REPS';
+    const preview = await test.workflow.preview({ ...compatibilityInput }) as any;
+    expect(preview.transportValidation).toMatchObject({ task: 'DEVK900002', registrationKind: 'LIMU_REPS' });
+    expect(test.client.setObjectSource).not.toHaveBeenCalled();
+    const applied = await test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'auto-config' }) as any;
+    expect(applied.plan).toMatchObject({ status: 'APPLIED', transportValidation: {
+      task: 'DEVK900002', registrationKind: 'LIMU_REPS', registrationReadback: 'CURRENT_USER_TASK_PROVEN'
+    } });
+    expect(test.releaseResolver).toHaveBeenCalledTimes(3);
+    expect(test.evidence.query).toHaveBeenCalledTimes(15);
+    expect(test.client.setObjectSource).toHaveBeenCalledTimes(1);
+    for (const [sql] of test.evidence.query.mock.calls) {
+      expect(sql.length).toBeLessThan(255);
+      expect(sql).not.toMatch(/[\r\n]|\bOR\b|\bIN\s*\(/i);
+    }
+  });
+
+  it.each(['task', 'kind', 'lock', 'release', 'other-task'])('blocks 751 %s drift before locking or writing', async change => {
+    const test = compatibilityHarness(751);
+    test.evidence.registration.PGMID = 'LIMU';
+    test.evidence.registration.OBJECT = 'REPS';
+    await test.workflow.preview(compatibilityInput);
+    if (change === 'task') {
+      test.evidence.task.TRKORR = 'DEVK900003';
+      test.evidence.registration.TRKORR = 'DEVK900003';
+    } else if (change === 'kind') {
+      test.evidence.registration.PGMID = 'R3TR';
+      test.evidence.registration.OBJECT = 'PROG';
+    } else if (change === 'lock') test.evidence.registration.LOCKFLAG = '';
+    else if (change === 'release') test.releaseResolver.mockResolvedValue(757);
+    else {
+      const query = test.evidence.query.getMockImplementation()!;
+      test.evidence.query.mockImplementation(async sql => {
+        const result = await query(sql);
+        if (/FROM e071/.test(sql) && /pgmid = 'R3TR'/.test(sql)) {
+          result.values = [{ ...test.evidence.registration, PGMID: 'R3TR', OBJECT: 'PROG', TRKORR: 'DEVK900099' }];
+        }
+        return result;
+      });
+    }
+    await expect(test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'auto-config' }))
+      .rejects.toMatchObject({ code: ['task', 'kind'].includes(change) ? 'STATE_DRIFT' : 'TRANSPORT_INVALID' });
+    expect(test.client.lock).not.toHaveBeenCalled();
+    expect(test.client.setObjectSource).not.toHaveBeenCalled();
+  });
+
+  it.each(['task', 'kind', 'lock', 'release'])('retains written source as OUTCOME_UNKNOWN after 751 %s readback drift', async change => {
+    const test = compatibilityHarness(751);
+    test.evidence.registration.PGMID = 'LIMU';
+    test.evidence.registration.OBJECT = 'REPS';
+    await test.workflow.preview(compatibilityInput);
+    jest.mocked(test.client.setObjectSource).mockImplementationOnce(async (_url, source) => {
+      test.setSource(source);
+      if (change === 'task') {
+        test.evidence.task.TRKORR = 'DEVK900003';
+        test.evidence.registration.TRKORR = 'DEVK900003';
+      } else if (change === 'kind') {
+        test.evidence.registration.PGMID = 'R3TR';
+        test.evidence.registration.OBJECT = 'PROG';
+      } else if (change === 'release') test.releaseResolver.mockResolvedValue(undefined);
+      else test.evidence.registration.LOCKFLAG = '';
+    });
+    await expect(test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'auto-config' }))
+      .rejects.toMatchObject({ code: 'TRANSPORT_REGISTRATION_UNKNOWN', details: { plan: { status: 'OUTCOME_UNKNOWN' } } });
+    expect(test.client.setObjectSource).toHaveBeenCalledTimes(1);
+    expect(test.getSource()).toBe(compatibilityInput.newSource);
+    expect(test.workflow.status('plan-1').rollbackAttempted).not.toBe(true);
+    await expect(test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'auto-config' }))
+      .rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
+  });
 
   it('freezes current-user CTS scope and independently proves task registration after source readback', async () => {
     const test = compatibilityHarness();

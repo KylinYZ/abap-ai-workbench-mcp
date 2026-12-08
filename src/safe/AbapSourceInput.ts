@@ -63,17 +63,28 @@ export function assertSourceBounds(source: string): void {
   }
 }
 
-export function replaceSource(original: string, replacement: SourceReplacement): string {
+export function replaceSource(original: string, replacement: SourceReplacement, matchSourceLineEndings = false): string {
   if (sourceHash(original) !== replacement.baselineHash.toLowerCase()) {
     throw new SafeAbapError('SOURCE_DRIFT', 'source-input', 'The replacement baselineHash differs from the current SAP source. Inspect the source again.');
   }
-  const offset = original.indexOf(replacement.oldText);
-  if (offset < 0) throw invalid('replacement.oldText was not found in the selected source resource.');
+  let { oldText, newText } = replacement;
+  let offset = original.indexOf(oldText);
+  if (offset < 0 && matchSourceLineEndings && /\r?\n/.test(oldText)) {
+    const usesCrlf = original.includes('\r\n');
+    const usesLf = /(?<!\r)\n/.test(original);
+    if (usesCrlf !== usesLf && !/\r(?!\n)/.test(original)) {
+      const lineEnding = usesCrlf ? '\r\n' : '\n';
+      oldText = oldText.replace(/\r?\n/g, lineEnding);
+      newText = newText.replace(/\r?\n/g, lineEnding);
+      offset = original.indexOf(oldText);
+    }
+  }
+  if (offset < 0) throw invalid('replacement.oldText was not found in the selected source resource. Copy the exact fragment, including whitespace, from the current source.');
   // Include overlapping matches, which are also ambiguous.
-  if (original.indexOf(replacement.oldText, offset + 1) >= 0) {
+  if (original.indexOf(oldText, offset + 1) >= 0) {
     throw invalid('replacement.oldText matches multiple locations. Provide a unique exact fragment.');
   }
-  const target = original.slice(0, offset) + replacement.newText + original.slice(offset + replacement.oldText.length);
+  const target = original.slice(0, offset) + newText + original.slice(offset + oldText.length);
   assertSourceBounds(target);
   return target;
 }

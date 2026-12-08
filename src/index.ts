@@ -824,7 +824,8 @@ export class AbapAdtServer extends Server {
       changePlans,
       auditLogger,
       readClient,
-      readObjectResolver
+      readObjectResolver,
+      knownBasisRelease
     );
     const creationWorkflow = new AbapObjectCreationWorkflow(
       this.adtClient,

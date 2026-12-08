@@ -95,6 +95,27 @@ describe('ABAP source input', () => {
     expect(replaceSource(original, { ...replacement, newText: '' })).toBe('REPORT ztest.\r\n');
   });
 
+  it.each(['\r\n', '\n'])('aligns mismatched replacement fragments with the source line endings %#', eol => {
+    const callerEol = eol === '\n' ? '\r\n' : '\n';
+    const original = ['REPORT ztest.', 'WRITE / old.', 'WRITE / tail.'].join(eol);
+    const replacement = {
+      baselineHash: sourceHash(original),
+      oldText: ['REPORT ztest.', 'WRITE / old.'].join(callerEol),
+      newText: ['REPORT ztest.', 'WRITE / new.'].join(callerEol)
+    };
+    expect(() => replaceSource(original, replacement)).toThrow('not found');
+    expect(replaceSource(original, replacement, true)).toBe(['REPORT ztest.', 'WRITE / new.', 'WRITE / tail.'].join(eol));
+  });
+
+  it.each([
+    ['a\r\nb\r\na\r\nb', 'multiple locations'],
+    ['a\r\nb\nc', 'not found']
+  ])('rejects ambiguous fallback matches and mixed line endings %#', (original, error) => {
+    expect(() => replaceSource(original, {
+      baselineHash: sourceHash(original), oldText: 'a\nb', newText: 'c\nd'
+    }, true)).toThrow(error);
+  });
+
   const windowsTest = process.platform === 'win32' ? it : it.skip;
   windowsTest.each(['NUL', 'CON.txt', 'AUX', 'COM1.abap', 'LPT9', 'COM¹.txt', 'file.abap:stream', 'trailing.'])('rejects Windows device/stream/ambiguous segment %s', name => {
     expect(() => validateSourceInput({ newSourcePath: path.join(tmpdir(), name) })).toThrow('absolute local');

@@ -71,7 +71,8 @@ export class AbapChangeWorkflow {
     private readonly plans: ChangePlanStore,
     private readonly audit: AuditSink,
     private readonly readClient: SafeAdtClient = client,
-    private readonly readResolver: AbapObjectResolver = resolver
+    private readonly readResolver: AbapObjectResolver = resolver,
+    private readonly releaseResolver?: () => Promise<number | undefined>
   ) {}
 
   async inspect(
@@ -144,7 +145,8 @@ export class AbapChangeWorkflow {
       ? input.newSource
       : input.newSourcePath !== undefined
         ? await readSourceFile(input.newSourcePath)
-        : replaceSource(originalSource, input.replacement as NonNullable<PreviewChangeInput['replacement']>);
+        : replaceSource(originalSource, input.replacement as NonNullable<PreviewChangeInput['replacement']>,
+          await this.releaseResolver?.() === 751);
     const targetHash = sourceHash(targetSource);
     if (originalHash === targetHash) {
       throw new SafeAbapError('VERIFY_FAILED', 'preview', 'The proposed source is identical to the current SAP source.');
@@ -310,7 +312,8 @@ export class AbapChangeWorkflow {
           objectType: plan.object.objectType,
           packageName: plan.object.packageName,
           checkUri: plan.object.sourceUrl,
-          exists: true
+          exists: true,
+          basisRelease: await this.releaseResolver?.()
         }, transportValidation, this.policy.sapUser, this.readClient !== this.client);
       } catch (error) {
         // Source is already written. An unproven CTS outcome must not cause another write.
@@ -457,7 +460,8 @@ export class AbapChangeWorkflow {
       objectType: object.objectType,
       packageName: object.packageName,
       checkUri: object.sourceUrl,
-      exists: true
+      exists: true,
+      basisRelease: await this.releaseResolver?.()
     }, transportRequest, this.policy.sapUser, ['D', 'L', 'MODIFIABLE'],
     packageName => this.policy.assertTransportablePackage(packageName), this.readClient !== this.client);
   }

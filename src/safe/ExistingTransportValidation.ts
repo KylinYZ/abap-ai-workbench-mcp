@@ -23,12 +23,14 @@ export interface ExistingTransportTarget {
   packageName?: string;
   checkUri: string;
   exists: boolean;
+  basisRelease?: number;
 }
 
 export interface ExistingTransportEvidence {
   channel: 'ADT' | 'CURRENT_USER_TASK';
   transportRequest: string;
   task?: string;
+  registrationKind?: 'LIMU_REPS';
   registrationReadback?: 'CURRENT_USER_TASK_PROVEN';
 }
 
@@ -37,7 +39,8 @@ export function assertTransportEvidenceUnchanged(
   current: ExistingTransportEvidence
 ): void {
   if (previous && (previous.channel !== current.channel
-    || previous.task !== current.task || previous.transportRequest !== current.transportRequest)) {
+    || previous.task !== current.task || previous.transportRequest !== current.transportRequest
+    || previous.registrationKind !== current.registrationKind)) {
     throw new SafeAbapError('STATE_DRIFT', 'CTS_VALIDATION',
       'The transport validation channel or current-user task changed since preview. Create a fresh preview.');
   }
@@ -61,7 +64,7 @@ export async function validateExistingTransport(
   assertPackage?: (packageName?: string) => unknown,
   parallelReads = false
 ): Promise<ExistingTransportEvidence> {
-  const compatibilityRequired = await validateAvailability(client, target, transportRequest, allowedStatuses, assertPackage);
+  const compatibilityRequired = await validateAvailability(client, target, transportRequest, sapUser, allowedStatuses, assertPackage);
   if (!compatibilityRequired) return { channel: 'ADT', transportRequest };
   return readTaskEvidence(client, target, transportRequest, sapUser, parallelReads);
 }
@@ -79,7 +82,7 @@ export async function validateExistingTransportBatch(
   if (targets.some(target => target.checkUri !== targets[0].checkUri || target.packageName !== targets[0].packageName)) {
     throw evidenceMissing('ONE_EXACT_PACKAGE_REFERENCE_REQUIRED');
   }
-  const compatibilityRequired = await validateAvailability(client, targets[0], transportRequest, ['D'], assertPackage);
+  const compatibilityRequired = await validateAvailability(client, targets[0], transportRequest, sapUser, ['D'], assertPackage);
   if (!compatibilityRequired) return targets.map(() => ({ channel: 'ADT', transportRequest }));
   if (!client.runQuery) throw evidenceMissing('READ_ONLY_SQL_UNAVAILABLE');
   const snapshot = new Map<string, Promise<TransportQueryResult>>();
@@ -98,6 +101,7 @@ async function validateAvailability(
   client: ExistingTransportClient,
   target: ExistingTransportTarget,
   transportRequest: string,
+  sapUser: string,
   allowedStatuses: readonly string[],
   assertPackage?: (packageName?: string) => unknown
 ): Promise<boolean> {
@@ -154,6 +158,12 @@ async function validateAvailability(
     }
     const requestType = String((details as unknown as Record<string, unknown>)?.['tm:type'] ?? '').trim().toUpperCase();
     if (compatibilityRequired && requestType && requestType !== 'K') {
+      const suppliedTaskOwner = requestType === 'S' && number === transportRequest
+        ? String(details['tm:owner'] ?? '').trim().toUpperCase() : '';
+      if (compatibilityRequired && suppliedTaskOwner === sapUser.trim().toUpperCase()) {
+        throw new SafeAbapError('TRANSPORT_INVALID', 'CTS_VALIDATION',
+          `Transport ${transportRequest} is your task. Supply its parent workbench request number from SE09/SE10.`);
+      }
       throw new SafeAbapError('TRANSPORT_INVALID', 'CTS_DETAILS', 'SAP did not return a workbench request.');
     }
     const status = String(details?.['tm:status'] ?? '').trim().toUpperCase();
@@ -246,9 +256,12 @@ async function readTaskEvidence(
   const request = quoteSqlToken(assertTrkorrToken(transportRequest));
   const type = quoteSqlToken(r3trType);
   const name = quoteSqlToken(objectName);
+  const legacyProgram = target.basisRelease === 751 && r3trType === 'PROG'
+    && target.checkUri.toLowerCase() === `/sap/bc/adt/programs/programs/${encodeURIComponent(objectName.toLowerCase())}/source/main`;
+  if (legacyProgram && objectName.length > 40) throw evidenceMissing('EXACT_PROGRAM_MAIN_SOURCE_REQUIRED');
   try {
     const readHeader = () => runner(
-      `SELECT trkorr, strkorr, trstatus, trfunction, as4user FROM e070 WHERE trkorr = ${request} AND strkorr = ''`, 3, true
+      `SELECT trkorr, strkorr, trstatus, trfunction, as4user FROM e070 WHERE trkorr = ${request}${legacyProgram ? '' : " AND strkorr = ''"}`, 3, true
     );
     const readDirectory = () => runner(
       `SELECT pgmid, object, obj_name, devclass FROM tadir WHERE pgmid = 'R3TR' AND object = ${type} AND obj_name = ${name}`, 3, true
@@ -259,6 +272,23 @@ async function readTaskEvidence(
     const wave = parallelReads ? await mapReadOperations([readHeader, readDirectory, readTasks], read => read(), true) : undefined;
     const headerResult = wave ? wave[0] : await readHeader();
     const headers = headerResult.values;
+    const parentRequest = headers?.length === 1 ? column(headers[0], 'STRKORR') : undefined;
+    if (legacyProgram && headers?.length === 1 && column(headers[0], 'TRKORR') === transportRequest
+      && column(headers[0], 'TRSTATUS') === 'D' && column(headers[0], 'TRFUNCTION') === 'S'
+      && column(headers[0], 'AS4USER') === user && parentRequest !== transportRequest
+      && parentRequest && /^[A-Z0-9]{10}$/.test(parentRequest)) {
+      const parentResult = await runner(
+        `SELECT trkorr, strkorr, trstatus, trfunction FROM e070 WHERE trkorr = ${quoteSqlToken(parentRequest)} AND strkorr = ''`, 3, true
+      );
+      const parents = parentResult.values;
+      if (parents?.length === 1 && column(parents[0], 'TRKORR') === parentRequest
+        && initialColumn(parentResult, parents[0], 'STRKORR') === ''
+        && column(parents[0], 'TRSTATUS') === 'D' && column(parents[0], 'TRFUNCTION') === 'K') {
+        throw new SafeAbapError('TRANSPORT_INVALID', 'CTS_VALIDATION',
+          `Transport ${transportRequest} is your task under workbench request ${parentRequest}. Supply the parent request number and create a fresh preview.`,
+          { compatibilityEvidence: { channel: 'CURRENT_USER_TASK', reason: 'TASK_NUMBER_SUPPLIED', transportRequest: parentRequest, task: transportRequest } });
+      }
+    }
     if (!headers || headers.length !== 1
       || column(headers[0], 'TRKORR') !== transportRequest
       || initialColumn(headerResult, headers[0], 'STRKORR') !== ''
@@ -281,20 +311,37 @@ async function readTaskEvidence(
       .map(row => column(row, 'TRKORR'))
       .filter((value): value is string => value !== undefined && /^[A-Z0-9]{10}$/.test(value) && value !== transportRequest);
     if (!eligible.length) throw evidenceMissing('MODIFIABLE_CURRENT_USER_WORKBENCH_TASK_REQUIRED');
-    const entryResult = await runner(
-      `SELECT trkorr, pgmid, object, obj_name, objfunc, lockflag FROM e071 WHERE trkorr IN (${eligible.map(quoteSqlToken).join(', ')}) AND pgmid = 'R3TR' AND object = ${type} AND obj_name = ${name} AND objfunc = '' AND lockflag = 'X'`, 101, true
-    );
-    const entries = entryResult.values;
-    if (!entries || entries.length >= 101) throw evidenceMissing('COMPLETE_EXACT_TASK_REGISTRATION_REQUIRED');
+    const entryResults: TransportQueryResult[] = [];
+    if (legacyProgram) {
+      entryResults.push(await runner(
+        `SELECT trkorr, pgmid, object, obj_name, objfunc, lockflag FROM e071 WHERE pgmid = 'R3TR' AND object = 'PROG' AND obj_name = ${name} AND objfunc = '' AND lockflag = 'X'`, 101, true
+      ));
+      entryResults.push(await runner(
+        `SELECT trkorr, pgmid, object, obj_name, objfunc, lockflag FROM e071 WHERE pgmid = 'LIMU' AND object = 'REPS' AND obj_name = ${name} AND objfunc = '' AND lockflag = 'X'`, 101, true
+      ));
+    } else {
+      entryResults.push(await runner(
+        `SELECT trkorr, pgmid, object, obj_name, objfunc, lockflag FROM e071 WHERE trkorr IN (${eligible.map(quoteSqlToken).join(', ')}) AND pgmid = 'R3TR' AND object = ${type} AND obj_name = ${name} AND objfunc = '' AND lockflag = 'X'`, 101, true
+      ));
+    }
+    if (entryResults.some(result => !result.values || result.values.length >= 101)) {
+      throw evidenceMissing('COMPLETE_EXACT_TASK_REGISTRATION_REQUIRED');
+    }
+    const entries = entryResults.flatMap((result, index) => result.values!.map(row => ({ row, result, limu: legacyProgram && index === 1 })));
     // Historical neutral rows survive object deletion. Only a live X lock is evidence.
-    const registered = entries.filter(row => eligible.includes(column(row, 'TRKORR') ?? '')
-      && column(row, 'PGMID') === 'R3TR' && column(row, 'OBJECT') === r3trType
-      && column(row, 'OBJ_NAME') === objectName && initialColumn(entryResult, row, 'OBJFUNC') === '' && column(row, 'LOCKFLAG') === 'X');
-    const taskNumbers = new Set(registered.map(row => column(row, 'TRKORR')));
+    const registered = entries.filter(({ row, result, limu }) => {
+      const objectFunction = initialColumn(result, row, 'OBJFUNC');
+      return eligible.includes(column(row, 'TRKORR') ?? '')
+        && column(row, 'PGMID') === (limu ? 'LIMU' : 'R3TR') && column(row, 'OBJECT') === (limu ? 'REPS' : r3trType)
+        && column(row, 'OBJ_NAME') === objectName && column(row, 'LOCKFLAG') === 'X'
+        && (objectFunction === '' || (limu && objectFunction === undefined));
+    });
+    const taskNumbers = new Set(registered.map(({ row }) => column(row, 'TRKORR')));
     if (registered.length !== entries.length || taskNumbers.size !== 1) {
       throw evidenceMissing('UNIQUE_NONDELETION_LOCKED_OBJECT_IN_CURRENT_USER_TASK_REQUIRED');
     }
-    return { channel: 'CURRENT_USER_TASK', transportRequest, task: [...taskNumbers][0] };
+    return { channel: 'CURRENT_USER_TASK', transportRequest, task: [...taskNumbers][0],
+      ...(registered.every(({ row }) => column(row, 'PGMID') === 'LIMU') ? { registrationKind: 'LIMU_REPS' as const } : {}) };
   } catch (error) {
     if (error instanceof SafeAbapError) throw error;
     throw evidenceMissing('READ_ONLY_EVIDENCE_QUERY_FAILED', backendDiagnostic(error));

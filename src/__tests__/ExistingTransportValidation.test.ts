@@ -255,6 +255,187 @@ describe('existing-request compatibility evidence', () => {
   });
 });
 
+describe('7.51 existing program main-source locks', () => {
+  function legacyHarness() {
+    const test = harness();
+    const candidate = { ...target, basisRelease: 751 };
+    const r3tr: Record<string, unknown>[] = [];
+    const limu: Record<string, unknown>[] = [{ ...test.registration, PGMID: 'LIMU', OBJECT: 'REPS' }];
+    const query = test.query.getMockImplementation()!;
+    test.query.mockImplementation(async sql => {
+      const result = await query(sql);
+      if (/FROM e071/.test(sql)) result.values = /pgmid = 'LIMU'/.test(sql) ? limu : r3tr;
+      return result;
+    });
+    return { ...test, candidate, r3tr, limu,
+      validate: () => validateExistingTransport(test.client, candidate, 'DEVK900001', 'DEVEL') };
+  }
+
+  it.each(['PROGRAM', 'PROG'])('accepts the resolved main-source identity for %s and pins LIMU evidence through all checks', async objectType => {
+    const test = legacyHarness();
+    test.candidate.objectType = objectType;
+    const evidence = await test.validate();
+    expect(evidence).toEqual({ channel: 'CURRENT_USER_TASK', transportRequest: 'DEVK900001', task: 'DEVK900002', registrationKind: 'LIMU_REPS' });
+    await revalidateExistingTransportTask(test.client, test.candidate, evidence, 'DEVEL');
+    await verifyExistingTransportRegistration(test.client, test.candidate, evidence, 'DEVEL');
+    expect(test.query).toHaveBeenCalledTimes(15);
+    for (const [sql] of test.query.mock.calls) {
+      expect(sql.length).toBeLessThan(255);
+      expect(sql).not.toMatch(/[\r\n]|\bOR\b|\bIN\s*\(/i);
+    }
+    const registrationSql = test.query.mock.calls.filter(([sql]) => /FROM e071/.test(sql)).map(([sql]) => sql);
+    expect(registrationSql[0]).toContain("pgmid = 'R3TR' AND object = 'PROG'");
+    expect(registrationSql[1]).toContain("pgmid = 'LIMU' AND object = 'REPS'");
+    expect(registrationSql.every(sql => !/WHERE trkorr/.test(sql))).toBe(true);
+  });
+
+  it('keeps the queries short with a full current-user task list and a maximum-length program name', async () => {
+    const test = legacyHarness();
+    const name = `Z${'A'.repeat(39)}`;
+    test.candidate.objectName = name;
+    test.candidate.checkUri = `/sap/bc/adt/programs/programs/${name.toLowerCase()}/source/main`;
+    test.directory.OBJ_NAME = name;
+    test.limu[0].OBJ_NAME = name;
+    const query = test.query.getMockImplementation()!;
+    test.query.mockImplementation(async sql => {
+      const result = await query(sql);
+      if (/FROM e070 WHERE strkorr/.test(sql)) {
+        result.values = Array.from({ length: 100 }, (_, index) => ({ ...test.task, TRKORR: `DEVK${String(900002 + index)}` }));
+      }
+      return result;
+    });
+    await expect(test.validate()).resolves.toMatchObject({ task: 'DEVK900002' });
+    expect(test.query.mock.calls.every(([sql]) => sql.length < 255 && !/\bIN\s*\(/i.test(sql))).toBe(true);
+  });
+
+  it('accepts R3TR and matching dual registrations under the same task', async () => {
+    const test = legacyHarness();
+    test.r3tr.push({ ...test.registration });
+    await expect(test.validate()).resolves.toEqual({ channel: 'CURRENT_USER_TASK', transportRequest: 'DEVK900001', task: 'DEVK900002' });
+    test.limu.length = 0;
+    await expect(test.validate()).resolves.toMatchObject({ task: 'DEVK900002' });
+  });
+
+  it.each([undefined, 750, 752, 757])('keeps release %s on the R3TR path', async basisRelease => {
+    const test = legacyHarness();
+    await expect(validateExistingTransport(test.client, { ...test.candidate, basisRelease }, 'DEVK900001', 'DEVEL'))
+      .rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
+    expect(test.query.mock.calls.some(([sql]) => /pgmid = 'LIMU'/.test(sql))).toBe(false);
+  });
+
+  it.each([
+    { objectType: 'INCLUDE' }, { objectType: 'CLASS' }, { objectType: 'FUNCTION_MODULE' },
+    { exists: false }, { checkUri: '/sap/bc/adt/programs/programs/other/source/main' },
+    { checkUri: '/sap/bc/adt/programs/programs/ztest' },
+    { checkUri: '/sap/bc/adt/programs/programs/ztest/source/other' }
+  ])('requires an existing exact program main source %#', async changes => {
+    const test = legacyHarness();
+    await expect(validateExistingTransport(test.client, { ...test.candidate, ...changes }, 'DEVK900001', 'DEVEL'))
+      .rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
+    expect(test.query.mock.calls.some(([sql]) => /pgmid = 'LIMU'/.test(sql))).toBe(false);
+  });
+
+  it.each([
+    ['PGMID', 'R3TR'], ['OBJECT', 'PROG'], ['OBJ_NAME', 'ZOTHER'], ['OBJFUNC', 'D'],
+    ['LOCKFLAG', ''], ['LOCKFLAG', undefined], ['TRKORR', 'DEVK900001'], ['TRKORR', 'DEVK900099']
+  ])('rejects incomplete or conflicting LIMU %s=%s', async (field, value) => {
+    const test = legacyHarness();
+    test.limu[0][field] = value;
+    await expect(test.validate()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
+  });
+
+  it.each([null, undefined])('uses the exact blank OBJFUNC predicate for sparse 751 LIMU results (%s)', async value => {
+    const test = legacyHarness();
+    test.limu[0].OBJFUNC = value;
+    const query = test.query.getMockImplementation()!;
+    test.query.mockImplementation(async sql => {
+      const result = await query(sql);
+      if (/pgmid = 'LIMU'/.test(sql)) result.columns = result.columns?.filter(field => field.name !== 'OBJFUNC');
+      return result;
+    });
+    await expect(test.validate()).resolves.toMatchObject({ channel: 'CURRENT_USER_TASK', registrationKind: 'LIMU_REPS' });
+    expect(test.query.mock.calls.find(([sql]) => /pgmid = 'LIMU'/.test(sql))?.[0]).toContain("AND objfunc = '' AND lockflag = 'X'");
+  });
+
+  it.each(['r3tr', 'limu'] as const)('rejects an active %s lock under another task, owner, or request', async kind => {
+    const test = legacyHarness();
+    test[kind].push({ ...test.registration, TRKORR: 'DEVK900099',
+      PGMID: kind === 'limu' ? 'LIMU' : 'R3TR', OBJECT: kind === 'limu' ? 'REPS' : 'PROG' });
+    await expect(test.validate()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
+  });
+
+  it('rejects dual registrations split across eligible current-user tasks', async () => {
+    const test = legacyHarness();
+    test.r3tr.push({ ...test.registration, TRKORR: 'DEVK900003' });
+    const query = test.query.getMockImplementation()!;
+    test.query.mockImplementation(async sql => {
+      const result = await query(sql);
+      if (/FROM e070 WHERE strkorr/.test(sql)) result.values!.push({ ...test.task, TRKORR: 'DEVK900003' });
+      return result;
+    });
+    await expect(test.validate()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
+  });
+
+  it.each(['empty', 'unclassified', 'other-user', 'released'])('fails closed for %s tasks or requests', async change => {
+    const test = legacyHarness();
+    if (change === 'empty') test.limu.length = 0;
+    if (change === 'unclassified') test.task.TRFUNCTION = 'X';
+    if (change === 'other-user') test.task.AS4USER = 'OTHER';
+    if (change === 'released') test.task.TRSTATUS = 'R';
+    await expect(test.validate()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
+  });
+
+  it.each(['missing', 'truncated', 'failure'])('fails closed when a global query is %s', async change => {
+    const test = legacyHarness();
+    const query = test.query.getMockImplementation()!;
+    test.query.mockImplementation(async sql => {
+      const result = await query(sql);
+      if (/pgmid = 'R3TR'/.test(sql) && /FROM e071/.test(sql)) {
+        if (change === 'failure') throw new Error('query failed');
+        result.values = change === 'missing' ? undefined : Array.from({ length: 101 }, () => ({ ...test.registration }));
+      }
+      return result;
+    });
+    await expect(test.validate()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
+  });
+
+  it('rejects registration-kind drift before writing and marks post-write drift unknown', async () => {
+    const test = legacyHarness();
+    const evidence = await test.validate();
+    test.r3tr.push({ ...test.registration });
+    test.limu.length = 0;
+    await expect(revalidateExistingTransportTask(test.client, test.candidate, evidence, 'DEVEL'))
+      .rejects.toMatchObject({ code: 'STATE_DRIFT' });
+    await expect(verifyExistingTransportRegistration(test.client, test.candidate, evidence, 'DEVEL'))
+      .rejects.toMatchObject({ code: 'TRANSPORT_REGISTRATION_UNKNOWN' });
+  });
+
+  it('diagnoses a supplied task only after independently proving its parent request', async () => {
+    const test = legacyHarness();
+    const query = test.query.getMockImplementation()!;
+    test.query.mockImplementation(async sql => /FROM e070 WHERE trkorr = 'DEVK900002'/.test(sql)
+      ? { columns: [], values: [{ ...test.task }] } : query(sql));
+    await expect(validateExistingTransport(test.client, test.candidate, 'DEVK900002', 'DEVEL'))
+      .rejects.toMatchObject({ code: 'TRANSPORT_INVALID', message: expect.stringContaining('Supply the parent request number'),
+        details: { compatibilityEvidence: { reason: 'TASK_NUMBER_SUPPLIED', transportRequest: 'DEVK900001', task: 'DEVK900002' } } });
+  });
+
+  it.each(['unknown-parent', 'other-owner', 'released-parent'])('avoids a parent-request suggestion with %s', async change => {
+    const test = legacyHarness();
+    if (change === 'other-owner') test.task.AS4USER = 'OTHER';
+    if (change === 'released-parent') test.header.TRSTATUS = 'R';
+    const query = test.query.getMockImplementation()!;
+    test.query.mockImplementation(async sql => {
+      if (/FROM e070 WHERE trkorr = 'DEVK900002'/.test(sql)) return { columns: [], values: [{ ...test.task }] };
+      if (change === 'unknown-parent' && /FROM e070 WHERE trkorr/.test(sql)) return { values: [] };
+      return query(sql);
+    });
+    const error = await validateExistingTransport(test.client, test.candidate, 'DEVK900002', 'DEVEL').catch(error => error);
+    expect(error).toMatchObject({ code: 'TRANSPORT_INVALID' });
+    expect(error.message).not.toContain('Supply the parent request number');
+  });
+});
+
 describe.each(['single', 'batch'] as const)('ED1 request tree %s validation', mode => {
   function treeHarness(xml = TARGET_WORKBENCH_TREE_XML) {
     const test = harness();
