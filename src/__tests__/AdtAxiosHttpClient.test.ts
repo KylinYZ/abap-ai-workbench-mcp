@@ -283,3 +283,93 @@ describe('ADT session probes', () => {
     expect(request).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('ADT session compatibility over HTTP', () => {
+  const discovery = '/sap/bc/adt/core/discovery'
+  const logoff = '/sap/public/bc/icf/logoff'
+  let server: Server
+  let adt: AdtHTTP
+  let headStatus: number
+  let getStatus: number
+  let requests: { method: string | undefined; url: URL; cookie: string | undefined }[]
+  const sessionEvent = jest.fn()
+  const getToken = jest.fn(async () => 'fixture-bearer')
+
+  beforeEach(async () => {
+    headStatus = 400
+    getStatus = 200
+    requests = []
+    sessionEvent.mockClear()
+    getToken.mockClear()
+    server = createServer((request, result) => {
+      const url = new URL(request.url!, 'http://localhost')
+      requests.push({ method: request.method, url, cookie: request.headers.cookie })
+      if (url.pathname === logoff) {
+        result.writeHead(403, { 'x-csrf-token': 'Required' }).end('Forbidden')
+      } else if (url.pathname === discovery) {
+        result.writeHead(request.method === 'HEAD' ? headStatus : getStatus, {
+          'x-csrf-token': 'local-csrf', 'Set-Cookie': 'SAP_SESSIONID_TEST_200=local-session; Path=/'
+        }).end()
+      } else {
+        result.writeHead(404).end()
+      }
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    adt = new AdtHTTP(`http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      'developer', getToken, '200', 'EN', { sessionEventCallback: sessionEvent })
+  })
+
+  afterEach(async () => {
+    adt.close()
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+  })
+
+  function probes() {
+    return requests.map(({ method, url }) => `${method} ${url.pathname}`)
+  }
+
+  test('uses GET after HEAD 400 and reuses the working probe for keepalive, drop and login', async () => {
+    await adt.login()
+    expect(adt.csrfToken).toBe('local-csrf')
+    expect(adt.ascookies()).toContain('SAP_SESSIONID_TEST_200=local-session')
+    await adt['keep_session']()
+    await adt['keep_session']()
+    await adt.dropSession()
+    expect(adt.loggedin).toBe(false)
+    await adt.login()
+    expect(probes()).toEqual([`HEAD ${discovery}`, ...Array(4).fill(`GET ${discovery}`)])
+    expect(sessionEvent).toHaveBeenCalledWith({ type: 'keepalive-success' })
+  })
+
+  test.each([401, 403])('fails immediately on HEAD %i', async status => {
+    headStatus = status
+    await expect(adt.login()).rejects.toBeDefined()
+    expect(probes()).toEqual([`HEAD ${discovery}`])
+    expect(adt.loggedin).toBe(false)
+  })
+
+  test('fails on GET 400 without probing the compatibility graph', async () => {
+    getStatus = 400
+    await expect(adt.login()).rejects.toBeDefined()
+    expect(probes()).toEqual([`HEAD ${discovery}`, `GET ${discovery}`])
+    expect(adt.loggedin).toBe(false)
+  })
+
+  test.each(['logout', 'pauseAuthentication'] as const)('keeps local session paused after remote %s returns 403', async operation => {
+    await adt.login()
+    await expect(adt[operation]()).rejects.toMatchObject({ status: 403 })
+    const logoffRequest = requests.at(-1)!
+    expect(logoffRequest.url.pathname).toBe(logoff)
+    expect(logoffRequest.url.searchParams.getAll('sap-client')).toEqual(['200'])
+    expect(logoffRequest.cookie).toContain('SAP_SESSIONID_TEST_200=local-session')
+    expect(adt.loggedin).toBe(false)
+    expect(adt.csrfToken.toLowerCase()).toBe('fetch')
+    expect(adt.ascookies()).toBe('')
+    if (operation === 'logout') expect(sessionEvent).toHaveBeenCalledWith({ type: 'logout' })
+    await expect(adt.request(discovery)).rejects.toThrow('explicitly logged out')
+    expect(requests.at(-1)).toBe(logoffRequest)
+    await adt.login()
+    expect(getToken).toHaveBeenCalledTimes(2)
+    expect(adt.loggedin).toBe(true)
+  })
+})

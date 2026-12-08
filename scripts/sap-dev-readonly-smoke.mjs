@@ -1,8 +1,11 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
-const programSourceUrl = '/sap/bc/adt/programs/programs/zcodex_mcp_test/source/main';
-const includeSourceUrl = '/sap/bc/adt/programs/includes/zcodex_mcp_test_i01/source/main';
+const programName = (process.env.SAP_SMOKE_PROGRAM || 'ZCODEX_MCP_TEST').trim().toUpperCase();
+const secondObjectOverride = process.env.SAP_SMOKE_SECOND_OBJECT?.trim().toUpperCase();
+const secondObjectName = secondObjectOverride || 'ZCODEX_MCP_TEST_I01';
+const searchQuery = process.env.SAP_SMOKE_SEARCH_QUERY || 'ZCODEX*';
+const allowedTools = new Set(['searchObject', 'tableContents', 'getObjectSource']);
 
 const childEnvironment = Object.fromEntries(
   Object.entries(process.env).filter(([, value]) => typeof value === 'string')
@@ -13,6 +16,7 @@ Object.assign(childEnvironment, {
   SAP_MCP_ADT_TIMEOUT_MS: '60000',
   SAP_MCP_MAX_CONCURRENT_TOOLS: '1',
   SAP_MCP_MAX_QUEUED_TOOLS: '1',
+  SAP_MCP_STATELESS_READS: 'true',
   SAP_MCP_QUERY_DEFAULT_ROWS: '5',
   SAP_MCP_QUERY_MAX_ROWS: '5000',
   SAP_MCP_SEARCH_DEFAULT_RESULTS: '3',
@@ -24,14 +28,21 @@ Object.assign(childEnvironment, {
   SAP_MCP_LOG_LEVEL: 'warn'
 });
 
-const client = new Client({ name: 'sap-dev-readonly-smoke', version: '1.0.0' });
-const transport = new StdioClientTransport({
-  command: process.execPath,
-  args: ['./dist/index.js'],
-  cwd: process.cwd(),
-  env: childEnvironment,
-  stderr: 'pipe'
-});
+delete childEnvironment.SAP_MCP_MAX_READ_CONCURRENT_TOOLS;
+
+function runtime(env) {
+  const client = new Client({ name: 'sap-dev-readonly-smoke', version: '1.0.0' });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ['./dist/index.js'],
+    cwd: process.cwd(),
+    env,
+    stderr: 'pipe'
+  });
+  return { client, transport };
+}
+
+const { client, transport } = runtime(childEnvironment);
 
 const results = [];
 const verifyTtl = process.argv.includes('--verify-ttl');
@@ -57,10 +68,9 @@ function parsedPayload(result) {
   }
 }
 
-async function callReadOnlyTool(name, args) {
-  const allowed = new Set(['searchObject', 'tableContents', 'getObjectSource']);
-  if (!allowed.has(name)) throw new Error(`Tool '${name}' is outside the read-only smoke-test allowlist.`);
-  return client.callTool({ name, arguments: args });
+async function callReadOnlyTool(name, args, readClient = client) {
+  if (!allowedTools.has(name)) throw new Error(`Tool '${name}' is outside the read-only smoke-test allowlist.`);
+  return readClient.callTool({ name, arguments: args });
 }
 
 async function testArgumentLimits() {
@@ -72,14 +82,14 @@ async function testArgumentLimits() {
   const queryText = textPayload(queryResult);
   record('query hard limit', queryResult.isError === true && queryText.includes('rowNumber') && queryText.includes('5000'), 'rowNumber=5001 is rejected before SAP execution');
 
-  const searchResult = await callReadOnlyTool('searchObject', { query: 'ZCODEX*', max: 6 });
+  const searchResult = await callReadOnlyTool('searchObject', { query: searchQuery, max: 6 });
   const searchText = textPayload(searchResult);
   record('search hard limit', searchResult.isError === true && searchText.includes('max') && searchText.includes('5'), 'max=6 is rejected before SAP execution');
 
-  const defaultSearch = await callReadOnlyTool('searchObject', { query: 'ZCODEX*' });
+  const defaultSearch = await callReadOnlyTool('searchObject', { query: searchQuery });
   const defaultSearchPayload = parsedPayload(defaultSearch);
   const searchCount = Array.isArray(defaultSearchPayload.results) ? defaultSearchPayload.results.length : -1;
-  record('search default limit', defaultSearch.isError !== true && searchCount <= 3, `returned=${searchCount}, configuredDefault=3`);
+  record('search default limit', defaultSearch.isError !== true && searchCount >= 0 && searchCount <= 3, `returned=${searchCount}, configuredDefault=3`);
 
   const requestedRows = [1, 2, 5, 10];
   const queryCounts = [];
@@ -90,10 +100,10 @@ async function testArgumentLimits() {
       decode: true
     });
     const queryPayload = parsedPayload(queryResult);
-    queryCounts.push(Array.isArray(queryPayload.result?.values) ? queryPayload.result.values.length : -1);
+    queryCounts.push(queryResult.isError !== true && Array.isArray(queryPayload.result?.values) ? queryPayload.result.values.length : -1);
   }
-  const sapReturnsLookaheadRow = queryCounts.every((count, index) => count === requestedRows[index] + 1);
-  record('query limit forwarded to SAP', sapReturnsLookaheadRow, `requested=${requestedRows.join(',')}, returned=${queryCounts.join(',')} (SAP ADT lookahead row)`);
+  const exactRowCounts = queryCounts.every((count, index) => count === requestedRows[index]);
+  record('query row limit', exactRowCounts, `requested=${requestedRows.join(',')}, returned=${queryCounts.join(',')}`);
 
   const defaultQuery = await callReadOnlyTool('tableContents', {
     ddicEntityName: 'TSTC',
@@ -101,7 +111,27 @@ async function testArgumentLimits() {
   });
   const defaultQueryPayload = parsedPayload(defaultQuery);
   const defaultQueryCount = Array.isArray(defaultQueryPayload.result?.values) ? defaultQueryPayload.result.values.length : -1;
-  record('query default limit', defaultQuery.isError !== true && defaultQueryCount === 6, `returned=${defaultQueryCount}, configuredDefault=5 plus SAP ADT lookahead row`);
+  record('query default limit', defaultQuery.isError !== true && defaultQueryCount === 5, `returned=${defaultQueryCount}, configuredDefault=5`);
+}
+
+async function searchObjects(query, objType) {
+  const result = await callReadOnlyTool('searchObject', { query, objType, max: 5 });
+  const { results } = parsedPayload(result);
+  if (result.isError || !Array.isArray(results)) throw new Error(`Object search failed for '${query}'.`);
+  return results;
+}
+
+function sourceUrl(object) {
+  const uri = String(object['adtcore:uri'] || '').split(/[?#]/, 1)[0].replace(/\/+$/, '');
+  if (!/^\/sap\/bc\/adt\/(?:programs\/(?:programs|includes)|oo\/(?:classes|interfaces))\/[^/]+(?:\/source\/main)?$/i.test(uri)) {
+    return undefined;
+  }
+  return /\/source\/main$/i.test(uri) ? uri : `${uri}/source/main`;
+}
+
+async function findNamedSource(name, objType) {
+  const objects = await searchObjects(name, objType);
+  return objects.filter(object => object['adtcore:name']?.toUpperCase() === name).map(sourceUrl).find(Boolean);
 }
 
 async function getSourcePage(url, startLine) {
@@ -114,14 +144,49 @@ async function getSourcePage(url, startLine) {
   return parsedPayload(result);
 }
 
+async function readCacheableSource(url) {
+  try {
+    const page = await getSourcePage(url, 1);
+    if (page.sourceOrigin === 'sap' && (await getSourcePage(url, 1)).sourceOrigin === 'cache') return page;
+  } catch {}
+}
+
+async function readSecondSource(programUrl) {
+  const explicitUrl = process.env.SAP_SMOKE_SECOND_SOURCE_URL?.trim();
+  const namedUrl = explicitUrl || await findNamedSource(secondObjectName);
+  const seen = new Set([programUrl.toLowerCase()]);
+  if (namedUrl && !seen.has(namedUrl.toLowerCase())) {
+    seen.add(namedUrl.toLowerCase());
+    if (explicitUrl || secondObjectOverride) return getSourcePage(namedUrl, 1);
+    const page = await readCacheableSource(namedUrl);
+    if (page) return page;
+  }
+  if (explicitUrl || secondObjectOverride) {
+    throw new Error('The configured second source must resolve to a different object from the program.');
+  }
+
+  for (const [query, objType] of [[searchQuery], ['Z*', 'PROG'], ['SAP*', 'PROG']]) {
+    for (const object of await searchObjects(query, objType)) {
+      const url = sourceUrl(object);
+      if (!url || seen.has(url.toLowerCase())) continue;
+      seen.add(url.toLowerCase());
+      const page = await readCacheableSource(url);
+      if (page) return page;
+    }
+  }
+  throw new Error('No distinct cacheable second source was found. Set SAP_SMOKE_SECOND_OBJECT or SAP_SMOKE_SECOND_SOURCE_URL.');
+}
+
 async function testSourceCache() {
+  const programSourceUrl = process.env.SAP_SMOKE_PROGRAM_SOURCE_URL?.trim() || await findNamedSource(programName, 'PROG');
+  if (!programSourceUrl) throw new Error(`Program '${programName}' was not found. Set SAP_SMOKE_PROGRAM or SAP_SMOKE_PROGRAM_SOURCE_URL.`);
   const firstProgramPage = await getSourcePage(programSourceUrl, 1);
   const secondProgramPage = await getSourcePage(programSourceUrl, 3);
   record('source cache hit', firstProgramPage.sourceOrigin === 'sap' && secondProgramPage.sourceOrigin === 'cache', `origins=${firstProgramPage.sourceOrigin},${secondProgramPage.sourceOrigin}`);
 
-  const includePage = await getSourcePage(includeSourceUrl, 1);
+  const secondSourcePage = await readSecondSource(programSourceUrl);
   const programAfterEviction = await getSourcePage(programSourceUrl, 1);
-  record('source cache LRU eviction', includePage.sourceOrigin === 'sap' && programAfterEviction.sourceOrigin === 'sap', `origins=${includePage.sourceOrigin},${programAfterEviction.sourceOrigin}`);
+  record('source cache LRU eviction', secondSourcePage.sourceOrigin === 'sap' && programAfterEviction.sourceOrigin === 'sap', `origins=${secondSourcePage.sourceOrigin},${programAfterEviction.sourceOrigin}`);
 
   if (verifyTtl) {
     await new Promise(resolve => setTimeout(resolve, 61_000));
@@ -143,14 +208,14 @@ async function testResponseLimit() {
   record('response byte limit', responseLimited, responseLimited ? 'oversized SAP metadata response replaced with 413' : `limit not reached; returnedBytes=${returnedBytes}`);
 }
 
-async function testQueue() {
+async function testQueue(readClient, fifo) {
   const completionOrder = [];
   const query = async (label, ddicEntityName) => {
     const result = await callReadOnlyTool('tableContents', {
       ddicEntityName,
       rowNumber: 100,
       decode: true
-    });
+    }, readClient);
     completionOrder.push(label);
     return result;
   };
@@ -167,7 +232,9 @@ async function testQueue() {
     && concurrent[1].isError !== true
     && texts[2].includes('Tool execution queue is full')
     && completionOrder.indexOf('A') < completionOrder.indexOf('B');
-  record('single-process FIFO queue', fifoObserved && queueFullCount === 1, `completion=${completionOrder.join('>')}, queueFull=${queueFullCount}, elapsedMs=${elapsedMs}`);
+  const passed = fifo ? fifoObserved && queueFullCount === 1
+    : concurrent.every(result => result.isError !== true) && queueFullCount === 0;
+  record(fifo ? 'single-process FIFO queue' : 'default parallel reads', passed, `completion=${completionOrder.join('>')}, queueFull=${queueFullCount}, elapsedMs=${elapsedMs}`);
 }
 
 async function main() {
@@ -177,16 +244,24 @@ async function main() {
     await client.connect(transport);
     const tools = await client.listTools();
     const available = new Set(tools.tools.map(tool => tool.name));
-    for (const required of ['searchObject', 'tableContents', 'getObjectSource']) {
+    for (const required of allowedTools) {
       if (!available.has(required)) throw new Error(`Required legacy read tool '${required}' is unavailable.`);
     }
 
     await testArgumentLimits();
     await testSourceCache();
     await testResponseLimit();
-    await testQueue();
+    await testQueue(client, false);
   } finally {
     await transport.close();
+  }
+
+  const fifo = runtime({ ...childEnvironment, SAP_MCP_MAX_READ_CONCURRENT_TOOLS: '1' });
+  try {
+    await fifo.client.connect(fifo.transport);
+    await testQueue(fifo.client, true);
+  } finally {
+    await fifo.transport.close();
   }
 
   const failed = results.filter(result => !result.passed);

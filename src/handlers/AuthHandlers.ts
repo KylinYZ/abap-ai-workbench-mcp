@@ -1,8 +1,24 @@
+import { STATUS_CODES } from 'node:http';
 import { McpError, ErrorCode } from "../lib/McpErrorCompat.js";
 import { BaseHandler } from './BaseHandler.js';
 import type { ToolDefinition } from '../types/tools.js';
 import { sourceCache } from '../lib/sourceCache.js';
 import { serializeJsonText } from '../lib/jsonResponse';
+import { adtHttpStatus, fromException } from '../adt/index.js';
+
+export class LogoutError extends McpError {
+  constructor(error: unknown) {
+    const status = adtHttpStatus(fromException(error));
+    const httpStatus = status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599
+      ? status : undefined;
+    const detail = httpStatus === undefined ? 'No HTTP status available' : STATUS_CODES[httpStatus] ?? 'Unknown HTTP status';
+    const reason = httpStatus === undefined ? detail : `HTTP ${httpStatus} ${detail}`;
+    super(ErrorCode.InternalError, `Logout failed: local logout completed. Remote SAP ICF logoff failed (${reason}).`, {
+      localLoggedOut: true,
+      remoteLogoff: { status: 'failed', httpStatus, detail }
+    });
+  }
+}
 
 export class AuthHandlers extends BaseHandler {
   getTools(): ToolDefinition[] {
@@ -80,16 +96,17 @@ export class AuthHandlers extends BaseHandler {
         content: [
           {
             type: 'text',
-            text: serializeJsonText({ status: 'Logged out successfully' })
+            text: serializeJsonText({
+              status: 'Logged out successfully',
+              localLoggedOut: true,
+              remoteLogoff: { status: 'ok' }
+            })
           }
         ]
       };
-    } catch (error: any) {
+    } catch (error) {
       this.trackRequest(startTime, false);
-      throw new McpError(
-        ErrorCode.InternalError,
-        `Logout failed: ${error.message || 'Unknown error'}`
-      );
+      throw new LogoutError(error);
     }
   }
 

@@ -116,7 +116,7 @@ class AdtCsrfException extends Error {
   }
   constructor(
     public readonly message: string,
-    public readonly parent?: Error
+    public readonly status: number
   ) {
     super()
   }
@@ -165,6 +165,10 @@ export function isHttpError(e: unknown): e is AdtHttpException {
 export function isAdtException(e: unknown): e is AdtException {
   return isAdtError(e) || isCsrfError(e) || isHttpError(e)
 }
+export function adtHttpStatus(error: unknown): number | undefined {
+  if (isHttpError(error) || isCsrfError(error)) return error.status || undefined
+  if (isAdtError(error)) return error.response?.status
+}
 /** Identifies cancellation without exposing Axios-specific error details. */
 export const isRequestCancelled = (e: unknown): boolean =>
   (typeof e === "object" &&
@@ -209,9 +213,9 @@ const isCsrfException = (r: HttpClientResponse) =>
   (r.status === 400 && r.statusText === "Session timed out") // hack to get login refresh to work on expired sessions
 
 export const fromResponse = (data: string, response: HttpClientResponse) => {
-  if (isCsrfException(response)) return new AdtCsrfException(data || response.statusText)
+  if (isCsrfException(response)) return new AdtCsrfException(data || response.statusText, response.status)
   if (!data) return simpleError(response)
-  if (data.match(/CSRF/)) return new AdtCsrfException(data)
+  if (data.match(/CSRF/)) return new AdtCsrfException(data, response.status)
   const raw = fullParse(data as string)
   const root = raw["exc:exception"]
   if (!root && response.status === 401) return simpleError(response)

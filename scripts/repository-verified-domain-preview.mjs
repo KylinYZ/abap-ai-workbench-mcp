@@ -5,8 +5,16 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 
 const environmentFile = process.argv[2];
 const objectName = String(process.argv[3] || 'ZVPV001').trim().toUpperCase();
+const packageName = (process.argv[4] ?? process.env.SAP_SMOKE_PACKAGE ?? 'Z001').trim().toUpperCase();
+const transportRequest = (process.argv[5] ?? process.env.SAP_SMOKE_TRANSPORT ?? 'S4HK900009').trim().toUpperCase();
 if (!environmentFile) throw new Error('Pass the explicit sap-dev.env path.');
 if (!/^Z[A-Z0-9_]{1,29}$/.test(objectName)) throw new Error('Preview identity must be a bounded Z repository name.');
+if (packageName.length > 30 || !/^(?:\/[A-Z0-9_]+\/)?[A-Z0-9_]+$/.test(packageName)) {
+  throw new Error('Preview package must be a transportable SAP package name of at most 30 characters.');
+}
+if (!/^[A-Z][A-Z0-9]{2}K[0-9]{6}$/.test(transportRequest)) {
+  throw new Error('Pass a valid CTS request number, such as S4HK900009.');
+}
 const maturityManifest = JSON.parse(readFileSync(resolve(process.cwd(), 'docs/evidence/repository-creation-maturity-evidence.json'), 'utf8'));
 const expectedWritableKinds = (maturityManifest.records || [])
   .map(record => record.objectKind)
@@ -60,15 +68,16 @@ async function main() {
     `all ${expectedWritableKinds.length} evidence-backed repository kinds are writable`
   );
 
-  const search = parse(await call('searchObject', { query: objectName, objType: 'DOMA/DD', max: 10 }));
-  assert(Array.isArray(search.results) && search.results.length === 0, `${objectName} is absent before read-only preview`);
+  const search = await call('searchObject', { query: objectName, objType: 'DOMA/DD', max: 10 });
+  const matches = parse(search).results;
+  assert(search.isError !== true && Array.isArray(matches) && matches.length === 0, `${objectName} is absent before read-only preview`);
 
   const preview = parse(await call('previewRepositoryObjectCreation', {
     objectKind: 'DDIC_DOMAIN',
     name: objectName,
     description: 'Verified DDIC domain preview only',
-    packageName: 'Z001',
-    transportRequest: 'S4HK900009',
+    packageName,
+    transportRequest,
     properties: {
       typeInformation: { datatype: 'CHAR', length: 10, decimals: 0 },
       outputInformation: { length: 10, signExists: false, lowercase: false, ampmFormat: false }

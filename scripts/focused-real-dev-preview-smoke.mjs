@@ -4,9 +4,11 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const environmentFile = process.argv[2];
-const objectName = String(process.argv[3] || 'ZCODEX_MCP_TEST').trim().toUpperCase();
-const transportRequest = String(process.argv[4] || 'S4HK900009').trim().toUpperCase();
+const objectName = (process.argv[3] ?? process.env.SAP_SMOKE_PROGRAM ?? 'ZCODEX_MCP_TEST').trim().toUpperCase();
+const transportRequest = (process.argv[4] ?? process.env.SAP_SMOKE_TRANSPORT ?? 'S4HK900009').trim().toUpperCase();
+const confirmationMode = (process.env.SAP_MCP_CONFIRMATION_MODE ?? 'auto').trim().toLowerCase();
 if (!environmentFile) throw new Error('Pass the explicit sap-dev.env path.');
+if (!['auto', 'native'].includes(confirmationMode)) throw new Error('SAP_MCP_CONFIRMATION_MODE must be auto or native.');
 const auditPath = await mkdtemp(resolve('.tmp-focused-preview-audit-'));
 
 const childEnvironment = Object.fromEntries(
@@ -16,6 +18,7 @@ Object.assign(childEnvironment, {
   SAP_MCP_ENV_FILE: resolve(environmentFile),
   SAP_MCP_TOOL_PROFILE: 'focused',
   SAP_MCP_SYSTEM_ROLE: 'DEV',
+  SAP_MCP_CONFIRMATION_MODE: confirmationMode,
   SAP_MCP_MAX_CONCURRENT_TOOLS: '1',
   SAP_MCP_AUDIT_PATH: auditPath,
   SAP_MCP_LOG_LEVEL: 'warn'
@@ -73,9 +76,12 @@ try {
   const plan = previewResult?.plan;
   assert(preview.result?.delegatedTool === 'previewAbapChange', 'sap(edit) delegated to previewAbapChange');
   assert(previewResult?.status === 'preview' && plan?.status === 'PREVIEWED', `preview created a PREVIEWED server plan (resultKeys=${Object.keys(previewResult || {}).join(',')}, planKeys=${Object.keys(plan || {}).join(',')})`);
-  assert(previewResult?.confirmationRequired === true, 'preview requires confirmation without applying');
-  assert(typeof previewResult?.diff === 'string' && previewResult.diff.includes('focused preview smoke'), 'preview returned the requested comment diff');
+  assert(previewResult?.confirmationRequired === (confirmationMode === 'native')
+    && previewResult?.codeChangeConfirmationMode === confirmationMode, `preview reports ${confirmationMode} confirmation mode`);
+  assert(typeof previewResult?.diffPage?.diff === 'string' && previewResult.diffPage.diff.includes('focused preview smoke'), 'preview returned the requested comment diff');
   assert(typeof plan?.changePlanId === 'string' && plan.changePlanId.length > 0, 'preview returned a server changePlanId');
+  const status = await call('getAbapChangeStatus', { changePlanId: plan.changePlanId });
+  assert(status.plan?.status === 'PREVIEWED', 'status lookup reports PREVIEWED');
   process.stdout.write(`INFO previewPlan=${plan.changePlanId}; no apply/lock/write/activate was requested\n`);
 } finally {
   await transport.close();

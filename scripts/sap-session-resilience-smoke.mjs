@@ -1,6 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
+const searchQuery = process.env.SAP_SMOKE_SEARCH_QUERY || 'ZCODEX*';
 const childEnvironment = Object.fromEntries(
   Object.entries(process.env).filter(([, value]) => typeof value === 'string')
 );
@@ -55,21 +56,25 @@ async function main() {
   const login = await call('login');
   assert(!login.isError, 'explicit login succeeds');
 
-  const firstRead = await call('searchObject', { query: 'ZCODEX*', max: 1 });
+  const firstRead = await call('searchObject', { query: searchQuery, max: 1 });
   assert(!firstRead.isError, 'read succeeds after login');
 
   const logout = await call('logout');
-  assert(logout !== undefined, logout.isError
-    ? 'explicit logout completed with a bounded remote-logoff error; local logout state is still tested'
-    : 'explicit logout succeeds');
+  const logoutPayload = parse(logout);
+  const { localLoggedOut, remoteLogoff } = logout.isError ? logoutPayload.data ?? {} : logoutPayload;
+  assert(localLoggedOut === true, 'local logout completed');
+  assert(remoteLogoff?.status === (logout.isError ? 'failed' : 'ok'), 'remote ICF logoff outcome is reported');
+  const httpStatus = remoteLogoff.httpStatus === undefined ? '' : ` HTTP ${remoteLogoff.httpStatus}`;
+  const detail = remoteLogoff.detail ? ` ${remoteLogoff.detail}` : '';
+  process.stdout.write(`INFO localLoggedOut=${localLoggedOut}, remoteLogoff=${remoteLogoff.status}${httpStatus}${detail}\n`);
 
-  const blockedRead = await call('searchObject', { query: 'ZCODEX*', max: 1 });
+  const blockedRead = await call('searchObject', { query: searchQuery, max: 1 });
   const blockedText = textPayload(blockedRead);
   assert(blockedRead.isError === true && blockedText.includes('SESSION_EXPLICITLY_LOGGED_OUT'), 'logout blocks implicit re-login');
 
   const relogin = await call('login');
   assert(!relogin.isError, 'explicit re-login succeeds');
-  const secondRead = await call('searchObject', { query: 'ZCODEX*', max: 1 });
+  const secondRead = await call('searchObject', { query: searchQuery, max: 1 });
   assert(!secondRead.isError, 'read succeeds after explicit re-login');
 
   if (childEnvironment.SAP_MCP_STATELESS_READS === 'true') {

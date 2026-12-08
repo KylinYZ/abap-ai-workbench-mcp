@@ -1,11 +1,17 @@
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
+import dotenv from 'dotenv';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const environmentFile = process.argv[2];
 if (!environmentFile) {
   throw new Error('Pass the explicit sap-dev.env path; this smoke test never guesses credentials or target configuration.');
+}
+const expectedClient = (process.argv[3] ?? process.env.SAP_SMOKE_EXPECTED_CLIENT
+  ?? dotenv.parse(readFileSync(resolve(environmentFile))).SAP_CLIENT)?.trim();
+if (!expectedClient || !/^[0-9]{3}$/.test(expectedClient)) {
+  throw new Error('Pass a three-digit expected SAP client as the second argument, SAP_SMOKE_EXPECTED_CLIENT, or SAP_CLIENT in the explicit environment file.');
 }
 
 const maturityManifest = JSON.parse(readFileSync(resolve(process.cwd(), 'docs/evidence/repository-creation-maturity-evidence.json'), 'utf8'));
@@ -43,7 +49,7 @@ async function main() {
 
     const health = parse(await validationRuntime.call('healthcheck'));
     assert(health.configuredTarget?.systemRole === 'DEV', 'runtime target role is DEV');
-    assert(health.configuredTarget?.client === '300', 'runtime target client is 300');
+    assert(health.configuredTarget?.client === expectedClient, `runtime target client is ${expectedClient}`);
     assert(health.session?.state === 'disconnected' && health.session?.generation === 0, 'new process starts with a fresh SAP session');
 
     const oldCreationPlan = parse(await validationRuntime.call('getRepositoryObjectCreationStatus', {

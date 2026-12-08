@@ -9,7 +9,7 @@ import { attachInternalResult, isEmitStructuredContentEnabled, readInternalResul
 import { createMrtrElicitPort, ConfirmationRequiredError } from "./lib/MrtrElicitation.js";
 import { ADTClient, createReportJobClient, session_types } from "./adt/index.js";
 import path from 'path';
-import { AuthHandlers } from './handlers/AuthHandlers.js';
+import { AuthHandlers, LogoutError } from './handlers/AuthHandlers.js';
 import { TransportHandlers } from './handlers/TransportHandlers.js';
 import { ObjectHandlers } from './handlers/ObjectHandlers.js';
 import { ClassHandlers } from './handlers/ClassHandlers.js';
@@ -1345,7 +1345,8 @@ export class AbapAdtServer extends Server {
           type: 'text',
           text: serializeJsonText({
             error: error.message,
-            code: error.code
+            code: error.code,
+            ...(error instanceof LogoutError ? { data: error.data } : {})
           })
         }],
         isError: true
@@ -1446,7 +1447,7 @@ export class AbapAdtServer extends Server {
           const [primary, secondary] = await Promise.allSettled([dispatch(), readLogout]);
           sourceCache.clear();
           if (primary.status === 'rejected') throw primary.reason;
-          if (secondary.status === 'rejected') throw secondary.reason;
+          if (secondary.status === 'rejected') throw new LogoutError(secondary.reason);
           return primary.value;
         }
         const result = await dispatch();

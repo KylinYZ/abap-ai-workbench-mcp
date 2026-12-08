@@ -1,4 +1,4 @@
-import { fromException, isAdtError, isCsrfError, isHttpError } from "./AdtException"
+import { adtHttpStatus, fromException, isAdtError, isCsrfError, isHttpError } from "./AdtException"
 import https from "https"
 import type http from "node:http"
 import {
@@ -329,7 +329,9 @@ export class AdtHTTP {
     this.resetLocalSessionState()
     this.applySessionMode(session_types.stateless)
     try {
-      await this.send("/sap/public/bc/icf/logoff", {}, snapshot)
+      await this.send("/sap/public/bc/icf/logoff", {
+        qs: this.client ? { 'sap-client': this.client } : undefined
+      }, snapshot)
     } finally {
       // Keep configured credentials available for an explicit future login;
       // local session state must be cleared even when SAP logoff fails.
@@ -344,7 +346,9 @@ export class AdtHTTP {
     this.resetLocalSessionState()
     if (snapshot.csrfToken !== FETCH_CSRF_TOKEN) {
       try {
-        await this.send('/sap/public/bc/icf/logoff', {}, snapshot)
+        await this.send('/sap/public/bc/icf/logoff', {
+          qs: this.client ? { 'sap-client': this.client } : undefined
+        }, snapshot)
       } finally {
         this.bearer = undefined
       }
@@ -438,9 +442,8 @@ export class AdtHTTP {
       try {
         response = await request(url, method)
       } catch (error) {
-        const failure = fromException(error, { url, method })
-        const status = isHttpError(failure) ? failure.status : isAdtError(failure) ? failure.response?.status : undefined
-        if (!last && (status === 404 || status === 405 || status === 501)) continue
+        const status = adtHttpStatus(fromException(error, { url, method }))
+        if (!last && (status === 404 || status === 405 || status === 501 || (method === 'HEAD' && status === 400))) continue
         throw error
       }
       const token = response.headers[CSRF_TOKEN_HEADER]
