@@ -3,6 +3,13 @@
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-08
+
+- Treat a debuggee ending after Continue as a successful resume and revoke the completed session's debugger authorization. Focused transport and object queries use the read session.
+- Restrict the controlled ABAP source-change and object-creation tools to DEV, including preview and status. Source inspection uses the read session, and source changes, rollbacks, and ZIP imports invalidate cached source even when a write outcome is unknown.
+- Use the RFC connection pool for read-only RFC tools. Fix concurrent connection registration, close failed connections, and decode packed decimal fields without consuming adjacent fields.
+- Handle class includes without link arrays and clear lint timeout timers when analysis completes.
+
 ## [0.12.0] - 2026-12-07
 
 - One MCP connection supports multiple SAP systems and clients through a private TOML configuration. Target selection, worker sessions, plans and confirmation state remain isolated.

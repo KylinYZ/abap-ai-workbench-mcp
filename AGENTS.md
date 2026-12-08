@@ -8,7 +8,7 @@
 新用户入口与能力分层见 `docs/产品定位.md`；不要把兼容 profile 名称重新写成产品入口。
 ## 当前发布与事实基线
 
-- 当前版本 `0.12.0` 支持单入口多系统连接、默认精简日常开发目录（DEV 18 个工具）及按需调试。历史版本见 `CHANGELOG.md`，现场验收见 `docs/ED1验证手册.md`。
+- 当前版本 `0.12.1` 修复调试继续、源码缓存和 RFC 连接，并统一限制受控源码变更及对象创建链仅用于 DEV。单入口多系统连接和默认精简开发目录自 `0.12.0` 提供。历史版本见 `CHANGELOG.md`，现场验收见 `docs/ED1验证手册.md`。
 - 远程仓库（维护主仓库）：[`KylinYZ/abap-ai-workbench-mcp`](https://github.com/KylinYZ/abap-ai-workbench-mcp)，git remote 名 `origin`；原仓库 `KylinYZ/mcp-abap-adt` 已停更仅留档。上游：`mario-andreschak/mcp-abap-abap-adt-api`（git remote 名 `upstream`）——本项目基于其二次开发，本仓库为后续维护与完善版本；MIT 署名保留，upstream 仅用于对照上游，不作为推送目标。GitHub 访问需走本机代理（`git -c http.proxy=http://127.0.0.1:7890 ...`）。
 - 当前源码 profile 目录：`safe=7`、`development=211`、`diagnostic-readonly=149`、`legacy-full=220`、`development-workbench=188`、`business-readonly=18`、`operations-readonly=58`（以 `src/__tests__/ToolCatalogIntegrity.test.ts` 基线为权威；受控导入三件套 2026-10-08、受控释放三件套 2026-10-21 收录进 development/development-workbench）。
 - 仓库对象创建目录固定 31 类：`REAL_DEV_VERIFIED=28`、`CONTROLLED_IMPLEMENTED=1`、`AUTOMATION_VERIFIED=2`；成熟度以 `docs/evidence/repository-creation-maturity-evidence.json` 为准。
