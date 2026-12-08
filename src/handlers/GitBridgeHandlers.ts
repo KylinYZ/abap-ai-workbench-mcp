@@ -13,7 +13,7 @@ import type { GitBridgeTarget } from '../adt/GitBridgeApi.js';
 import { gitGetTypes, gitExport, GitBridgeError } from '../adt/GitBridgeApi.js';
 import { serializeJsonText } from '../lib/jsonResponse';
 
-const GIT_BRIDGE_TOOL_NAMES = new Set(['gitTypes', 'gitExport']);
+export const GIT_BRIDGE_TOOL_NAMES = new Set(['gitTypes', 'gitExport']);
 
 /** APC 桥与 ADT 使用同一连接目标和已解析的凭据。 */
 export function createGitBridgeTarget(sapUrl: string, sapClient: string, user: string, password: string): GitBridgeTarget {

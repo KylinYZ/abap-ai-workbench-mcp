@@ -1,4 +1,4 @@
-import { Client, languageIsoToSap, type RfcClientOptions } from '@kylinyz/open-rfc';
+import type { Client, RfcClientOptions } from '@kylinyz/open-rfc';
 
 import { FmCallResult } from './call';
 import { RfcError, RfcTransportError } from './errors';
@@ -77,10 +77,12 @@ function errorMessage(error: unknown): string {
 }
 
 export class OpenRfcTransport implements TransportAdapter {
-  private readonly client: Client;
+  private client?: Client;
+  private connecting?: Promise<void>;
+  private readonly params: RfcConnectionParams;
+  private readonly clientOptions: RfcClientOptions;
   private readonly timeoutSeconds: number;
   private lastActivityAt: number | null = null;
-  private opened = false;
 
   constructor(
     params: RfcConnectionParams,
@@ -91,16 +93,28 @@ export class OpenRfcTransport implements TransportAdapter {
     } = {}
   ) {
     // 连接参数由 normalizeRfcConnectionParams 严格校验/归一化后再喂给 open-rfc
-    const normalized = normalizeRfcConnectionParams(params);
+    this.params = normalizeRfcConnectionParams(params);
     this.timeoutSeconds = options.timeoutSeconds ?? 30;
     // recursiveSerializerPolicy 缺省注入 classic-xRFC 观测：open-rfc 对含
     // TABLES 参数的调用（RFC_READ_TABLE）无策略直接拒发（live-decision-required）
-    const clientOptions: RfcClientOptions = {
+    this.clientOptions = {
       ...(options.timeoutSeconds !== undefined ? { timeout: options.timeoutSeconds } : {}),
       recursiveSerializerPolicy:
         options.recursiveSerializerPolicy ?? CLASSIC_XRFC_SERIALIZER_POLICY
     };
-    this.client = new Client(
+  }
+
+  /** 建立经典 RFC 连接（open-rfc Client.open）。 */
+  async connect(): Promise<void> {
+    if (this.client) return;
+    this.connecting ??= this.openClient().finally(() => { this.connecting = undefined; });
+    await this.connecting;
+  }
+
+  private async openClient(): Promise<void> {
+    const { Client } = await import('@kylinyz/open-rfc');
+    const normalized = this.params;
+    const client = new Client(
       {
         ashost: normalized.ashost,
         sysnr: normalized.sysnr,
@@ -112,15 +126,10 @@ export class OpenRfcTransport implements TransportAdapter {
         // 工作语言解耦是 RFC 生态通用做法
         lang: 'E'
       },
-      clientOptions
+      this.clientOptions
     );
-  }
-
-  /** 建立经典 RFC 连接（open-rfc Client.open）。 */
-  async connect(): Promise<void> {
-    if (this.opened) return;
-    await this.client.open();
-    this.opened = true;
+    await client.open();
+    this.client = client;
     this.lastActivityAt = Date.now();
   }
 
@@ -130,7 +139,7 @@ export class OpenRfcTransport implements TransportAdapter {
    * （与 FmCallResult 的 values/tables 语义一致）。
    */
   async invoke(request: RfcTransportInvokeRequest): Promise<FmCallResult> {
-    if (!this.opened) {
+    if (!this.client) {
       throw new RfcTransportError('invoke before connect (open-rfc transport)', undefined, 'RFC_TRANSPORT_CLOSED');
     }
     const started = Date.now();
@@ -183,7 +192,7 @@ export class OpenRfcTransport implements TransportAdapter {
    * 元数据查询走同一连接的网络往返，故障按传输级错误抛出（连接池据此剔除）。
    */
   async getFunctionInterface(functionName: string): Promise<AdapterFunctionInterface> {
-    if (!this.opened) {
+    if (!this.client) {
       throw new RfcTransportError('getFunctionInterface before connect (open-rfc transport)', undefined, 'RFC_TRANSPORT_CLOSED');
     }
     let iface: {
@@ -218,9 +227,10 @@ export class OpenRfcTransport implements TransportAdapter {
 
   /** 关闭经典 RFC 连接。 */
   async close(): Promise<void> {
-    if (!this.opened) return;
+    await this.connecting;
+    if (!this.client) return;
     await this.client.close();
-    this.opened = false;
+    this.client = undefined;
   }
 
   /** 最近一次成功活动（open 或 call）的 epoch 毫秒。 */

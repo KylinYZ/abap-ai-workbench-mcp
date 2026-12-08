@@ -503,7 +503,7 @@ describe('RepositoryObjectCleanupWorkflow recovery binding (recover-failed-creat
     );
   }
 
-  beforeEach(() => creationPlans.view.mockClear());
+  beforeEach(() => { creationPlans.view.mockClear(); });
 
   it('binds a FAILED creation plan, freezes inactive-only leftovers, and records recovery provenance', async () => {
     // 半成品从未激活：active 结构读取失败，容错回退 inactive 并冻结 recoveryVersion

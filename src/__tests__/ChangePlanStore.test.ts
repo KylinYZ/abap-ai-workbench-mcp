@@ -2,8 +2,13 @@ import { ChangePlanStore } from '../safe/ChangePlanStore';
 import type { ChangePlan } from '../safe/types';
 
 describe('ChangePlanStore', () => {
-  let now = 1_000;
-  let nextId = 1;
+  let now: number;
+  let nextId: number;
+
+  beforeEach(() => {
+    now = 1_000;
+    nextId = 1;
+  });
 
   function planInput(): Omit<ChangePlan, 'changePlanId' | 'createdAt' | 'expiresAt' | 'status' | 'stages'> {
     return {

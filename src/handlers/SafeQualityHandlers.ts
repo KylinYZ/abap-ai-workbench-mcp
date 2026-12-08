@@ -16,7 +16,7 @@ export interface SafeQualityWorkflowPort extends QualityCheckStatusReader {
   preview(input: PreviewQualityCheckInput): Promise<QualityCheckPreviewResult | QualityVariantRequiredResult>;
 }
 
-const SAFE_QUALITY_TOOL_NAMES = new Set([
+export const SAFE_QUALITY_TOOL_NAMES = new Set([
   'previewQualityCheck',
   'runQualityCheck',
   'getQualityCheckStatus'

@@ -1,5 +1,8 @@
+import { resolve } from 'node:path';
 import {
   REPOSITORY_CREATION_MATURITY_EVIDENCE,
+  loadRepositoryCreationMaturityEvidence,
+  resolveRepositoryCreationMaturityEvidencePath,
   validateRepositoryCreationMaturityEvidence,
   type RepositoryCreationMaturityEvidenceManifest
 } from '../safe/RepositoryCreationMaturityEvidence';
@@ -12,10 +15,18 @@ const verifiedProgram = {
 };
 
 describe('Repository creation maturity evidence gate', () => {
+  it.each(['dist', 'dist/safe', 'src/safe'])('loads the same evidence from the %s layout', directory => {
+    const root = resolve(__dirname, '../..');
+    const path = resolveRepositoryCreationMaturityEvidencePath(resolve(root, directory));
+    expect(path).toBe(resolve(root, 'docs/evidence/repository-creation-maturity-evidence.json'));
+    expect(loadRepositoryCreationMaturityEvidence(path)).toEqual(loadRepositoryCreationMaturityEvidence());
+  });
+
   it('loads all verified records and freezes historical unresolved identities', () => {
+    const manifest = REPOSITORY_CREATION_MATURITY_EVIDENCE;
     const evidence = validateRepositoryCreationMaturityEvidence(
       INITIAL_REPOSITORY_CREATION_CAPABILITIES,
-      REPOSITORY_CREATION_MATURITY_EVIDENCE
+      manifest
     );
 
     expect(evidence.size).toBe(28);
@@ -89,7 +100,7 @@ describe('Repository creation maturity evidence gate', () => {
         absence: { searchAbsent: true }
       });
     }
-    expect(REPOSITORY_CREATION_MATURITY_EVIDENCE.unresolvedValidationIdentities).toEqual(expect.arrayContaining([
+    expect(manifest.unresolvedValidationIdentities).toEqual(expect.arrayContaining([
       expect.objectContaining({ objectKind: 'DATA_ELEMENT', objectName: 'ZVDE1', status: 'OUTCOME_UNKNOWN' }),
       expect.objectContaining({ objectKind: 'ABAP_INTERFACE', objectName: 'ZVIF3', status: 'OUTCOME_UNKNOWN' }),
       expect.objectContaining({ objectKind: 'MESSAGE_CLASS', objectName: 'ZVMSG2', status: 'COMPENSATION_FAILED' }),

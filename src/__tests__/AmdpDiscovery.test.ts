@@ -78,7 +78,7 @@ describe('AmdpDiscoveryHandlers', () => {
   const checkMock = jest.fn();
   const handlers = new AmdpDiscoveryHandlers({ checkAmdpDebugger: checkMock });
 
-  beforeEach(() => checkMock.mockReset());
+  beforeEach(() => { checkMock.mockReset(); });
 
   it('claims exactly one read-only tool with no input', () => {
     const tools = handlers.getTools();

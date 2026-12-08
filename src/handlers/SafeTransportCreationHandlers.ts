@@ -77,7 +77,7 @@ export interface SafeTransportReleaseWorkflowPort extends TransportReleaseStatus
 }
 
 /** 本 handlers 拥有的工具名集合（supports 判定用）：创建 + 清理 + 释放三件套。 */
-const SAFE_TRANSPORT_CREATION_TOOL_NAMES = new Set([
+export const SAFE_TRANSPORT_CREATION_TOOL_NAMES = new Set([
   'previewTransportCreation',
   'applyTransportCreation',
   'getTransportCreationStatus',

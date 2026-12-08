@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { deflateRawSync } from 'node:zlib'
-import { jest } from '@jest/globals'
+import { describe, expect, it, vi as jest } from 'vitest'
 
 import { readZipTextEntries, writeZipStoredEntries, ZipParseError } from '../abapgit/zip-reader.js'
 import { parseAbapGitOfflineEntries } from '../abapgit/serialization.js'

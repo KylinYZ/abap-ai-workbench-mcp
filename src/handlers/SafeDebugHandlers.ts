@@ -17,7 +17,7 @@ type SafeDebugToolDefinition = ToolDefinition & {
   };
 };
 
-const SAFE_DEBUG_TOOL_NAMES = new Set([
+export const SAFE_DEBUG_TOOL_NAMES = new Set([
   'previewDebugOperation',
   'applyDebugOperation',
   'getDebugOperationStatus',

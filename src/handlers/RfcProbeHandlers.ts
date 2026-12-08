@@ -44,7 +44,7 @@ import { serializeJsonText } from '../lib/jsonResponse';
  */
 
 /** 本处理器认领的工具名。 */
-const RFC_PROBE_TOOL_NAMES = new Set(['probeRfcSystem', 'readRfcTable', 'describeRfm', 'callRfm']);
+export const RFC_PROBE_TOOL_NAMES = new Set(['probeRfcSystem', 'readRfcTable', 'describeRfm', 'callRfm']);
 
 type RfcProbeToolDefinition = ToolDefinition & {
   annotations: {

@@ -1,4 +1,4 @@
-import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { writeFileSync, mkdtempSync, rmSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -490,11 +490,11 @@ describe('RepositoryObjectImportWorkflow', () => {
     }) as { plan: Record<string, any> };
     const result = await workflow.applyConfirmed(preview.plan.importPlanId) as Record<string, any>;
     expect(result.status).toBe('success');
-    const shellCall = (client.createImportShell as jest.Mock).mock.calls.find(call => call[0].objectType === 'CLAS')[0];
+    const shellCall = (client.createImportShell as jest.Mock).mock.calls.find(call => call[0].objectType === 'CLAS')![0];
     expect(shellCall.transport).toBe('S4DK900109');
     expect(shellCall.packageName).toBe('Z001');
     const clasPut = (client.setObjectSource as jest.Mock).mock.calls.find(call => call[0].includes('zcl_hello'));
-    expect(clasPut[3]).toBe('S4DK900109');
+    expect(clasPut![3]).toBe('S4DK900109');
     expect(objects['/sap/bc/adt/oo/classes/zcl_hello'].activated).toBe(true);
   });
 
@@ -618,14 +618,12 @@ describe('RepositoryObjectImportWorkflow', () => {
 
   it('identifies unreadable ZIP files without leaking their absolute paths', async () => {
     const { workflow, client } = harness();
-    const read = jest.spyOn(require('node:fs'), 'readFileSync').mockImplementationOnce(() => {
-      throw Object.assign(new Error('ENOENT C:\\private\\customer-secret.zip'), { code: 'ENOENT' });
-    });
+    const directory = mkdtempSync(join(tmpdir(), 'mcp-import-test-'));
     let error;
     try {
-      error = await workflow.preview({ packageName: '$IMPORT', zipPath: 'C:\\private\\customer-secret.zip' }).catch(value => value);
+      error = await workflow.preview({ packageName: '$IMPORT', zipPath: join(directory, 'customer-secret.zip') }).catch(value => value);
     } finally {
-      read.mockRestore();
+      rmdirSync(directory);
     }
     expect(error).toMatchObject({ code: 'VALIDATION_FAILED', stage: 'ZIP_READ', details: {
       diagnostic: { category: 'FILE_NOT_FOUND', backendCode: 'ENOENT' }
@@ -764,12 +762,15 @@ describe('RepositoryObjectImportWorkflow', () => {
     const { workflow, client } = harness({ initial });
     const target = transportable ? { packageName: 'Z001', transportRequest: 'S4DK900109' } : { packageName: '$IMPORT' };
     const inline = await workflow.preview({ ...target, zipBase64: zip.toString('base64') }) as any;
-    const read = jest.spyOn(require('node:fs'), 'readFileSync').mockReturnValueOnce(zip);
+    const directory = mkdtempSync(join(tmpdir(), 'mcp-import-test-'));
+    const zipPath = join(directory, 'customer-secret.zip');
     let file: any;
     try {
-      file = await workflow.preview({ ...target, zipPath: 'C:\\private\\customer-secret.zip' });
+      writeFileSync(zipPath, zip);
+      file = await workflow.preview({ ...target, zipPath });
     } finally {
-      read.mockRestore();
+      rmSync(zipPath, { force: true });
+      rmdirSync(directory);
     }
     expect(file.plan.objects).toEqual(inline.plan.objects);
     expect(file.plan.source.zipSha256).toBe(inline.plan.source.zipSha256);

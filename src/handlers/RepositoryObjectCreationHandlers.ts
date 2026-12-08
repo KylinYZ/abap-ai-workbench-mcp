@@ -16,7 +16,7 @@ import { REPOSITORY_OBJECT_KINDS } from '../safe/repositoryCreationTypes.js';
 import type { ToolDefinition } from '../types/tools.js';
 import { serializeJsonText } from '../lib/jsonResponse';
 
-const REPOSITORY_CREATION_TOOL_NAMES = new Set([
+export const REPOSITORY_CREATION_TOOL_NAMES = new Set([
   'listRepositoryObjectCreationCapabilities',
   'describeRepositoryObjectCreation',
   'previewRepositoryObjectCreation',

@@ -7,12 +7,10 @@ const require = createRequire(import.meta.url);
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = resolve(scriptDirectory, '..');
 const manifestPath = resolve(repositoryRoot, 'docs/evidence/eclipse-adt-3.60.2-creation-wizard-manifest.json');
-const maturityEvidencePath = resolve(repositoryRoot, 'docs/evidence/repository-creation-maturity-evidence.json');
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-const maturityEvidence = JSON.parse(readFileSync(maturityEvidencePath, 'utf8'));
 const { INITIAL_REPOSITORY_CREATION_CAPABILITIES } = require(resolve(repositoryRoot, 'dist/safe/repositoryCreationCapabilities.js'));
 const { REPOSITORY_OBJECT_KINDS } = require(resolve(repositoryRoot, 'dist/safe/repositoryCreationTypes.js'));
-const { validateRepositoryCreationMaturityEvidence } = require(resolve(repositoryRoot, 'dist/safe/RepositoryCreationMaturityEvidence.js'));
+const { loadRepositoryCreationMaturityEvidence, validateRepositoryCreationMaturityEvidence } = require(resolve(repositoryRoot, 'dist/safe/RepositoryCreationMaturityEvidence.js'));
 
 // The JAR snapshot is the product target; the runtime registry is the implemented subset.
 assertSortedUnique(manifest.installedWizardCandidateTypes, 'installedWizardCandidateTypes');
@@ -52,7 +50,7 @@ const realDevVerified = INITIAL_REPOSITORY_CREATION_CAPABILITIES
   .sort();
 const maturityEvidenceByKind = validateRepositoryCreationMaturityEvidence(
   INITIAL_REPOSITORY_CREATION_CAPABILITIES,
-  maturityEvidence
+  loadRepositoryCreationMaturityEvidence()
 );
 const maturityCounts = INITIAL_REPOSITORY_CREATION_CAPABILITIES.reduce((counts, capability) => {
   counts[capability.maturity] = (counts[capability.maturity] || 0) + 1;

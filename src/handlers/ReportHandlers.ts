@@ -27,7 +27,7 @@ import { jsonToolResult } from '../lib/jsonResponse';
  */
 
 /** 本处理器认领的工具名。 */
-const REPORT_TOOL_NAMES = new Set(['getReportVariants', 'runReport', 'submitReportJob', 'helperCallRfm']);
+export const REPORT_TOOL_NAMES = new Set(['getReportVariants', 'runReport', 'submitReportJob', 'helperCallRfm']);
 
 export class ReportHandlers {
   constructor(

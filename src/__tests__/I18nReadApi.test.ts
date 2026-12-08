@@ -114,7 +114,7 @@ describe('createI18nReadClient (four read-only capabilities)', () => {
     // 解析链：源 GET 的 URL 由 searchObject+objectStructure 推导
     const sourceCall = (cap.httpClient.request as jest.Mock).mock.calls.find(c => c[0] === '/sap/bc/adt/programs/programs/zprog/source/main');
     expect(sourceCall).toBeDefined();
-    expect(sourceCall[1].qs['sap-language']).toBe('DE');
+    expect(sourceCall![1].qs['sap-language']).toBe('DE');
   });
 
   it('compares two languages and returns only differing or missing lines', async () => {

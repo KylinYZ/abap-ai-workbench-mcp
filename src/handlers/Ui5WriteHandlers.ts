@@ -13,7 +13,7 @@ import { SafeAbapError } from '../safe/errors.js';
 import type { Ui5WriteWorkflow } from '../safe/Ui5WriteWorkflow.js';
 import { serializeJsonText } from '../lib/jsonResponse';
 
-const UI5_WRITE_TOOL_NAMES = new Set(['previewUi5Operation', 'applyUi5Operation', 'getUi5OperationStatus']);
+export const UI5_WRITE_TOOL_NAMES = new Set(['previewUi5Operation', 'applyUi5Operation', 'getUi5OperationStatus']);
 
 export interface Ui5WriteConfirmationOptions {
   supportsFormElicitation: () => boolean;

@@ -33,7 +33,7 @@ export interface SafeActivationWorkflowPort extends ObjectActivationStatusReader
 }
 
 /** 本 handlers 拥有的工具名集合（supports 判定用）。 */
-const SAFE_ACTIVATION_TOOL_NAMES = new Set([
+export const SAFE_ACTIVATION_TOOL_NAMES = new Set([
   'previewObjectActivation',
   'applyObjectActivation',
   'getObjectActivationStatus'

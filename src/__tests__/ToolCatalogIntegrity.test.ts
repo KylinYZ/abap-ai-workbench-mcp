@@ -71,6 +71,25 @@ describe('tool catalog integrity and raw advanced role policy', () => {
     expect(workbench.getConfiguredToolCatalog(757).map(tool => tool.name)).toContain('previewRepositoryObjectCreation');
   });
 
+  it('keeps unrelated tool domains lazy through listing and local dispatch', async () => {
+    const server = configureServer('DEV', 'development-workbench');
+    const domains = ['repositoryObjectCreationHandlers', 'safeAbapHandlers', 'safeDebugHandlers',
+      'safeQualityHandlers', 'gitBridgeHandlers', 'reportHandlers', 'ui5WriteHandlers',
+      'repositoryObjectImportHandlers', 'ddicHandlers', 'rfcProbeHandlers'];
+    try {
+      expect(server.getConfiguredToolCatalog(757)).toHaveLength(189);
+      await expect(server['dispatchTool']('healthcheck', {})).resolves.toMatchObject({ status: 'healthy' });
+      for (const property of domains) {
+        expect(Object.getOwnPropertyDescriptor(server, property)?.get).toBeTypeOf('function');
+      }
+      const rfc = server['rfcProbeHandlers'];
+      expect(server['rfcProbeHandlers']).toBe(rfc);
+      expect(Object.getOwnPropertyDescriptor(server, 'rfcProbeHandlers')?.value).toBe(rfc);
+    } finally {
+      await server.close();
+    }
+  });
+
   it.each([751, 753, 757])('reaches the full BASIS %i workbench through focused', async basis => {
     const server = configureServer('DEV', 'focused') as any;
     jest.spyOn(server, 'resolveBasisRelease').mockResolvedValue(basis);

@@ -1,5 +1,6 @@
 import { createHash } from 'crypto';
 import { AbapMemberSourceReader } from '../read/AbapMemberSourceReader';
+import { sourceCache } from '../lib/sourceCache';
 
 const object = {
   objectType: 'CLASS' as const,
@@ -40,6 +41,9 @@ function methodElement(overrides: Record<string, unknown> = {}) {
 }
 
 describe('AbapMemberSourceReader', () => {
+  beforeEach(() => sourceCache.clear());
+  afterEach(() => sourceCache.clear());
+
   it('reads structure elements and the shared class source once for multiple members', async () => {
     const client = {
       objectStructureElements: jest.fn().mockResolvedValue([methodElement(), methodElement({ name: 'OTHER' })]),

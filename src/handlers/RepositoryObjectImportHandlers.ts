@@ -15,7 +15,7 @@ import { SafeAbapError } from '../safe/errors.js';
 import type { RepositoryObjectImportWorkflow } from '../safe/RepositoryObjectImportWorkflow.js';
 import { serializeJsonText } from '../lib/jsonResponse';
 
-const IMPORT_TOOL_NAMES = new Set([
+export const IMPORT_TOOL_NAMES = new Set([
   'previewRepositoryObjectImport',
   'applyRepositoryObjectImport',
   'getRepositoryObjectImportStatus'

@@ -1,9 +1,11 @@
 import { SourceCache, sourceCache } from '../lib/sourceCache';
 
 describe('SourceCache', () => {
-  let now = 0;
+  let now: number;
   const createCache = (overrides: Partial<ConstructorParameters<typeof SourceCache>[0]> = {}) =>
     new SourceCache({ maxEntries: 2, maxItemBytes: 10, ttlMs: 100, now: () => now, ...overrides });
+
+  beforeEach(() => { now = 0; });
 
   it('stores and retrieves source', () => {
     const cache = createCache(); cache.set('/a', 'source'); expect(cache.get('/a')).toBe('source');

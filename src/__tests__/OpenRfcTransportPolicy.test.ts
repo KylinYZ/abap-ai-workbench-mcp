@@ -1,4 +1,4 @@
-import { jest } from '@jest/globals';
+import { describe, expect, it, vi } from 'vitest';
 
 /**
  * ============================================================================
@@ -18,10 +18,8 @@ import { jest } from '@jest/globals';
 
 // mock 掉 open-rfc 的 Client：捕获构造参数，open/call/close 返回最小桩
 const clientConstructs: Array<Record<string, unknown>> = [];
-jest.mock('@kylinyz/open-rfc', () => ({
-  // languageIsoToSap 在构造器中未用到，但保留同签名以防后续接线
-  languageIsoToSap: (value: string) => value,
-  Client: jest.fn().mockImplementation(function (...args: unknown[]) {
+vi.mock('@kylinyz/open-rfc', () => ({
+  Client: vi.fn(function (...args: unknown[]) {
     clientConstructs.push((args[1] as Record<string, unknown>) ?? {});
     return {
       open: async () => undefined,
@@ -48,11 +46,12 @@ const PARAMS = normalizeRfcConnectionParams({
 describe('OpenRfcTransport recursive serializer policy wiring', () => {
   beforeEach(() => {
     clientConstructs.length = 0;
-    (Client as unknown as jest.Mock).mockClear();
+    vi.mocked(Client).mockClear();
   });
 
   it('default construction injects the classic-xRFC observation policy', async () => {
     const transport = new OpenRfcTransport(PARAMS);
+    expect(Client).not.toHaveBeenCalled();
     await transport.connect();
     // Client 构造参数：[connectionParameters, clientOptions]
     expect(Client).toHaveBeenCalledTimes(1);

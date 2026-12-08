@@ -18,7 +18,7 @@ import type { CloneObjectWorkflow } from '../safe/CloneObjectWorkflow.js';
 import type { ElicitRequestFormParams, ElicitResult } from '../lib/McpErrorCompat.js';
 import { serializeJsonText } from '../lib/jsonResponse';
 
-const CLONE_TOOL_NAMES = new Set([
+export const CLONE_TOOL_NAMES = new Set([
   'previewCloneObject', 'applyCloneObject', 'getCloneObjectStatus'
 ]);
 

@@ -14,7 +14,7 @@ export interface SafeAdvancedWorkflowPort extends AdvancedOperationStatusReader 
   previewRapOperation(args: Record<string, unknown>): Promise<AdvancedOperationPreviewResult>;
 }
 
-const SAFE_ADVANCED_TOOL_NAMES = new Set([
+export const SAFE_ADVANCED_TOOL_NAMES = new Set([
   'previewDdicPropertyChange',
   'applyDdicPropertyChange',
   'previewPackageChange',

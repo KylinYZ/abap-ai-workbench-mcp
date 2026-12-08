@@ -1,4 +1,4 @@
-import { jest } from '@jest/globals';
+import { describe, expect, it, vi as jest } from 'vitest';
 
 /**
  * ============================================================================

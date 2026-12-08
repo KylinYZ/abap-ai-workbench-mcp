@@ -34,7 +34,7 @@ describe("AbortSignal requests", () => {
     return client
   }
 
-  beforeAll(done => {
+  beforeAll(async () => {
     server = createServer((request, result) => {
       ports.push(request.socket.remotePort!)
       if (request.url?.startsWith('/encoding')) {
@@ -77,16 +77,20 @@ describe("AbortSignal requests", () => {
       result.writeHead(200)
       result.end("ok")
     })
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address() as AddressInfo
-      baseURL = `http://127.0.0.1:${address.port}`
-      done()
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, "127.0.0.1", () => {
+        server.off('error', reject)
+        resolve()
+      })
     })
+    const address = server.address() as AddressInfo
+    baseURL = `http://127.0.0.1:${address.port}`
   })
 
-  afterAll(done => {
+  afterAll(async () => {
     for (const client of clients) client.close()
-    server.close(done)
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
   })
 
   test('reuses a TCP socket and preserves raw JSON responses and headers', async () => {

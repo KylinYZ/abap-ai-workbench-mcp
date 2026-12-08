@@ -1,4 +1,4 @@
-import { readFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { resolve } from 'path';
 import {
   REPOSITORY_OBJECT_KINDS,
@@ -63,15 +63,17 @@ export interface RepositoryCreationMaturityEvidenceManifest {
   unresolvedValidationIdentities: UnresolvedRepositoryValidationIdentity[];
 }
 
-const MANIFEST_PATH = resolve(
-  __dirname,
-  '../../docs/evidence/repository-creation-maturity-evidence.json'
-);
-
-export const REPOSITORY_CREATION_MATURITY_EVIDENCE = loadRepositoryCreationMaturityEvidence();
+export function resolveRepositoryCreationMaturityEvidencePath(directory = __dirname): string {
+  for (const parent of ['..', '../..']) {
+    const root = resolve(directory, parent);
+    const manifest = resolve(root, 'docs/evidence/repository-creation-maturity-evidence.json');
+    if (existsSync(resolve(root, 'package.json')) && existsSync(manifest)) return manifest;
+  }
+  throw new Error('Repository creation maturity evidence is missing from the package.');
+}
 
 export function loadRepositoryCreationMaturityEvidence(
-  path = MANIFEST_PATH
+  path = resolveRepositoryCreationMaturityEvidencePath()
 ): RepositoryCreationMaturityEvidenceManifest {
   let value: unknown;
   try {
@@ -81,6 +83,18 @@ export function loadRepositoryCreationMaturityEvidence(
   }
   return validateManifestShape(value);
 }
+
+let defaultManifest: RepositoryCreationMaturityEvidenceManifest | undefined;
+
+function getDefaultManifest(): RepositoryCreationMaturityEvidenceManifest {
+  return defaultManifest ??= loadRepositoryCreationMaturityEvidence();
+}
+
+export const REPOSITORY_CREATION_MATURITY_EVIDENCE: RepositoryCreationMaturityEvidenceManifest = {
+  get schemaVersion() { return getDefaultManifest().schemaVersion; },
+  get records() { return getDefaultManifest().records; },
+  get unresolvedValidationIdentities() { return getDefaultManifest().unresolvedValidationIdentities; }
+};
 
 export function validateRepositoryCreationMaturityEvidence(
   capabilities: RepositoryCreationCapabilityDefinition[],

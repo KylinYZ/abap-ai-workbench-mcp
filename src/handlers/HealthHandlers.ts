@@ -12,7 +12,7 @@ import type { ToolDefinition } from '../types/tools.js';
 import type { HealthCapability } from '../adt/HealthApi.js';
 import { serializeJsonText } from '../lib/jsonResponse';
 
-const HEALTH_TOOL_NAMES = new Set(['analyzeHealth']);
+export const HEALTH_TOOL_NAMES = new Set(['analyzeHealth']);
 
 export class HealthHandlers {
   constructor(private readonly health: HealthCapability) {}

@@ -20,7 +20,7 @@ import type { RenameControlledWorkflow } from '../safe/RenameControlledWorkflow.
 import type { ElicitRequestFormParams, ElicitResult } from '../lib/McpErrorCompat.js';
 import { serializeJsonText } from '../lib/jsonResponse';
 
-const RENAME_TOOL_NAMES = new Set([
+export const RENAME_TOOL_NAMES = new Set([
   'previewControlledRename', 'applyControlledRename', 'getControlledRenameStatus'
 ]);
 

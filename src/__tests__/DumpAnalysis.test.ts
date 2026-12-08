@@ -106,7 +106,7 @@ describe('DumpAnalysisHandlers', () => {
   const readMock = jest.fn();
   const handlers = new DumpAnalysisHandlers({ read: readMock } as any);
 
-  beforeEach(() => readMock.mockReset());
+  beforeEach(() => { readMock.mockReset(); });
 
   it('claims exactly its two tool names with read-only metadata', () => {
     const tools = handlers.getTools();

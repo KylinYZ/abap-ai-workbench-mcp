@@ -20,7 +20,7 @@ type SafeToolDefinition = ToolDefinition & {
   };
 };
 
-const SAFE_TOOL_NAMES = new Set([
+export const SAFE_TOOL_NAMES = new Set([
   'inspectAbapObject',
   'previewAbapChange',
   'applyAbapChange',

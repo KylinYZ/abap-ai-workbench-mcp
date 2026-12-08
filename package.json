@@ -28,9 +28,10 @@
     "docs/agent-setup-prompt.md"
   ],
   "scripts": {
-    "test": "jest",
-    "test:watch": "jest --watch",
-    "test:coverage": "jest --coverage",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:shuffle": "vitest run --sequence.shuffle",
+    "test:coverage": "vitest run --coverage",
     "test:sap-dev:readonly": "node ./scripts/sap-dev-readonly-smoke.mjs",
     "test:sap-dev:readonly:ttl": "node ./scripts/sap-dev-readonly-smoke.mjs --verify-ttl",
     "test:sap-dev:session-resilience": "node ./scripts/sap-session-resilience-smoke.mjs",
@@ -46,9 +47,9 @@
     "check:vsp-capability-parity": "node ./scripts/check-vsp-capability-parity.mjs --check",
     "check:repository-creation-coverage": "npm run build --silent && node ./scripts/check-repository-creation-coverage.mjs",
     "audit:eclipse-adt-creation": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/audit-eclipse-adt-creation.ps1",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "node ./scripts/build.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "verify": "npm run typecheck && npm test && npm run check:repository-creation-coverage",
+    "verify": "npm run typecheck && npm test && npm run check:repository-creation-coverage && npm run check:vsp-capability-parity",
     "start": "node ./dist/index.js",
     "dev": "npx @modelcontextprotocol/inspector ./dist/index.js",
     "prepublishOnly": "npm run typecheck && npm run build",
@@ -122,11 +123,11 @@
   "devDependencies": {
     "@modelcontextprotocol/client": "^2.2.0",
     "@modelcontextprotocol/sdk": "^1.29.0",
-    "@types/jest": "^29.5.14",
     "@types/node": "^22.10.10",
     "@types/sprintf-js": "^1.1.4",
-    "jest": "^29.7.0",
-    "ts-jest": "^29.2.5",
-    "typescript": "^5.7.3"
+    "@vitest/coverage-istanbul": "^5.1.2",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.7.3",
+    "vitest": "^5.1.2"
   }
 }
