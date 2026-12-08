@@ -3,6 +3,7 @@ import { DebugOperationPlanStore } from '../safe/DebugOperationPlanStore';
 import { DebugSessionAuthorizationStore } from '../safe/DebugSessionAuthorizationStore';
 import { SafetyPolicy } from '../safe/SafetyPolicy';
 import { DebugListenerRequestError } from '../adt/api/debugger';
+import { AdtErrorException } from '../adt/AdtException';
 
 describe('DebugControlWorkflow', () => {
   function setup(overrides: Record<string, jest.Mock> = {}) {
@@ -143,6 +144,33 @@ describe('DebugControlWorkflow', () => {
       command: { command: 'stepJumpToLine', url: '/source#42' } as never
     })).rejects.toThrow('separate preview');
     expect(client.debuggerStep).not.toHaveBeenCalled();
+  });
+
+  it('treats SAP debuggeeEnded as a successful completed continue', async () => {
+    const ended = AdtErrorException.create(
+      500,
+      { 'com.sap.adt.communicationFramework.subType': 'debuggeeEnded' },
+      '',
+      'Debuggee ended'
+    );
+    const { workflow, client, audit } = setup({ debuggerStep: jest.fn().mockRejectedValue(ended) });
+    const authorizationId = await attachAndAuthorize(workflow);
+
+    await expect(workflow.executeCommand({
+      authorizationId,
+      targetUser: 'DEVUSER',
+      command: { command: 'stepContinue' }
+    })).resolves.toMatchObject({
+      status: 'success',
+      paused: false,
+      debuggeeEnded: true,
+      authorizationRevoked: true
+    });
+    expect(client.debuggerStackTrace).toHaveBeenCalledTimes(1);
+    expect(audit.append).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: 'DEBUG_COMMAND_EXECUTED',
+      resultSummary: 'debuggeeEnded;authorizationRevoked=true'
+    }));
   });
 
   it('executes a separately previewed jump and rereads the stack', async () => {

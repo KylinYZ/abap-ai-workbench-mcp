@@ -431,8 +431,6 @@ export class AbapAdtServer extends Server {
     this.feedHandlers = new FeedHandlers(readClient);
     this.queryHandlers = new QueryHandlers(readClient);
     this.revisionHandlers = new RevisionHandlers(readClient);
-    this.transportHandlers = new TransportHandlers(this.adtClient);
-    this.objectHandlers = new ObjectHandlers(this.adtClient);
     this.codeAnalysisHandlers = new CodeAnalysisHandlers(this.adtClient, readClient);
     this.objectLockHandlers = new ObjectLockHandlers(this.adtClient);
     this.objectSourceHandlers = new ObjectSourceHandlers(this.adtClient, readClient);

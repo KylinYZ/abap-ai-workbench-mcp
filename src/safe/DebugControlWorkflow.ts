@@ -200,20 +200,29 @@ export class DebugControlWorkflow {
     const command = parseSafeCommand(input.command);
 
     let stepResult: DebugStep | undefined;
+    let debuggeeEnded = false;
     try {
       if (command.command === 'goToStack') {
         await this.client.debuggerGoToStack(command.urlOrPosition);
       } else if (command.command === 'stepRunToLine') {
         stepResult = await this.client.debuggerStep(command.command, command.url);
       } else {
-        stepResult = await this.client.debuggerStep(command.command);
+        try {
+          stepResult = await this.client.debuggerStep(command.command);
+        } catch (error) {
+          if (command.command !== 'stepContinue' || !isAdtError(error)
+            || error.properties['com.sap.adt.communicationFramework.subType'] !== 'debuggeeEnded') throw error;
+          debuggeeEnded = true;
+        }
       }
       let stack: Awaited<ReturnType<SafeDebugClient['debuggerStackTrace']>> | undefined;
-      try {
-        stack = await this.client.debuggerStackTrace(true);
-      } catch (error) {
-        if (command.command !== 'stepContinue' || !stepResult || !isAdtError(error)
-          || error.properties['com.sap.adt.communicationFramework.subType'] !== 'noSessionAttached') throw error;
+      if (!debuggeeEnded) {
+        try {
+          stack = await this.client.debuggerStackTrace(true);
+        } catch (error) {
+          if (command.command !== 'stepContinue' || !stepResult || !isAdtError(error)
+            || error.properties['com.sap.adt.communicationFramework.subType'] !== 'noSessionAttached') throw error;
+        }
       }
       const authorizationRevoked = this.revokeIfDebuggeeChanged(targetUser, input.authorizationId, stepResult, !stack);
       await this.audit.append({
@@ -221,9 +230,13 @@ export class DebugControlWorkflow {
         debuggeeId: attachContext.debuggeeId,
         debugAuthHash: hashIdentifier(input.authorizationId),
         debugOperationKind: command.command,
-        resultSummary: `stackFrames=${stack?.stack.length ?? 0};authorizationRevoked=${authorizationRevoked}`
+        resultSummary: `${debuggeeEnded ? 'debuggeeEnded' : `stackFrames=${stack?.stack.length ?? 0}`};authorizationRevoked=${authorizationRevoked}`
       });
-      return { status: 'success', command, stepResult, stack, authorizationRevoked, ...(stack ? {} : { paused: false }) };
+      return {
+        status: 'success', command, stepResult, stack, authorizationRevoked,
+        ...(stack ? {} : { paused: false }),
+        ...(debuggeeEnded ? { debuggeeEnded: true } : {})
+      };
     } catch (error) {
       if (!isUncertainRemoteError(error)) throw error;
       const recoveryState = await this.safeStackRead();

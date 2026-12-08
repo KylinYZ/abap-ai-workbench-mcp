@@ -62,6 +62,31 @@ describe('tool catalog integrity and raw advanced role policy', () => {
     expect(workbench.getConfiguredToolCatalog(757).map(tool => tool.name)).toContain('previewRepositoryObjectCreation');
   });
 
+  it.each([true, false])('routes focused object and transport reads correctly with statelessReads=%s', async statelessReads => {
+    const previous = process.env.SAP_MCP_STATELESS_READS;
+    const server = configureServer('DEV', 'focused', { SAP_MCP_STATELESS_READS: String(statelessReads) });
+    if (previous === undefined) delete process.env.SAP_MCP_STATELESS_READS;
+    else process.env.SAP_MCP_STATELESS_READS = previous;
+    const mainClient = server['adtClient'];
+    const readClient = mainClient.statelessClone;
+    const mainSearch = jest.spyOn(mainClient, 'searchObject').mockResolvedValue([]);
+    const statelessSearch = jest.spyOn(readClient, 'searchObject').mockResolvedValue([]);
+    const mainTransport = jest.spyOn(mainClient, 'transportInfo').mockRejectedValue(new Error('fixture'));
+    const statelessTransport = jest.spyOn(readClient, 'transportInfo').mockRejectedValue(new Error('fixture'));
+
+    const objectUri = '/sap/bc/adt/programs/programs/zfixture/source/main';
+    await server['dispatchTool']('searchObject', { query: 'ZFIXTURE', max: 1 });
+    await expect(server['dispatchTool']('transportInfo', { objSourceUrl: objectUri })).rejects.toThrow('Failed to get transport info: fixture');
+
+    const [activeSearch, inactiveSearch] = statelessReads ? [statelessSearch, mainSearch] : [mainSearch, statelessSearch];
+    const [activeTransport, inactiveTransport] = statelessReads ? [statelessTransport, mainTransport] : [mainTransport, statelessTransport];
+    expect(activeSearch).toHaveBeenCalledWith('ZFIXTURE', undefined, 1);
+    expect(activeTransport).toHaveBeenCalledWith(objectUri, undefined, undefined);
+    expect(inactiveSearch).not.toHaveBeenCalled();
+    expect(inactiveTransport).not.toHaveBeenCalled();
+    expect(server['readExecutionGate'] === server['executionGate']).toBe(!statelessReads);
+  });
+
   it('discovers daily development chains without loading their individual schemas at startup', async () => {
     const server = configureServer('DEV', 'focused') as any;
     const results = await server.dispatchTool('sap', { action: 'develop', params: { action: 'search' } });
