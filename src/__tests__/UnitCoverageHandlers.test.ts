@@ -67,8 +67,8 @@ describe('UnitCoverageHandlers tool catalog', () => {
     expect(schema.required).toEqual(['objectType', 'objectName']);
     expect(schema.properties.objectType).toMatchObject({ enum: ['PROGRAM', 'CLASS', 'FUNCTION_MODULE'] });
     expect(schema.properties.objectName).toMatchObject({ minLength: 1, maxLength: 57 });
-    expect(schema.properties.riskLevel).toMatchObject({ enum: ['HARMLESS', 'DANGEROUS', 'CRITICAL'], optional: true });
-    expect(schema.properties.duration).toMatchObject({ enum: ['SHORT', 'MEDIUM', 'LONG'], optional: true });
+    expect(schema.properties.riskLevel).toMatchObject({ enum: ['HARMLESS', 'DANGEROUS', 'CRITICAL'] });
+    expect(schema.properties.duration).toMatchObject({ enum: ['SHORT', 'MEDIUM', 'LONG'] });
   });
 
   it('claims exactly its tool name via supports()', () => {

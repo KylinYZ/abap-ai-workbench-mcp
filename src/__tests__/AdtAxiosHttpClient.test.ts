@@ -1,6 +1,8 @@
 import { Agent, createServer, Server } from "http"
 import { Agent as HttpsAgent } from "https"
 import { AddressInfo } from "net"
+import { deflateSync, gzipSync } from 'node:zlib'
+import { AbapAdtServer } from '../index.js'
 import {
   AdtHTTP,
   HttpClient,
@@ -35,6 +37,22 @@ describe("AbortSignal requests", () => {
   beforeAll(done => {
     server = createServer((request, result) => {
       ports.push(request.socket.remotePort!)
+      if (request.url?.startsWith('/encoding')) {
+        const deflate = request.url.includes('deflate')
+        result.setHeader('Content-Encoding', deflate ? ' DeFlAtE ' : ' GZip ')
+        if (request.url.includes('empty')) result.writeHead(204).end()
+        else result.end((deflate ? deflateSync : gzipSync)('压缩内容'))
+        return
+      }
+      if (request.url?.startsWith('/echo')) {
+        const chunks: Buffer[] = []
+        request.on('data', (chunk: Buffer) => chunks.push(chunk))
+        request.on('end', () => result.end(JSON.stringify({
+          url: request.url, auth: request.headers.authorization,
+          type: request.headers['content-type'], body: Buffer.concat(chunks).toString()
+        })))
+        return
+      }
       if (request.url?.startsWith('/json')) {
         result.setHeader('Content-Type', 'application/json')
         result.setHeader('X-Observed-Encoding', request.headers['accept-encoding'] ?? '')
@@ -73,8 +91,8 @@ describe("AbortSignal requests", () => {
 
   test('reuses a TCP socket and preserves raw JSON responses and headers', async () => {
     const client = createClient()
-    for (const agent of [client['axios'].defaults.httpAgent, client['axios'].defaults.httpsAgent]) {
-      expect(agent.options).toMatchObject({ keepAlive: true, timeout: 55_000, keepAliveMsecs: 15_000 })
+    for (const agent of [client['httpAgent']!, client['httpsAgent']!]) {
+      expect(agent).toHaveProperty('options', expect.objectContaining({ keepAlive: true, timeout: 55_000, keepAliveMsecs: 15_000 }))
       expect(agent).toMatchObject({ maxSockets: 16, maxFreeSockets: 8 })
     }
     for (let index = 0; index < 2; index++) {
@@ -90,8 +108,11 @@ describe("AbortSignal requests", () => {
     const httpsAgent = new HttpsAgent({ rejectUnauthorized: true })
     const client = createClient({ httpAgent, httpsAgent, restrictToConfiguredTarget: true })
     try {
-      expect(client['axios'].defaults.httpAgent).toBe(httpAgent)
-      expect(client['axios'].defaults.httpsAgent).toBe(httpsAgent)
+      const addRequest = jest.spyOn(httpAgent as any, 'addRequest')
+      await client.request({ url: '/ok' })
+      expect(addRequest).toHaveBeenCalledTimes(1)
+      expect(client['httpsAgent']).toBeUndefined()
+      expect(client['config']?.httpsAgent).toBe(httpsAgent)
       await expect(client.request({ url: 'http://other.invalid/json' })).rejects.toThrow('origin')
       await expect(client.request({ url: baseURL.replace('://', '://user@') })).rejects.toThrow('origin')
       await expect(client.request({ url: '/json?sap-client=002' })).rejects.toThrow('client')
@@ -103,7 +124,23 @@ describe("AbortSignal requests", () => {
     }
   })
 
-  test("aborts an in-flight Axios request without waiting for timeout", async () => {
+  test('reuses the same connection after idling longer than the request timeout', async () => {
+    const client = createClient()
+    await client.request({ url: '/ok', timeout: 150 })
+    const firstPort = ports.at(-1)
+    const connection = jest.fn()
+    server.on('connection', connection)
+    try {
+      await new Promise(resolve => setTimeout(resolve, 250))
+      await expect(client.request({ url: '/ok', timeout: 150 })).resolves.toMatchObject({ body: 'ok' })
+      expect(connection).toHaveBeenCalledTimes(0)
+      expect(ports.at(-1)).toBe(firstPort)
+    } finally {
+      server.off('connection', connection)
+    }
+  })
+
+  test("aborts an in-flight HTTP request without waiting for timeout", async () => {
     const client = createClient()
     const controller = new AbortController()
     const startedAt = Date.now()
@@ -128,6 +165,34 @@ describe("AbortSignal requests", () => {
       body: "ok",
       status: 200
     })
+  })
+
+  test('supports pre-abort, timeout, decompression and empty HEAD/204 responses', async () => {
+    const client = createClient()
+    await expect(client.request({ url: '/hang', signal: AbortSignal.abort() })).rejects.toMatchObject({ code: REQUEST_CANCELLED_CODE })
+    await expect(client.request({ url: '/hang', timeout: 25 })).rejects.toMatchObject({ code: 'ECONNABORTED' })
+    for (const url of ['/encoding/gzip', '/encoding/deflate']) {
+      await expect(client.request({ url })).resolves.toMatchObject({ body: '压缩内容' })
+      await expect(client.request({ url, method: 'HEAD' })).resolves.toMatchObject({ body: '' })
+    }
+    await expect(client.request({ url: '/encoding/empty' })).resolves.toMatchObject({ status: 204, body: '' })
+  })
+
+  test('preserves query parameters, body bytes, content type and explicit authorization', async () => {
+    const client = createClient({ restrictToConfiguredTarget: true, auth: { username: 'dev', password: 'fixture' } })
+    const send = async (body: string | Buffer, authorization?: string) => JSON.parse((await client.request({
+      url: '/echo?existing=1', qs: { added: 'x y', missing: undefined }, method: 'POST', body,
+      headers: { 'Content-Type': 'text/plain', ...(authorization ? { Authorization: authorization } : {}) }
+    })).body)
+    expect(await send('')).toEqual({ url: '/echo?existing=1&added=x+y&sap-client=001',
+      auth: 'Basic ' + Buffer.from('dev:fixture').toString('base64'), type: 'text/plain', body: '' })
+    expect(await send(Buffer.from('源代码'), 'Bearer local')).toMatchObject({ auth: 'Bearer local', body: '源代码' })
+  })
+
+  test('loads the HTTP client and MCP server without loading axios', async () => {
+    expect(AbapAdtServer).toBeDefined()
+    await createClient().request({ url: '/ok' })
+    expect(Object.keys(require.cache).filter(path => /[\\/]node_modules[\\/]axios[\\/]/.test(path))).toEqual([])
   })
 
   test("preserves ordinary response headers required by ADT create contracts", async () => {
@@ -166,5 +231,51 @@ describe("AbortSignal requests", () => {
     expect(isRequestCancelled(transportError)).toBe(true)
     expect(isRequestCancelled(fromException(transportError))).toBe(true)
     expect(isRequestCancelled(new Error("network failed"))).toBe(false)
+  })
+})
+
+describe('ADT session probes', () => {
+  const discovery = '/sap/bc/adt/core/discovery'
+  const graph = '/sap/bc/adt/compatibility/graph'
+  const missingToken = { ...response, headers: {} }
+
+  test.each([405, 501, 404, 200, 204])('remembers GET discovery after an incompatible HEAD (%i)', async status => {
+    const request = jest.fn(async (options: HttpClientOptions) => options.method === 'HEAD'
+      ? { ...missingToken, status } : response)
+    const adt = new AdtHTTP({ request }, 'developer', 'fixture', '100', 'EN')
+    await adt.login()
+    expect(adt.csrfToken).toBe('token')
+    expect(request.mock.calls.map(([call]) => [call.method, call.url])).toEqual([['HEAD', discovery], ['GET', discovery]])
+    await adt['keep_session']()
+    await adt['keep_session']()
+    await adt.reconnect()
+    await adt.dropSession()
+    expect(request.mock.calls.slice(2).map(([call]) => [call.method, call.url])).toEqual(Array(3).fill(['GET', discovery]))
+    expect(adt.loggedin).toBe(false)
+  })
+
+  test.each([404, 405, 501, 200])('keeps compatibility graph after discovery GET fails (%i)', async status => {
+    const request = jest.fn(async (options: HttpClientOptions) => options.url === discovery
+      ? { ...missingToken, status: options.method === 'HEAD' ? 405 : status } : response)
+    const adt = new AdtHTTP({ request }, 'developer', 'fixture', '100', 'EN')
+    await adt.login()
+    await adt.login()
+    await adt['keep_session']()
+    await adt['keep_session']()
+    expect(request.mock.calls.map(([call]) => [call.method, call.url])).toEqual([
+      ['HEAD', discovery], ['GET', discovery], ['GET', graph], ['GET', graph], ['GET', graph]
+    ])
+  })
+
+  test('logs in with an empty HEAD response and fails immediately on an authentication error', async () => {
+    const request = jest.fn(async (_options: HttpClientOptions) => response)
+    const adt = new AdtHTTP({ request }, 'developer', 'fixture', '100', 'EN')
+    await adt.login()
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ method: 'HEAD', url: discovery }))
+    expect(adt.csrfToken).toBe('token')
+    request.mockResolvedValueOnce({ ...response, status: 401 })
+    await expect(adt.login()).rejects.toBeDefined()
+    expect(request).toHaveBeenCalledTimes(2)
   })
 })

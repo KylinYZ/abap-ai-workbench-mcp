@@ -187,9 +187,9 @@ function changePackageSchema(preview: boolean): ToolDefinition['inputSchema'] {
         properties: {
             oldPackage: { type: 'string', maxLength: 255 },
             newPackage: { type: 'string', maxLength: 255 },
-            transport: { type: 'string', maxLength: 64, optional: true },
-            title: { type: 'string', maxLength: 255, optional: true },
-            rootUserContent: { type: 'string', maxLength: 8192, optional: true },
+            transport: { type: 'string', maxLength: 64 },
+            title: { type: 'string', maxLength: 255 },
+            rootUserContent: { type: 'string', maxLength: 8192 },
             ignoreSyntaxErrorsAllowed: { type: 'boolean' },
             ignoreSyntaxErrors: { type: 'boolean' },
             adtObjectUri: { type: 'string', maxLength: 2048 },

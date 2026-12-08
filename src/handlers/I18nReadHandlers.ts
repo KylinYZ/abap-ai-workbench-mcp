@@ -84,11 +84,10 @@ export class I18nReadHandlers {
       minLength: 1,
       maxLength: NAME_MAX_LENGTH
     };
-    const languageProp = (required: boolean) => ({
+    const languageProp = {
       type: 'string' as const,
-      description: 'SAP language key (1-2 letters, e.g. EN, DE, ZH).',
-      ...(required ? {} : { optional: true })
-    });
+      description: 'SAP language key (1-2 letters, e.g. EN, DE, ZH).'
+    };
     return [
       {
         name: 'getObjectContentInLanguage',
@@ -97,7 +96,7 @@ export class I18nReadHandlers {
         inputSchema: {
           type: 'object',
           additionalProperties: false,
-          properties: { objectType: kindProp, objectName: nameProp, language: languageProp(true) },
+          properties: { objectType: kindProp, objectName: nameProp, language: languageProp },
           required: ['objectType', 'objectName', 'language']
         },
         ...readOnly
@@ -111,7 +110,7 @@ export class I18nReadHandlers {
           additionalProperties: false,
           properties: {
             dataElement: { type: 'string', description: 'Exact data element name.', minLength: 1, maxLength: 30 },
-            language: { ...languageProp(true) }
+            language: languageProp
           },
           required: ['dataElement', 'language']
         },
@@ -126,7 +125,7 @@ export class I18nReadHandlers {
           additionalProperties: false,
           properties: {
             program: { type: 'string', description: 'Exact program name.', minLength: 1, maxLength: NAME_MAX_LENGTH },
-            language: { ...languageProp(true) }
+            language: languageProp
           },
           required: ['program', 'language']
         },
@@ -142,8 +141,8 @@ export class I18nReadHandlers {
           properties: {
             objectType: kindProp,
             objectName: nameProp,
-            sourceLanguage: { ...languageProp(true) },
-            targetLanguage: { ...languageProp(true) }
+            sourceLanguage: languageProp,
+            targetLanguage: languageProp
           },
           required: ['objectType', 'objectName', 'sourceLanguage', 'targetLanguage']
         },

@@ -3,7 +3,7 @@ import { ADTClient, AdtHTTP, HttpClientException, cacheableReadRequest, session_
 import { StatelessConcurrencyLimiter } from '../lib/StatelessConcurrencyLimiter.js';
 import { sourceCache, sourceCacheScope } from '../lib/sourceCache.js';
 
-const graph = '/sap/bc/adt/compatibility/graph';
+const graph = '/sap/bc/adt/core/discovery';
 const select = '/sap/bc/adt/datapreview/freestyle';
 const ok = (headers = {}) => ({ status: 200, statusText: 'OK', body: '', headers });
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));

@@ -155,7 +155,6 @@ function cdsAnalysisInputSchema(): ToolDefinition['inputSchema'] {
         type: 'string',
         description: 'CDS object type; only DDLS (DDL source) is supported.',
         enum: ['DDLS'],
-        optional: true
       },
       objectName: {
         type: 'string',

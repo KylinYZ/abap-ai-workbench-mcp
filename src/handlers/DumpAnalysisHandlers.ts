@@ -72,11 +72,11 @@ export class DumpAnalysisHandlers {
           properties: {
             from: { type: 'string', description: 'ISO-8601 start timestamp with an explicit target-system offset.', maxLength: 40 },
             to: { type: 'string', description: 'ISO-8601 end timestamp with the same explicit target-system offset.', maxLength: 40 },
-            limit: { type: 'number', description: 'Maximum dumps to read before aggregation; defaults to 20.', minimum: 1, maximum: 50, optional: true },
-            user: { type: 'string', description: 'Optional exact SAP user filter.', maxLength: 40, optional: true },
-            objectName: { type: 'string', description: 'Optional contained ABAP object-name filter.', maxLength: 128, optional: true },
-            runtimeError: { type: 'string', description: 'Optional contained runtime-error filter.', maxLength: 128, optional: true },
-            exception: { type: 'string', description: 'Optional contained exception-class filter.', maxLength: 128, optional: true }
+            limit: { type: 'number', description: 'Maximum dumps to read before aggregation; defaults to 20.', minimum: 1, maximum: 50 },
+            user: { type: 'string', description: 'Optional exact SAP user filter.', maxLength: 40 },
+            objectName: { type: 'string', description: 'Optional contained ABAP object-name filter.', maxLength: 128 },
+            runtimeError: { type: 'string', description: 'Optional contained runtime-error filter.', maxLength: 128 },
+            exception: { type: 'string', description: 'Optional contained exception-class filter.', maxLength: 128 }
           },
           required: ['from', 'to']
         }
@@ -89,11 +89,11 @@ export class DumpAnalysisHandlers {
           additionalProperties: false,
           properties: {
             runtimeError: { type: 'string', description: 'Runtime error (exception) name to match, e.g. CX_SY_ZERODIVIDE.', minLength: 1, maxLength: 128 },
-            program: { type: 'string', description: 'Optional terminated-program name to narrow the match.', minLength: 1, maxLength: 40, optional: true },
+            program: { type: 'string', description: 'Optional terminated-program name to narrow the match.', minLength: 1, maxLength: 40 },
             from: { type: 'string', description: 'ISO-8601 start timestamp with an explicit target-system offset.', maxLength: 40 },
             to: { type: 'string', description: 'ISO-8601 end timestamp with the same explicit target-system offset.', maxLength: 40 },
-            limit: { type: 'number', description: 'Maximum dumps to read before matching; defaults to 20.', minimum: 1, maximum: 50, optional: true },
-            user: { type: 'string', description: 'Optional exact SAP user filter.', maxLength: 40, optional: true }
+            limit: { type: 'number', description: 'Maximum dumps to read before matching; defaults to 20.', minimum: 1, maximum: 50 },
+            user: { type: 'string', description: 'Optional exact SAP user filter.', maxLength: 40 }
           },
           required: ['runtimeError', 'from', 'to']
         }

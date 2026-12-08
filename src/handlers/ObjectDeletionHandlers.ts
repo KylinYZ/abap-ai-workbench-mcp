@@ -25,7 +25,6 @@ export class ObjectDeletionHandlers extends BaseHandler {
             transport: { 
               type: 'string',
               description: 'Transport request number',
-              optional: true
             }
           },
           required: ['objectUrl', 'lockHandle']

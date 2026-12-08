@@ -10,6 +10,23 @@ const guardrails = {
 };
 
 describe('request limits', () => {
+  it.each([{}, { memberName: 'X', memberNames: ['Y'] }, { memberNames: [] }, { memberNames: [' '] },
+    { memberNames: ['X\n'] }, { memberNames: Array(21).fill('X') }])('rejects an invalid member selector %#', args => {
+    expect(() => applyToolArgumentLimits('getAbapMemberSource', args, guardrails)).toThrow(/memberName/);
+  });
+
+  it('accepts bounded single and multi-member selectors', () => {
+    for (const args of [{ memberName: 'X' }, { memberNames: ['X', 'Y'] }]) {
+      expect(applyToolArgumentLimits('getAbapMemberSource', args, guardrails)).toEqual(args);
+    }
+  });
+
+  it.each([undefined, [], [[]], [null], [{ url: '/fixture' }], [{ objectName: 'Z1' }],
+    [{ objectType: 'CLASS', objectName: '\nZ1' }], [{ objectType: 'CLASS', objectName: 'Z1', classInclude: 0 }],
+    [{ objectType: 'CLASS', objectName: 'Z1', startLine: 0 }]])('rejects an invalid source batch %#', objects => {
+    expect(() => applyToolArgumentLimits('readObjects', { objects }, guardrails)).toThrow();
+  });
+
   it('forwards the explicit repository import batch activation mode', () => {
     const args = { packageName: '$FIXTURE', activationMode: 'batch' };
     expect(applyToolArgumentLimits('previewRepositoryObjectImport', args, guardrails)).toEqual(args);

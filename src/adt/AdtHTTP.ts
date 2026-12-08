@@ -90,7 +90,7 @@ export interface RequestOptions extends ClientOptions {
   baseURL?: string
   timeout?: number
   auth?: BasicCredentials
-  body?: string
+  body?: string | Buffer
   url?: string
 }
 
@@ -193,7 +193,14 @@ function isDatapreviewBudgetError(error: AdtException, reusedSession: boolean): 
   return (isHttpError(error) ? error.status : isAdtError(error) ? error.response?.status : undefined) === 500
 }
 
+const SESSION_PROBES = [
+  { method: 'HEAD', url: '/sap/bc/adt/core/discovery' },
+  { method: 'GET', url: '/sap/bc/adt/core/discovery' },
+  { method: 'GET', url: '/sap/bc/adt/compatibility/graph' }
+] as const
+
 export class AdtHTTP {
+  private sessionProbe = 0
   readonly baseURL: string
   readonly id: number
   readonly password?: string
@@ -298,7 +305,7 @@ export class AdtHTTP {
       if (bearer) this.bearer = bearer
       else this.auth = { username: this.username, password: this.password || '' }
       const fresh = sessionSnapshot(observed + 1)
-      const response = await this.send('/sap/bc/adt/compatibility/graph', { qs }, fresh)
+      const response = await this.probeSession((url, method) => this.send(url, { method, qs }, fresh), true)
       if (this.session.generation !== observed) throw adtException('The SAP login was cancelled')
       this.session = this.snapshotFromResponse(fresh, response)
       this.datapreviewQueries = 0
@@ -352,7 +359,7 @@ export class AdtHTTP {
     const previousMode = this.stateful
     this.applySessionMode(session_types.stateless)
     try {
-      await this._request("/sap/bc/adt/compatibility/graph", {})
+      await this.probeSession((url, method) => this._request(url, { method }))
     } finally {
       this.resetLocalSessionState()
       this.applySessionMode(previousMode)
@@ -405,7 +412,7 @@ export class AdtHTTP {
   private keep_session = async () => {
     if (this.needKeepalive && this.loggedin) {
       try {
-        await this._request("/sap/bc/adt/compatibility/graph", {})
+        await this.probeSession((url, method) => this._request(url, { method }))
         this.notifySessionEvent({ type: "keepalive-success" })
       } catch (error) {
         const status = typeof (error as { status?: unknown })?.status === "number"
@@ -419,6 +426,32 @@ export class AdtHTTP {
       }
     }
     this.needKeepalive = true
+  }
+  private async probeSession(
+    request: (url: string, method: Method) => Promise<HttpClientResponse>,
+    fetchCsrf = false
+  ): Promise<HttpClientResponse> {
+    for (let index = this.sessionProbe; index < SESSION_PROBES.length; index++) {
+      const { url, method } = SESSION_PROBES[index]
+      const last = index === SESSION_PROBES.length - 1
+      let response: HttpClientResponse
+      try {
+        response = await request(url, method)
+      } catch (error) {
+        const failure = fromException(error, { url, method })
+        const status = isHttpError(failure) ? failure.status : isAdtError(failure) ? failure.response?.status : undefined
+        if (!last && (status === 404 || status === 405 || status === 501)) continue
+        throw error
+      }
+      const token = response.headers[CSRF_TOKEN_HEADER]
+      if (fetchCsrf && (!isString(token) || !token.trim() || token.toLowerCase() === 'fetch')) {
+        if (!last) continue
+        throw adtException('SAP session probe did not return an x-csrf-token header')
+      }
+      this.sessionProbe = Math.max(this.sessionProbe, index)
+      return response
+    }
+    throw adtException('No SAP session probe is available')
   }
   private resetLocalSessionState() {
     this.session = sessionSnapshot(this.session.generation + 1)

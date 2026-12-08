@@ -85,13 +85,13 @@ export class SpoolJobHandlers {
           type: 'object',
           additionalProperties: false,
           properties: {
-            owner: { type: 'string', description: 'Filter by owner (exact, case-insensitive).', optional: true },
-            title: { type: 'string', description: 'Filter by title, * wildcards allowed (SQL LIKE).', optional: true },
-            program: { type: 'string', description: 'Filter by the writing program (matches RQ2NAME, first 12 characters).', optional: true },
-            job: { type: 'string', description: 'Only spool requests written by this job name (resolved via TBTCP.LISTIDENT).', optional: true },
-            from: { type: 'string', description: 'Creation date lower bound (YYYY-MM-DD).', optional: true },
-            to: { type: 'string', description: 'Creation date upper bound (YYYY-MM-DD).', optional: true },
-            limit: { type: 'number', description: `Maximum requests to return; default 50, cap ${MAX_LIST_LIMIT}.`, minimum: 1, maximum: MAX_LIST_LIMIT, optional: true }
+            owner: { type: 'string', description: 'Filter by owner (exact, case-insensitive).' },
+            title: { type: 'string', description: 'Filter by title, * wildcards allowed (SQL LIKE).' },
+            program: { type: 'string', description: 'Filter by the writing program (matches RQ2NAME, first 12 characters).' },
+            job: { type: 'string', description: 'Only spool requests written by this job name (resolved via TBTCP.LISTIDENT).' },
+            from: { type: 'string', description: 'Creation date lower bound (YYYY-MM-DD).' },
+            to: { type: 'string', description: 'Creation date upper bound (YYYY-MM-DD).' },
+            limit: { type: 'number', description: `Maximum requests to return; default 50, cap ${MAX_LIST_LIMIT}.`, minimum: 1, maximum: MAX_LIST_LIMIT }
           }
         },
         ...readOnly
@@ -104,13 +104,13 @@ export class SpoolJobHandlers {
           type: 'object',
           additionalProperties: false,
           properties: {
-            name: { type: 'string', description: 'Job name filter: exact, or * wildcards (SQL LIKE).', optional: true },
-            user: { type: 'string', description: 'Filter by scheduling user (exact).', optional: true },
-            status: { type: 'string', description: 'Status codes, e.g. F (finished), R (active), A (cancelled); comma or space separated.', optional: true },
-            program: { type: 'string', description: 'Only jobs with a step running this program.', optional: true },
-            from: { type: 'string', description: 'Scheduled-date lower bound (YYYY-MM-DD).', optional: true },
-            to: { type: 'string', description: 'Scheduled-date upper bound (YYYY-MM-DD).', optional: true },
-            limit: { type: 'number', description: `Maximum jobs to return; default 50, cap ${MAX_LIST_LIMIT}.`, minimum: 1, maximum: MAX_LIST_LIMIT, optional: true }
+            name: { type: 'string', description: 'Job name filter: exact, or * wildcards (SQL LIKE).' },
+            user: { type: 'string', description: 'Filter by scheduling user (exact).' },
+            status: { type: 'string', description: 'Status codes, e.g. F (finished), R (active), A (cancelled); comma or space separated.' },
+            program: { type: 'string', description: 'Only jobs with a step running this program.' },
+            from: { type: 'string', description: 'Scheduled-date lower bound (YYYY-MM-DD).' },
+            to: { type: 'string', description: 'Scheduled-date upper bound (YYYY-MM-DD).' },
+            limit: { type: 'number', description: `Maximum jobs to return; default 50, cap ${MAX_LIST_LIMIT}.`, minimum: 1, maximum: MAX_LIST_LIMIT }
           }
         },
         ...readOnly

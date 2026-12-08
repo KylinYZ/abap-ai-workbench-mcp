@@ -51,13 +51,13 @@ describe('ApplicationLogHandlers tool catalog', () => {
     // schema 边界：禁止额外属性；全部参数可选（required 缺省）
     expect(tool.inputSchema.additionalProperties).toBe(false);
     expect(tool.inputSchema.required).toBeUndefined();
-    expect(tool.inputSchema.properties.object).toMatchObject({ type: 'string', maxLength: 20, optional: true });
-    expect(tool.inputSchema.properties.objectSubobject).toMatchObject({ maxLength: 20, optional: true });
-    expect(tool.inputSchema.properties.externalId).toMatchObject({ maxLength: 100, optional: true });
-    expect(tool.inputSchema.properties.userName).toMatchObject({ maxLength: 12, optional: true });
-    expect(tool.inputSchema.properties.maxResults).toMatchObject({ minimum: 1, maximum: 500, optional: true });
-    expect(tool.inputSchema.properties.timeFrom).toMatchObject({ type: 'string', optional: true });
-    expect(tool.inputSchema.properties.timeTo).toMatchObject({ type: 'string', optional: true });
+    expect(tool.inputSchema.properties.object).toMatchObject({ type: 'string', maxLength: 20 });
+    expect(tool.inputSchema.properties.objectSubobject).toMatchObject({ maxLength: 20 });
+    expect(tool.inputSchema.properties.externalId).toMatchObject({ maxLength: 100 });
+    expect(tool.inputSchema.properties.userName).toMatchObject({ maxLength: 12 });
+    expect(tool.inputSchema.properties.maxResults).toMatchObject({ minimum: 1, maximum: 500 });
+    expect(tool.inputSchema.properties.timeFrom).toMatchObject({ type: 'string' });
+    expect(tool.inputSchema.properties.timeTo).toMatchObject({ type: 'string' });
   });
 
   it('claims exactly its tool name via supports()', () => {

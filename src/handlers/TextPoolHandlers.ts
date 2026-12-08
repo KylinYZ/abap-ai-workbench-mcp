@@ -47,7 +47,7 @@ export class TextPoolHandlers {
         properties: {
           id: { type: 'string', description: 'symbols: 3-char number; selections: parameter name (<=8); headings: LISTHEADER/COLUMNHEADER_1-4.' },
           text: { type: 'string', description: 'Element text.' },
-          maxLength: { type: 'number', description: 'symbols only: @MaxLength directive (default 132).', minimum: 1, maximum: 132, optional: true }
+          maxLength: { type: 'number', description: 'symbols only: @MaxLength directive (default 132).', minimum: 1, maximum: 132 }
         }
       }
     };
@@ -62,7 +62,7 @@ export class TextPoolHandlers {
         inputSchema: {
           type: 'object',
           additionalProperties: false,
-          properties: { ...common, elements: elementsSchema, transport: { type: 'string', description: 'Optional transport/correction number.', optional: true } },
+          properties: { ...common, elements: elementsSchema, transport: { type: 'string', description: 'Optional transport/correction number.' } },
           required: ['program', 'category', 'elements']
         },
         annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },

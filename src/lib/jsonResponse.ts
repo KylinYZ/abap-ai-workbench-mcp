@@ -49,7 +49,22 @@ export function serializeJsonText(value: unknown, environment?: Record<string, s
 
 const compactResponseText = new WeakMap<object, { value: unknown; text: string }>();
 
-export function jsonToolResult<T extends object>(structuredContent: T) {
+export const INTERNAL_TOOL_RESULT = Symbol.for('sap.mcp.internalResult');
+
+export function attachInternalResult<T extends object>(result: T, payload: unknown): T {
+  return Object.defineProperty(result, INTERNAL_TOOL_RESULT, { value: payload });
+}
+
+export function readInternalResult(result: object): unknown {
+  return (result as Record<symbol, unknown>)[INTERNAL_TOOL_RESULT];
+}
+
+export function isEmitStructuredContentEnabled(environment = process.env): boolean {
+  const key = 'SAP_MCP_EMIT_STRUCTURED_CONTENT';
+  return booleanValue(environment[key], key, true);
+}
+
+export function jsonToolResult<T extends object>(structuredContent: T, outputSchema?: object) {
   const pretty = isJsonPrettyEnabled();
   let convertedBigInt = false;
   const text = JSON.stringify(structuredContent, (_key, item) => {
@@ -57,7 +72,9 @@ export function jsonToolResult<T extends object>(structuredContent: T) {
     convertedBigInt = true;
     return item.toString();
   }, pretty ? 2 : 0);
-  const result = { content: [{ type: 'text' as const, text }], structuredContent };
+  const emit = isEmitStructuredContentEnabled();
+  const result = attachInternalResult({ content: [{ type: 'text' as const, text }],
+    ...(emit || outputSchema ? { structuredContent } : {}) }, structuredContent);
   if (!pretty && !convertedBigInt) compactResponseText.set(result, { value: structuredContent, text });
   return result;
 }

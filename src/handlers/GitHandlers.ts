@@ -28,12 +28,10 @@ export class GitHandlers extends BaseHandler {
                         user: {
                             type: 'string',
                             description: 'The username.',
-                            optional: true
                         },
                         password: {
                             type: 'string',
                             description: 'The password.',
-                            optional: true
                         }
                     },
                     required: ['repourl']
@@ -56,22 +54,18 @@ export class GitHandlers extends BaseHandler {
                         branch: {
                             type: 'string',
                             description: 'The branch name.',
-                            optional: true
                         },
                         transport: {
                             type: 'string',
                             description: 'The transport.',
-                            optional: true
                         },
                         user: {
                             type: 'string',
                             description: 'The username.',
-                            optional: true
                         },
                         password: {
                             type: 'string',
                             description: 'The password.',
-                            optional: true
                         }
                     },
                     required: ['packageName', 'repourl']
@@ -90,22 +84,18 @@ export class GitHandlers extends BaseHandler {
                         branch: {
                             type: 'string',
                             description: 'The branch name.',
-                            optional: true
                         },
                         transport: {
                             type: 'string',
                             description: 'The transport.',
-                            optional: true
                         },
                         user: {
                             type: 'string',
                             description: 'The username.',
-                            optional: true
                         },
                         password: {
                             type: 'string',
                             description: 'The password.',
-                            optional: true
                         }
                     },
                     required: ['repoId']
@@ -138,12 +128,10 @@ export class GitHandlers extends BaseHandler {
                         user: {
                             type: 'string',
                             description: 'The username.',
-                            optional: true
                         },
                         password: {
                             type: 'string',
                             description: 'The password.',
-                            optional: true
                         }
                     },
                     required: ['repo']
@@ -166,12 +154,10 @@ export class GitHandlers extends BaseHandler {
                         user: {
                             type: 'string',
                             description: 'The username.',
-                            optional: true
                         },
                         password: {
                             type: 'string',
                             description: 'The password.',
-                            optional: true
                         }
                     },
                     required: ['repo', 'staging']
@@ -190,12 +176,10 @@ export class GitHandlers extends BaseHandler {
                         user: {
                             type: 'string',
                             description: 'The username.',
-                            optional: true
                         },
                         password: {
                             type: 'string',
                             description: 'The password.',
-                            optional: true
                         }
                     },
                     required: ['repo']
@@ -214,12 +198,10 @@ export class GitHandlers extends BaseHandler {
                         user: {
                             type: 'string',
                             description: 'The username.',
-                            optional: true
                         },
                         password: {
                             type: 'string',
                             description: 'The password.',
-                            optional: true
                         }
                     },
                     required: ['repo']
@@ -242,17 +224,14 @@ export class GitHandlers extends BaseHandler {
                         create: {
                             type: 'boolean',
                             description: 'Whether to create the branch if it doesn\'t exist.',
-                            optional: true
                         },
                         user: {
                             type: 'string',
                             description: 'The username.',
-                            optional: true
                         },
                         password: {
                             type: 'string',
                             description: 'The password.',
-                            optional: true
                         }
                     },
                     required: ['repo', 'branch']

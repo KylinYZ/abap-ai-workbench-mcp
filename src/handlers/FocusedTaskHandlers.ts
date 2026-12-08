@@ -1,6 +1,6 @@
 import { McpError, ErrorCode } from '../lib/McpErrorCompat.js';
 import type { ToolDefinition } from '../types/tools.js';
-import { serializeJsonText } from '../lib/jsonResponse';
+import { jsonToolResult, readInternalResult } from '../lib/jsonResponse';
 
 type ToolCall = (toolName: string, argumentsValue: Record<string, unknown>) => Promise<unknown>;
 type Healthcheck = () => unknown;
@@ -153,14 +153,16 @@ export class FocusedTaskHandlers {
 }
 
 function render(result: Record<string, unknown>): Record<string, unknown> {
-  const structuredContent = { status: 'success', result };
-  return { content: [{ type: 'text', text: serializeJsonText(structuredContent) }], structuredContent };
+  return jsonToolResult({ status: 'success', result });
 }
 
 function unwrapResult(value: unknown): unknown {
-  if (isRecord(value) && isRecord(value.structuredContent)) {
-    if ('result' in value.structuredContent) return value.structuredContent.result;
-    if ('plan' in value.structuredContent || value.structuredContent.status === 'preview') return value.structuredContent;
+  if (isRecord(value)) {
+    const payload = readInternalResult(value) ?? value.structuredContent;
+    if (isRecord(payload)) {
+      if ('result' in payload) return payload.result;
+      if ('plan' in payload || payload.status === 'preview') return payload;
+    }
   }
   return value;
 }

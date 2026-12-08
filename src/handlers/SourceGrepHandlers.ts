@@ -254,26 +254,22 @@ function grepPackageInputSchema(): ToolDefinition['inputSchema'] {
         description: 'Optional source-object type filter; entries match exactly or as type prefix (PROG matches PROG/P and PROG/I).',
         items: { type: 'string', minLength: 1, maxLength: 30 },
         maxItems: OBJECT_TYPES_FILTER_MAX,
-        optional: true
       },
       caseInsensitive: {
         type: 'boolean',
         description: 'Perform case-insensitive matching (default false).',
-        optional: true
       },
       maxResults: {
         type: 'integer',
         description: 'Maximum number of matching objects to return (default 100, max 500); extra hits are reported as truncated.',
         minimum: 1,
         maximum: MAX_RESULTS_MAX,
-        optional: true
       },
       contextLines: {
         type: 'integer',
         description: 'Context lines before/after each match (default 0, max 5).',
         minimum: 0,
         maximum: CONTEXT_LINES_MAX,
-        optional: true
       }
     },
     required: ['packageName', 'pattern']
@@ -319,14 +315,12 @@ function grepObjectsInputSchema(): ToolDefinition['inputSchema'] {
       caseInsensitive: {
         type: 'boolean',
         description: 'Perform case-insensitive matching (default false).',
-        optional: true
       },
       contextLines: {
         type: 'integer',
         description: 'Context lines before/after each match (default 0, max 5).',
         minimum: 0,
         maximum: CONTEXT_LINES_MAX,
-        optional: true
       }
     },
     required: ['objects', 'pattern']

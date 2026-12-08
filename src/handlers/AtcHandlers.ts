@@ -64,7 +64,6 @@ export class AtcHandlers extends BaseHandler {
                         maxResults: {
                             type: 'number',
                             description: 'The maximum number of results to retrieve.',
-                            optional: true
                         }
                     },
                     required: ['variant', 'mainUrl']
@@ -83,17 +82,14 @@ export class AtcHandlers extends BaseHandler {
                         timestamp: {
                             type: 'number',
                             description: 'The timestamp.',
-                            optional: true
                         },
                         usedObjectSet: {
                             type: 'string',
                             description: 'The used object set.',
-                            optional: true
                         },
                         includeExempted: {
                             type: 'boolean',
                             description: 'Whether to include exempted findings.',
-                            optional: true
                         }
                     },
                     required: ['runResultId']

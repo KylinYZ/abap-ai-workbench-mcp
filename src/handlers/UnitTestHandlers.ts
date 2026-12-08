@@ -20,7 +20,6 @@ export class UnitTestHandlers extends BaseHandler {
                         flags: {
                             type: 'string',
                             description: 'Flags for the unit test run.',
-                            optional: true
                         }
                     },
                     required: ['url']
@@ -39,7 +38,6 @@ export class UnitTestHandlers extends BaseHandler {
                         flags: {
                             type: 'string',
                             description: 'Flags for the unit test evaluation.',
-                            optional: true
                         }
                     },
                     required: ['clas']
@@ -80,7 +78,6 @@ export class UnitTestHandlers extends BaseHandler {
                         transport: {
                             type: 'string',
                             description: 'The transport.',
-                            optional: true
                         }
                     },
                     required: ['clas', 'lockHandle']

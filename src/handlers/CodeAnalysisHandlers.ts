@@ -18,12 +18,11 @@ export class CodeAnalysisHandlers extends BaseHandler {
                         code: {
                             type: 'string',
                             description: 'The ABAP source to check. Optional if the source for "url" was already read or written this session.',
-                            optional: true
                         },
-                        url: { type: 'string', optional: true },
-                        mainUrl: { type: 'string', optional: true },
-                        mainProgram: { type: 'string', optional: true },
-                        version: { type: 'string', optional: true }
+                        url: { type: 'string' },
+                        mainUrl: { type: 'string' },
+                        mainProgram: { type: 'string' },
+                        version: { type: 'string' }
                     },
                     required: ['url']
                 }
@@ -64,8 +63,8 @@ export class CodeAnalysisHandlers extends BaseHandler {
                         line: { type: 'number' },
                         startCol: { type: 'number' },
                         endCol: { type: 'number' },
-                        implementation: { type: 'boolean', optional: true },
-                        mainProgram: { type: 'string', optional: true }
+                        implementation: { type: 'boolean' },
+                        mainProgram: { type: 'string' }
                     },
                     required: ['url', 'source', 'line', 'startCol', 'endCol']
                 }
@@ -77,8 +76,8 @@ export class CodeAnalysisHandlers extends BaseHandler {
                     type: 'object',
                     properties: {
                         url: { type: 'string' },
-                        line: { type: 'number', optional: true },
-                        column: { type: 'number', optional: true }
+                        line: { type: 'number' },
+                        column: { type: 'number' }
                     },
                     required: ['url']
                 }
@@ -191,7 +190,7 @@ export class CodeAnalysisHandlers extends BaseHandler {
                         body: { type: 'string' },
                         line: { type: 'number' },
                         column: { type: 'number' },
-                        language: { type: 'string', optional: true }
+                        language: { type: 'string' }
                     },
                     required: ['objectUri', 'body', 'line', 'column']
                 }
@@ -206,7 +205,7 @@ export class CodeAnalysisHandlers extends BaseHandler {
                         body: { type: 'string', description: 'Complete source body' },
                         line: { type: 'number', description: 'Zero-based source line', minimum: 0 },
                         offset: { type: 'number', description: 'Zero-based source offset', minimum: 0 },
-                        superTypes: { type: 'boolean', description: 'Return supertypes instead of subtypes', optional: true }
+                        superTypes: { type: 'boolean', description: 'Return supertypes instead of subtypes' }
                     },
                     required: ['url', 'body', 'line', 'offset']
                 }
@@ -218,8 +217,8 @@ export class CodeAnalysisHandlers extends BaseHandler {
                     type: 'object',
                     properties: {
                         sourceMainPath: { type: 'string', description: 'ADT source main path', maxLength: 2048 },
-                        contextUri: { type: 'string', description: 'Optional containing program ADT URI', maxLength: 2048, optional: true },
-                        includeSource: { type: 'boolean', description: 'Include decoded enhancement source in the bounded response', optional: true }
+                        contextUri: { type: 'string', description: 'Optional containing program ADT URI', maxLength: 2048 },
+                        includeSource: { type: 'boolean', description: 'Include decoded enhancement source in the bounded response' }
                     },
                     required: ['sourceMainPath']
                 }

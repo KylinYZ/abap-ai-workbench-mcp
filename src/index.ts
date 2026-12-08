@@ -8,7 +8,7 @@ import { AsyncLocalStorage } from 'async_hooks';
 import { Server, inputRequired } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { McpError, ErrorCode } from "./lib/McpErrorCompat.js";
-import { serializeJsonText } from "./lib/jsonResponse.js";
+import { attachInternalResult, isEmitStructuredContentEnabled, readInternalResult, serializeJsonText } from "./lib/jsonResponse.js";
 import { createMrtrElicitPort, ConfirmationRequiredError } from "./lib/MrtrElicitation.js";
 import { ADTClient, createReportJobClient, session_types } from "./adt/index.js";
 import path from 'path';
@@ -49,6 +49,7 @@ import {
   RepositoryObjectCreationHandlers
 } from './handlers/RepositoryObjectCreationHandlers.js';
 import { HighLevelReadHandlers } from './handlers/HighLevelReadHandlers.js';
+import { CompoundSourceReader } from './read/CompoundSourceReader.js';
 import { CdsAnalysisHandlers } from './handlers/CdsAnalysisHandlers.js';
 import { AbapChangeWorkflow } from './safe/AbapChangeWorkflow.js';
 import { AbapCreationResolver } from './safe/AbapCreationResolver.js';
@@ -126,7 +127,7 @@ import {
   unavailableToolsForBasisRelease
 } from './config/SapReleaseCapability.js';
 import { REPOSITORY_OBJECT_KINDS } from './safe/repositoryCreationTypes.js';
-import { toolOperationClass } from './config/ToolOperationPolicy.js';
+import { isToolAllowedForSystemRole, toolOperationClass } from './config/ToolOperationPolicy.js';
 import { createCdsAnalysisClient } from './adt/CdsDependencyApi.js';
 import {
   createSourceGrepClient
@@ -483,7 +484,8 @@ export class AbapAdtServer extends Server {
         toolProfile: this.safetyPolicy.toolProfile,
         systemRole: this.safetyPolicy.systemRole
       }, this.sessionResilience.statelessReads),
-      new AbapMemberSourceReader(readClient, readObjectResolver)
+      new AbapMemberSourceReader(readClient, readObjectResolver),
+      new CompoundSourceReader(readClient, readObjectResolver, this.safetyPolicy, this.sessionResilience.statelessReads)
     );
     // CDS 依赖分析三工具（read.cds-analysis）：只读 ADT 能力，与 highLevelRead
     // 相同复用 readClient（statelessReads 开启时走无状态克隆）的 AdtHTTP 会话。
@@ -1215,7 +1217,7 @@ export class AbapAdtServer extends Server {
     this.setupToolHandlers();
   }
 
-  private serializeResult(result: unknown) {
+  private serializeResult(toolName: string, result: unknown) {
     try {
       // Handlers already return a well-formed MCP tool result
       // ({ content: [...] }). Re-wrapping it would double-serialize the payload
@@ -1223,6 +1225,15 @@ export class AbapAdtServer extends Server {
       // responses such as object source (issue #4). Pass those through as-is and
       // only wrap raw values (e.g. the healthcheck object).
       if (typeof result === 'object' && result !== null && 'content' in result && Array.isArray(result.content)) {
+        const outputSchema = this.visibleToolCatalog.find(tool => tool.name === toolName)?.outputSchema;
+        const payload = readInternalResult(result);
+        if (outputSchema && !('structuredContent' in result) && payload !== undefined) {
+          return { ...result, structuredContent: payload };
+        }
+        if (!isEmitStructuredContentEnabled() && !outputSchema && 'structuredContent' in result) {
+          const { structuredContent, ...wire } = result;
+          return attachInternalResult(wire, payload ?? structuredContent);
+        }
         return result;
       }
       return {
@@ -1338,6 +1349,7 @@ export class AbapAdtServer extends Server {
   }
 
   private dispatchDelegatedTool(toolName: string, args: Record<string, unknown>, signal?: AbortSignal) {
+    this.safetyPolicy.assertToolOperationAllowed(toolName);
     const limited = applyToolArgumentLimits(toolName, args, this.guardrails);
     const dispatch = () => {
       signal?.throwIfAborted();
@@ -1346,6 +1358,11 @@ export class AbapAdtServer extends Server {
     const gate = this.gateSelector(toolName);
     const supervised = () => this.superviseTool(toolName, dispatch);
     return gate ? gate.run(supervised) : supervised();
+  }
+
+  private async isDelegatedToolAvailable(name: string): Promise<boolean> {
+    return isToolAllowedForSystemRole(name, this.safetyPolicy.systemRole) &&
+      (!Object.hasOwn(TOOL_MIN_BASIS_RELEASE, name) || isToolAvailableForBasisRelease(name, await this.resolveBasisRelease()));
   }
 
   private superviseTool<T>(name: string, dispatch: () => Promise<T>): Promise<T> {
@@ -1395,7 +1412,7 @@ export class AbapAdtServer extends Server {
             };
             return this.superviseTool(name, dispatch);
           },
-          result => this.serializeResult(result) as import("@modelcontextprotocol/server").CallToolResult,
+          result => this.serializeResult(name, result) as import("@modelcontextprotocol/server").CallToolResult,
           error => this.handleError(error) as import("@modelcontextprotocol/server").CallToolResult
         );
         if (!shared) return await execute();
@@ -1458,13 +1475,12 @@ export class AbapAdtServer extends Server {
         }
         if (toolName === 'sapAdvanced') {
           return handleAdvancedRead(limitedArguments, this.toolCatalog,
-            async name => (toolOperationClass(name) === 'read-only' || toolOperationClass(name) === 'local') &&
-              (!TOOL_MIN_BASIS_RELEASE[name] || isToolAvailableForBasisRelease(name, await this.resolveBasisRelease())),
+            name => this.isDelegatedToolAvailable(name),
             (name, args) => this.dispatchDelegatedTool(name, args, signal));
         }
         if (toolName === 'sapDebug') {
           return handleAdvancedRead(limitedArguments, this.toolCatalog,
-            async name => !TOOL_MIN_BASIS_RELEASE[name] || isToolAvailableForBasisRelease(name, await this.resolveBasisRelease()),
+            name => this.isDelegatedToolAvailable(name),
             (name, args) => this.dispatchDelegatedTool(name, args, signal), 'debug');
         }
         if (toolName === 'sap' && limitedArguments.action === 'develop') {
@@ -1476,7 +1492,7 @@ export class AbapAdtServer extends Server {
             throw new McpError(ErrorCode.InvalidParams, 'Use params with action search, describe, or call.');
           }
           return handleAdvancedRead(params as Record<string, unknown>, this.toolCatalog,
-            async name => !TOOL_MIN_BASIS_RELEASE[name] || isToolAvailableForBasisRelease(name, await this.resolveBasisRelease()),
+            name => this.isDelegatedToolAvailable(name),
             (name, args) => this.dispatchDelegatedTool(name, args, signal), 'development');
         }
         // M1 releaseGate dispatch 拒绝：与 tools/list 隐藏双保留——客户端缓存

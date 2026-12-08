@@ -61,21 +61,18 @@ export class UsageExamplesHandlers {
               description: 'Optional method name for CLAS/INTF METHOD_CALL matching.',
               minLength: 1,
               maxLength: 61,
-              optional: true
             },
             form: {
               type: 'string',
               description: 'Optional subroutine name for PROG PERFORM matching.',
               minLength: 1,
               maxLength: 30,
-              optional: true
             },
             maxExamples: {
               type: 'integer',
               description: 'Maximum examples to return; default 10, cap 50.',
               minimum: 1,
               maximum: 50,
-              optional: true
             }
           },
           required: ['objectType', 'objectName']

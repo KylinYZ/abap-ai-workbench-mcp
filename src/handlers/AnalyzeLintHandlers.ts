@@ -28,20 +28,17 @@ export class AnalyzeLintHandlers {
             code: {
               type: 'string',
               description: 'ABAP source code to analyze (max 50KB).',
-              optional: true
             },
             version: {
               type: 'string',
               enum: ['Standard', 'Cloud'],
               description: 'ABAP syntax version for the analysis (default Standard; Cloud enables Cloud-only rules).',
-              optional: true
             },
             maxFindings: {
               type: 'number',
               description: 'Cap on returned findings (default 200, max 500); truncated when exceeded.',
               minimum: 1,
               maximum: 500,
-              optional: true
             }
           }
         },

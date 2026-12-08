@@ -293,7 +293,7 @@ function previewSchema(): ToolDefinition['inputSchema'] {
     properties: {
       requestText: { type: 'string', minLength: 1, maxLength: 60 },
       devClass: { type: 'string', minLength: 1, maxLength: 40 },
-      transportLayer: { type: 'string', minLength: 1, maxLength: 20, optional: true }
+      transportLayer: { type: 'string', minLength: 1, maxLength: 20 }
     },
     required: ['requestText', 'devClass']
   };

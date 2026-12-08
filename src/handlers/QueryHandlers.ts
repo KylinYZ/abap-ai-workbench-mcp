@@ -2,6 +2,8 @@ import { ADTClient } from '../adt/index.js';
 import { BaseHandler } from './BaseHandler.js';
 import type { ToolDefinition } from '../types/tools.js';
 import { serializeJsonText } from '../lib/jsonResponse';
+import { assertReadOnlyQuery, tableProjection } from '../lib/requestLimits.js';
+import { encodeTable, tabularFormatProperty } from '../lib/tabularResponse.js';
 
 export class QueryHandlers extends BaseHandler {
     getTools(): ToolDefinition[] {
@@ -12,6 +14,8 @@ export class QueryHandlers extends BaseHandler {
                 inputSchema: {
                     type: 'object',
                     properties: {
+                        columns: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 200 },
+                        format: tabularFormatProperty,
                         ddicEntityName: {
                             type: 'string',
                             description: 'The name of the DDIC entity (table or view).'
@@ -19,17 +23,14 @@ export class QueryHandlers extends BaseHandler {
                         rowNumber: {
                             type: 'number',
                             description: 'The maximum number of rows to retrieve.',
-                            optional: true
                         },
                         decode: {
                             type: 'boolean',
                             description: 'Whether to decode the data.',
-                            optional: true
                         },
                         sqlQuery: {
                             type: 'string',
                             description: 'An optional SQL query to filter the data.',
-                            optional: true
                         }
                     },
                     required: ['ddicEntityName']
@@ -41,6 +42,7 @@ export class QueryHandlers extends BaseHandler {
                 inputSchema: {
                     type: 'object',
                     properties: {
+                        format: tabularFormatProperty,
                         sqlQuery: {
                             type: 'string',
                             description: 'The SQL query to execute.'
@@ -48,12 +50,10 @@ export class QueryHandlers extends BaseHandler {
                         rowNumber: {
                             type: 'number',
                             description: 'The maximum number of rows to retrieve.',
-                            optional: true
                         },
                         decode: {
                             type: 'boolean',
                             description: 'Whether to decode the data.',
-                            optional: true
                         }
                     },
                     required: ['sqlQuery']
@@ -75,12 +75,15 @@ export class QueryHandlers extends BaseHandler {
 
     async handleTableContents(args: any): Promise<any> {
         const startTime = performance.now();
+        const projection = args.columns === undefined ? undefined : tableProjection(args);
+        const sqlQuery = projection ? `SELECT ${projection.columns.join(', ')} FROM ${projection.table}` : args.sqlQuery;
+        assertReadOnlyQuery('tableContents', sqlQuery);
         try {
             const result = await this.adtclient.tableContents(
-                args.ddicEntityName,
+                projection?.table ?? args.ddicEntityName,
                 args.rowNumber,
                 args.decode,
-                args.sqlQuery
+                sqlQuery
             );
             this.trackRequest(startTime, true);
             return {
@@ -89,7 +92,7 @@ export class QueryHandlers extends BaseHandler {
                         type: 'text',
                         text: serializeJsonText({
                             status: 'success',
-                            result
+                            result: formatQueryResult(result, args.format)
                         })
                     }
                 ]
@@ -115,7 +118,7 @@ export class QueryHandlers extends BaseHandler {
                         type: 'text',
                         text: serializeJsonText({
                             status: 'success',
-                            result
+                            result: formatQueryResult(result, args.format)
                         })
                     }
                 ]
@@ -125,4 +128,8 @@ export class QueryHandlers extends BaseHandler {
             throw new Error(`Failed to run query: ${error.message || 'Unknown error'}`);
         }
     }
+}
+
+function formatQueryResult<T extends { values: object[] }>(result: T, format: unknown) {
+    return result && { ...result, values: encodeTable(result.values, format) };
 }

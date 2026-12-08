@@ -20,7 +20,7 @@ import {
   compareFunctionModuleSources,
   compareSources,
   createUnifiedDiff,
-  sourceHash
+  sourceHash, splitSourceLines
 } from './sourceTools.js';
 import type {
   ChangePlan,
@@ -591,26 +591,6 @@ function lineCount(source: string): number {
   return splitSourceLines(source).length;
 }
 
-function splitSourceLines(source: string): string[] {
-  const lines: string[] = [];
-  let start = 0;
-  let index = 0;
-  while (index < source.length) {
-    if (source[index] !== '\r' && source[index] !== '\n') {
-      index += 1;
-      continue;
-    }
-    const end = source[index] === '\r' && source[index + 1] === '\n'
-      ? index + 2
-      : index + 1;
-    lines.push(source.slice(start, end));
-    start = end;
-    index = end;
-  }
-  // Keep the final empty logical line after a trailing newline for backward-compatible totals.
-  lines.push(source.slice(start));
-  return lines;
-}
 
 function inspectPageValue(value: number | undefined, field: string, maximum: number): number | undefined {
   if (value === undefined) return undefined;

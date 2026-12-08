@@ -17,14 +17,14 @@ export class Sm21Handlers {
     const commonProperties = {
       fromDateTime: { type: 'string', description: 'Inclusive ISO 8601 start timestamp in the configured SAP system time zone.' },
       toDateTime: { type: 'string', description: 'Inclusive ISO 8601 end timestamp in the configured SAP system time zone.' },
-      instances: { type: 'array', description: 'Optional instance-name filters, maximum 20.', optional: true },
-      users: { type: 'array', description: 'Optional SAP user filters, maximum 20.', optional: true },
-      programs: { type: 'array', description: 'Optional ABAP program filters, maximum 20.', optional: true },
-      tcodes: { type: 'array', description: 'Optional transaction-code filters, maximum 20.', optional: true },
-      messageIds: { type: 'array', description: 'Optional SM21 message-ID filters, maximum 20.', optional: true },
-      severity: { type: 'string', description: 'ALL, ERROR, WARNING, or ERROR_WARNING.', optional: true },
-      offset: { type: 'number', description: 'Zero-based offset into the stable request result set.', optional: true },
-      pageSize: { type: 'number', description: 'Requested result rows, from 1 through configured maximum.', optional: true }
+      instances: { type: 'array', description: 'Optional instance-name filters, maximum 20.' },
+      users: { type: 'array', description: 'Optional SAP user filters, maximum 20.' },
+      programs: { type: 'array', description: 'Optional ABAP program filters, maximum 20.' },
+      tcodes: { type: 'array', description: 'Optional transaction-code filters, maximum 20.' },
+      messageIds: { type: 'array', description: 'Optional SM21 message-ID filters, maximum 20.' },
+      severity: { type: 'string', description: 'ALL, ERROR, WARNING, or ERROR_WARNING.' },
+      offset: { type: 'number', description: 'Zero-based offset into the stable request result set.' },
+      pageSize: { type: 'number', description: 'Requested result rows, from 1 through configured maximum.' }
     };
     return [
       {
@@ -37,7 +37,7 @@ export class Sm21Handlers {
         description: 'Read SM21 and ADT ST22 dump summaries, then return conservative text-evidence correlations.',
         inputSchema: {
           type: 'object',
-          properties: { ...commonProperties, dumpQuery: { type: 'string', description: 'Optional ADT dump feed query.', optional: true } },
+          properties: { ...commonProperties, dumpQuery: { type: 'string', description: 'Optional ADT dump feed query.' } },
           required: ['fromDateTime', 'toDateTime']
         }
       }

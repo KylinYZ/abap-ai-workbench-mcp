@@ -69,7 +69,6 @@ export class TransactionReadHandlers {
             language: {
               type: 'string',
               description: 'SAP language key for the description (1-2 letters, default EN).',
-              optional: true
             }
           },
           required: ['transaction']

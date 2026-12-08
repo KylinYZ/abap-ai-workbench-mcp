@@ -103,13 +103,11 @@ export class UnitCoverageHandlers {
               type: 'string',
               description: 'Cumulative risk level to include (level and below). Default HARMLESS.',
               enum: [...UNIT_COVERAGE_RISK_LEVELS],
-              optional: true
             },
             duration: {
               type: 'string',
               description: 'Cumulative duration band to include (band and below). Default MEDIUM (short+medium, aligned with upstream defaults).',
               enum: [...UNIT_COVERAGE_DURATIONS],
-              optional: true
             }
           },
           required: ['objectType', 'objectName']

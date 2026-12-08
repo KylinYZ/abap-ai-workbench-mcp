@@ -16,7 +16,7 @@ export class RapGeneratorHandlers extends BaseHandler {
         type: 'object',
         properties: {
           ...generatorProperties,
-          checks: { type: 'array', description: 'Bounded generator check names', maxItems: 16, optional: true, items: { type: 'string', maxLength: 64 } }
+          checks: { type: 'array', description: 'Bounded generator check names', maxItems: 16, items: { type: 'string', maxLength: 64 } }
         },
         required: ['genId', 'refObjectUri', 'packageName']
       }),
@@ -27,7 +27,7 @@ export class RapGeneratorHandlers extends BaseHandler {
       readOnlyRawTool('rapGenPreview', 'Preview the bounded set of RAP objects that would be generated; no objects are created.', generatorContentSchema()),
       readOnlyRawTool('rapGenIsAvailable', 'Check whether SAP advertises the selected RAP generator. This does not validate generation permissions or a target object.', {
         type: 'object',
-        properties: { genId: { ...generatorProperties.genId, optional: true } }
+        properties: { genId: { ...generatorProperties.genId } }
       }),
       mutatingRawTool('rapGenGenerate', 'High risk raw RAP generation. Creates all previewed objects without automatic deletion or retry.', {
         ...generatorContentSchema(),
@@ -102,16 +102,16 @@ function rapContentProperty(): ToolSchemaProperty {
     maxProperties: 5,
     properties: {
       metadata: {
-        type: 'object', additionalProperties: false, optional: true,
+        type: 'object', additionalProperties: false,
         properties: {
           package: { type: 'string', maxLength: 255 },
-          masterLanguage: { type: 'string', maxLength: 10, optional: true }
+          masterLanguage: { type: 'string', maxLength: 10 }
         }, required: ['package']
       },
       general: {
         type: 'object', additionalProperties: false,
         properties: {
-          referenceObjectName: { type: 'string', maxLength: 255, optional: true },
+          referenceObjectName: { type: 'string', maxLength: 255 },
           description: { type: 'string', maxLength: 255 }
         }, required: ['description']
       },
@@ -120,7 +120,7 @@ function rapContentProperty(): ToolSchemaProperty {
         properties: {
           dataModelEntity: {
             type: 'object', additionalProperties: false,
-            properties: { cdsName: { type: 'string', maxLength: 255 }, entityName: { type: 'string', maxLength: 255, optional: true } },
+            properties: { cdsName: { type: 'string', maxLength: 255 }, entityName: { type: 'string', maxLength: 255 } },
             required: ['cdsName']
           },
           behavior: {

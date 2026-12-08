@@ -1,4 +1,5 @@
 import { McpError } from './McpErrorCompat.js';
+import { validateTabularFormat } from './tabularResponse.js';
 
 export interface RequestLimitGuardrails {
   queryDefaultRows: number;
@@ -14,7 +15,7 @@ const STRICT_TOOL_FIELDS: Record<string, readonly string[]> = {
   getTransportScope: ['transports', 'includeLoadBoundaries', 'includeCrossRefBoundaries', 'maxDependencyQueries', 'maxEntries'],
   getFmTestDataSets: ['function', 'includePayload'],
   readClusterTable: ['table', 'where', 'maxRows'],
-  getImpactAnalysis: ['objectType', 'objectName', 'maxDepth'],
+  getImpactAnalysis: ['objectType', 'objectName', 'maxDepth', 'format'],
   getReportVariants: ['report'],
   analyzeLint: ['code', 'filename', 'version', 'maxFindings'],
   runReport: ['report', 'variant', 'params', 'waitSeconds'],
@@ -29,9 +30,15 @@ const STRICT_TOOL_FIELDS: Record<string, readonly string[]> = {
   sapDoctor: [],
   inspectAbapObject: ['objectType', 'objectName', 'startLine', 'maxLines'],
   readRuntimeDumps: ['from', 'to', 'limit', 'user', 'objectName', 'runtimeError', 'exception'],
-  describeClassicTable: ['tableName'],
+  describeClassicTable: ['tableName', 'format'],
+  tableContents: ['ddicEntityName', 'rowNumber', 'decode', 'sqlQuery', 'columns', 'format'],
+  runQuery: ['sqlQuery', 'rowNumber', 'decode', 'format'],
+  searchObject: ['query', 'objType', 'max', 'format'],
   inspectSapSystem: [],
-  getAbapMemberSource: ['objectName', 'objectType', 'memberName', 'version'],
+  getAbapMemberSource: ['objectName', 'objectType', 'memberName', 'memberNames', 'version'],
+  readObjects: ['objects'],
+  sapAdvanced: ['action', 'query', 'tool', 'params'],
+  sapDebug: ['action', 'query', 'tool', 'params'],
   previewQualityCheck: ['kind', 'objects', 'variant', 'riskLevel', 'duration', 'timeoutSeconds'],
   runQualityCheck: ['qualityPlanId'],
   getQualityCheckStatus: ['qualityPlanId'],
@@ -95,6 +102,11 @@ export function applyToolArgumentLimits(
     throw new McpError(413, `Tool arguments exceed the ${guardrails.maxArgumentBytes}-byte request limit.`);
   }
   if (toolName === 'tableContents' || toolName === 'runQuery') {
+    if (toolName === 'tableContents' && result.columns !== undefined) {
+      const projection = tableProjection(result);
+      result.columns = projection.columns;
+      result.ddicEntityName = projection.table;
+    }
     assertReadOnlyQuery(toolName, result.sqlQuery);
     result.rowNumber = validatedLimit('rowNumber', result.rowNumber, guardrails.queryDefaultRows, guardrails.queryMaxRows);
   } else if (toolName === 'searchObject') {
@@ -123,6 +135,20 @@ function assertAdvancedToolArgumentShape(toolName: string, argumentsValue: Argum
   if (unexpected.length > 0) {
     throw new McpError(400, `${toolName} does not accept fields: ${unexpected.join(', ')}.`);
   }
+  if (allowedFields.includes('format')) validateTabularFormat(argumentsValue.format);
+  if (toolName === 'getAbapMemberSource') {
+    const { memberName, memberNames } = argumentsValue;
+    if ((memberName === undefined) === (memberNames === undefined)) {
+      throw new McpError(400, 'Provide exactly one of memberName or memberNames.');
+    }
+    if (memberNames !== undefined) {
+      assertBoundedStringArray(memberNames, 'memberNames', 20, 128);
+      if ((memberNames as string[]).length === 0 || (memberNames as string[]).some(name => !name.trim())) {
+        throw new McpError(400, 'memberNames must contain at least one non-empty name.');
+      }
+    }
+  }
+  if (toolName === 'readObjects') validateReadObjects(argumentsValue.objects);
 
   for (const field of ['objectUrl', 'url', 'domainUrl', 'dataElementUrl', 'docUri', 'sourceMainPath', 'contextUri', 'refObjectUri']) {
     assertBoundedIdentifier(argumentsValue[field], field, 2048);
@@ -177,6 +203,39 @@ function assertAdvancedToolArgumentShape(toolName: string, argumentsValue: Argum
     assertNoRepositoryControlFields(argumentsValue);
   }
   if (toolName === 'previewRepositoryObjectCleanup') assertNoRepositoryControlFields(argumentsValue);
+}
+
+export function tableProjection(args: ArgumentsValue): { table: string; columns: string[] } {
+  if (args.sqlQuery !== undefined) throw new McpError(400, 'columns and sqlQuery are mutually exclusive.');
+  if (!Array.isArray(args.columns) || args.columns.length < 1 || args.columns.length > 200) {
+    throw new McpError(400, 'columns must contain between 1 and 200 identifiers.');
+  }
+  const normalize = (input: unknown): string => {
+    const value = typeof input === 'string' ? input.trim() : '';
+    if (!/^[A-Za-z0-9_/]{1,30}$/.test(value)) throw new McpError(400, 'Invalid DDIC table or column identifier.');
+    return value.toUpperCase();
+  };
+  return { table: normalize(args.ddicEntityName), columns: [...new Set(args.columns.map(normalize))] };
+}
+
+function validateReadObjects(value: unknown): void {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 20) {
+    throw new McpError(400, 'objects must contain between one and twenty entries.');
+  }
+  const fields = ['objectType', 'objectName', 'classInclude', 'startLine', 'maxLines'];
+  for (const item of value) {
+    if (!isRecord(item) || Array.isArray(item) || Object.keys(item).some(key => !fields.includes(key))) {
+      throw new McpError(400, 'Each objects entry must be an object descriptor with supported fields.');
+    }
+    for (const field of ['objectType', 'objectName']) {
+      const name = item[field];
+      if (typeof name !== 'string' || !name.trim()) throw new McpError(400, `${field} is required.`);
+      assertBoundedIdentifier(name, field, 128);
+    }
+    assertBoundedIdentifier(item.classInclude, 'classInclude', 32);
+    validatedLimit('startLine', item.startLine, 1, 10_000_000);
+    validatedLimit('maxLines', item.maxLines, 300, 1_000);
+  }
 }
 
 function assertNoRepositoryControlFields(value: unknown): void {

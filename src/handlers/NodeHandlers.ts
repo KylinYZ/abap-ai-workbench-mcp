@@ -20,27 +20,22 @@ export class NodeHandlers extends BaseHandler {
                         parent_name: {
                             type: 'string',
                             description: 'The name of the parent node.',
-                            optional: true
                         },
                         user_name: {
                             type: 'string',
                             description: 'The user name.',
-                            optional: true
                         },
                         parent_tech_name: {
                             type: 'string',
                             description: 'The technical name of the parent node.',
-                            optional: true
                         },
                         rebuild_tree: {
                             type: 'boolean',
                             description: 'Whether to rebuild the tree.',
-                            optional: true
                         },
                         parentnodes: {
                             type: 'array',
                             description: 'An array of parent node IDs.',
-                            optional: true
                         },
                     },
                     required: ['parent_type']

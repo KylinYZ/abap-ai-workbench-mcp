@@ -58,7 +58,7 @@ export class DescriptionChangeHandlers {
       objectType: { type: 'string', enum: ['PROG', 'CLAS', 'INTF', 'INCL'], description: 'Object type.' },
       name: { type: 'string', description: 'Exact SAP object name.', minLength: 1, maxLength: 40 },
       description: { type: 'string', description: 'New short text (1-120 characters).', minLength: 1, maxLength: 120 },
-      transport: { type: 'string', description: 'Optional 10-character transport request for the write.', optional: true }
+      transport: { type: 'string', description: 'Optional 10-character transport request for the write.' }
     };
     return [
       {

@@ -72,7 +72,6 @@ export class LoadGraphHandlers {
               type: 'string',
               description: '"loads" (what this pulls in), "loaded_by" (what pulls this in), or "both". Default "loads".',
               enum: ['loads', 'loaded_by', 'both'],
-              optional: true
             }
           },
           required: ['objectName']

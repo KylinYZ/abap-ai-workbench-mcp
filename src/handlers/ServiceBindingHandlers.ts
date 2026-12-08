@@ -56,7 +56,6 @@ export class ServiceBindingHandlers extends BaseHandler {
                         index: {
                             type: 'number',
                             description: 'The index of the service binding.',
-                            optional: true
                         }
                     },
                     required: ['binding']

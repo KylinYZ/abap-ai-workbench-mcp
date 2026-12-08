@@ -3,6 +3,7 @@ import { ErrorCode, McpError } from '../lib/McpErrorCompat.js';
 import type { AbapObjectStructure, ObjectVersion, StructureElement } from '../adt/index.js';
 import type { AbapObjectResolver } from '../safe/AbapObjectResolver.js';
 import type { ResolvedAbapObject } from '../safe/types.js';
+import { readCachedSource } from '../lib/sourceCache.js';
 
 interface MemberSourceClient {
   objectStructureElements(objectUrl: string, version?: ObjectVersion): Promise<StructureElement[]>;
@@ -13,7 +14,8 @@ interface MemberSourceClient {
 export interface AbapMemberSourceInput {
   objectName: string;
   objectType: string;
-  memberName: string;
+  memberName?: string;
+  memberNames?: string[];
   version?: ObjectVersion;
 }
 
@@ -67,30 +69,58 @@ export class AbapMemberSourceReader {
   ) {}
 
   async read(input: AbapMemberSourceInput): Promise<AbapMemberSourceResult> {
+    const [member] = await this.readMany(input, [input?.memberName ?? '']);
+    return member;
+  }
+
+  async readMany(input: AbapMemberSourceInput, names: string[]): Promise<AbapMemberSourceResult[]> {
     const version = normalizeVersion(input?.version);
-    const memberName = normalizeMemberName(input?.memberName);
+    const memberNames = names.map(normalizeMemberName);
     const object = await this.resolver.resolve(input?.objectType, input?.objectName);
 
     if (object.objectType === 'FUNCTION_MODULE') {
-      if (memberName !== object.objectName) {
+      if (memberNames.some(name => name !== object.objectName)) {
         throw invalid('For FUNCTION_MODULE, memberName must match objectName exactly.');
       }
-      return this.readWholeSource(object, memberName, object.adtType, 'member', object.sourceUrl, version);
+      const member = await this.readWholeSource(object, object.objectName, object.adtType, 'member', object.sourceUrl, version);
+      return memberNames.map(() => member);
     }
     if (object.objectType !== 'CLASS') {
       throw invalid('getAbapMemberSource currently supports CLASS and FUNCTION_MODULE objects only.');
     }
 
     const elements = flatten(await this.client.objectStructureElements(object.objectUrl, version));
+    let structure: Promise<AbapObjectStructure> | undefined;
+    const sources = new Map<string, Promise<string>>();
+    const load = (url: string) => {
+      let pending = sources.get(url);
+      if (!pending) {
+        pending = this.readSource(url, version);
+        sources.set(url, pending);
+      }
+      return pending;
+    };
+    const members: AbapMemberSourceResult[] = [];
+    for (const name of memberNames) {
+      members.push(await this.readClassMember(object, elements, name, version, load,
+        () => structure ??= this.client.objectStructure(object.objectUrl, version)));
+    }
+    return members;
+  }
+
+  private async readClassMember(
+    object: ResolvedAbapObject, elements: StructureElement[], memberName: string, version: ObjectVersion,
+    load: (url: string) => Promise<string>, getStructure: () => Promise<AbapObjectStructure>
+  ): Promise<AbapMemberSourceResult> {
     const memberMatches = elements.filter(element => element.name.trim().toUpperCase() === memberName);
     if (memberMatches.length > 1) {
       throw invalid(`SAP ADT must return exactly one class member named ${memberName}.`);
     }
     if (memberMatches.length === 1) {
-      return this.readRangedClassMember(object, memberMatches[0], version);
+      return this.readRangedClassMember(object, memberMatches[0], version, load);
     }
 
-    const structure = await this.client.objectStructure(object.objectUrl, version);
+    const structure = await getStructure();
     const includes = 'includes' in structure ? structure.includes : [];
     const includeMatches = includes.filter(include => (
       String(include['adtcore:name'] || '').trim().toUpperCase() === memberName
@@ -101,20 +131,22 @@ export class AbapMemberSourceReader {
     }
     const include = includeMatches[0];
     const sourceUrl = resolveSourceUrl(include['abapsource:sourceUri'], object.objectUrl);
-    return this.readWholeSource(
+    const fullSource = await load(sourceUrl);
+    return result(
       object,
       String(include['adtcore:name'] || memberName).toUpperCase(),
       String(include['adtcore:type'] || 'CLASS_INCLUDE'),
-      'include',
-      sourceUrl,
-      version
+      version,
+      fullSource,
+      [{ kind: 'include', source: fullSource }]
     );
   }
 
   private async readRangedClassMember(
     object: ResolvedAbapObject,
     member: StructureElement,
-    version: ObjectVersion
+    version: ObjectVersion,
+    load: (url: string) => Promise<string>
   ): Promise<AbapMemberSourceResult> {
     const blockLinks = member.links
       .map(link => parseBlockLink(link.rel, link.href, object.objectUrl))
@@ -127,7 +159,7 @@ export class AbapMemberSourceReader {
       throw invalid(`SAP ADT returned inconsistent source ranges for class member ${member.name}.`);
     }
     const sourceUrl = [...sourceUrls][0];
-    const fullSource = await this.readSource(sourceUrl, version);
+    const fullSource = await load(sourceUrl);
     const fragments = blockLinks.map(link => ({
       kind: link.kind,
       range: link.range,
@@ -262,4 +294,3 @@ function normalizeMemberName(value: unknown): string {
 function invalid(message: string): McpError {
   return new McpError(ErrorCode.InvalidParams, message);
 }
-import { readCachedSource } from '../lib/sourceCache.js';

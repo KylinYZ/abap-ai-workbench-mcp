@@ -29,17 +29,14 @@ export class DdicHandlers extends BaseHandler {
                         getTargetForAssociation: {
                             type: 'boolean',
                             description: 'Whether to get the target for association.',
-                            optional: true
                         },
                         getExtensionViews: {
                             type: 'boolean',
                             description: 'Whether to get extension views.',
-                            optional: true
                         },
                         getSecondaryObjects: {
                             type: 'boolean',
                             description: 'Whether to get secondary objects.',
-                            optional: true
                         }
                     },
                     required: ['path']
@@ -72,7 +69,6 @@ export class DdicHandlers extends BaseHandler {
                         name: {
                             type: 'string',
                             description: 'The package name.',
-                            optional: true
                         }
                     },
                     required: ['type']
@@ -243,7 +239,7 @@ function versionedUrlSchema(field: string): ToolDefinition['inputSchema'] {
         type: 'object',
         properties: {
             [field]: { type: 'string', description: 'Exact DDIC ADT object URL', maxLength: 2048 },
-            version: { type: 'string', description: 'active, inactive, or workingArea', enum: ['active', 'inactive', 'workingArea'], optional: true }
+            version: { type: 'string', description: 'active, inactive, or workingArea', enum: ['active', 'inactive', 'workingArea'] }
         },
         required: [field]
     };
@@ -261,8 +257,8 @@ function metadataProperty() {
             masterSystem: { type: 'string', maxLength: 32 },
             responsible: { type: 'string', maxLength: 64 },
             packageName: { type: 'string', maxLength: 255 },
-            packageDescription: { type: 'string', maxLength: 255, optional: true },
-            packageUri: { type: 'string', maxLength: 2048, optional: true }
+            packageDescription: { type: 'string', maxLength: 255 },
+            packageUri: { type: 'string', maxLength: 2048 }
         },
         required: ['name', 'description', 'language', 'masterLanguage', 'masterSystem', 'responsible', 'packageName']
     };
@@ -288,22 +284,22 @@ function domainMutationSchema(): ToolDefinition['inputSchema'] {
                         type: 'object', additionalProperties: false,
                         properties: {
                             length: { type: 'number', minimum: 0, maximum: 100000 },
-                            style: { type: 'string', maxLength: 64, optional: true },
-                            conversionExit: { type: 'string', maxLength: 64, optional: true },
+                            style: { type: 'string', maxLength: 64 },
+                            conversionExit: { type: 'string', maxLength: 64 },
                             signExists: { type: 'boolean' }, lowercase: { type: 'boolean' }, ampmFormat: { type: 'boolean' }
                         }, required: ['length', 'signExists', 'lowercase', 'ampmFormat']
                     },
                     valueInformation: {
-                        type: 'object', additionalProperties: false, optional: true,
+                        type: 'object', additionalProperties: false,
                         properties: {
                             valueTableRef: { type: 'string', maxLength: 255 }, appendExists: { type: 'boolean' },
                             fixValues: {
-                                type: 'array', maxItems: 500, optional: true,
+                                type: 'array', maxItems: 500,
                                 items: {
                                     type: 'object', additionalProperties: false,
                                     properties: {
-                                        low: { type: 'string', maxLength: 1024 }, high: { type: 'string', maxLength: 1024, optional: true },
-                                        text: { type: 'string', maxLength: 2048, optional: true }
+                                        low: { type: 'string', maxLength: 1024 }, high: { type: 'string', maxLength: 1024 },
+                                        text: { type: 'string', maxLength: 2048 }
                                     }, required: ['low']
                                 }
                             }
@@ -313,7 +309,7 @@ function domainMutationSchema(): ToolDefinition['inputSchema'] {
             },
             metaData: metadataProperty(),
             lockHandle: { type: 'string', maxLength: 512 },
-            transport: { type: 'string', maxLength: 64, optional: true }
+            transport: { type: 'string', maxLength: 64 }
         },
         required: ['domainUrl', 'properties', 'metaData', 'lockHandle']
     };
@@ -329,24 +325,24 @@ function dataElementMutationSchema(): ToolDefinition['inputSchema'] {
                 properties: {
                     typeName: { type: 'string', maxLength: 255 }, dataType: { type: 'string', maxLength: 32 },
                     dataTypeLength: { type: 'number', minimum: 0, maximum: 100000 },
-                    dataTypeDecimals: { type: 'number', minimum: 0, maximum: 100, optional: true },
+                    dataTypeDecimals: { type: 'number', minimum: 0, maximum: 100 },
                     fieldLabels: {
                         type: 'object', additionalProperties: false,
                         properties: {
-                            shortFieldLabel: { type: 'string', maxLength: 255 }, shortFieldLength: { type: 'number', minimum: 0, maximum: 255, optional: true },
-                            mediumFieldLabel: { type: 'string', maxLength: 255 }, mediumFieldLength: { type: 'number', minimum: 0, maximum: 255, optional: true },
-                            longFieldLabel: { type: 'string', maxLength: 255 }, longFieldLength: { type: 'number', minimum: 0, maximum: 255, optional: true },
-                            headingFieldLabel: { type: 'string', maxLength: 255 }, headingFieldLength: { type: 'number', minimum: 0, maximum: 255, optional: true }
+                            shortFieldLabel: { type: 'string', maxLength: 255 }, shortFieldLength: { type: 'number', minimum: 0, maximum: 255 },
+                            mediumFieldLabel: { type: 'string', maxLength: 255 }, mediumFieldLength: { type: 'number', minimum: 0, maximum: 255 },
+                            longFieldLabel: { type: 'string', maxLength: 255 }, longFieldLength: { type: 'number', minimum: 0, maximum: 255 },
+                            headingFieldLabel: { type: 'string', maxLength: 255 }, headingFieldLength: { type: 'number', minimum: 0, maximum: 255 }
                         }, required: ['shortFieldLabel', 'mediumFieldLabel', 'longFieldLabel', 'headingFieldLabel']
                     },
-                    searchHelp: { type: 'string', maxLength: 255, optional: true }, searchHelpParameter: { type: 'string', maxLength: 255, optional: true },
-                    setGetParameter: { type: 'string', maxLength: 255, optional: true }, defaultComponentName: { type: 'string', maxLength: 255, optional: true },
-                    deactivateInputHistory: { type: 'boolean', optional: true }, changeDocument: { type: 'boolean', optional: true },
-                    leftToRightDirection: { type: 'boolean', optional: true }, deactivateBIDIFiltering: { type: 'boolean', optional: true }
+                    searchHelp: { type: 'string', maxLength: 255 }, searchHelpParameter: { type: 'string', maxLength: 255 },
+                    setGetParameter: { type: 'string', maxLength: 255 }, defaultComponentName: { type: 'string', maxLength: 255 },
+                    deactivateInputHistory: { type: 'boolean' }, changeDocument: { type: 'boolean' },
+                    leftToRightDirection: { type: 'boolean' }, deactivateBIDIFiltering: { type: 'boolean' }
                 }, required: ['typeName', 'dataType', 'dataTypeLength', 'fieldLabels']
             },
             metaData: metadataProperty(),
-            lockHandle: { type: 'string', maxLength: 512 }, transport: { type: 'string', maxLength: 64, optional: true }
+            lockHandle: { type: 'string', maxLength: 512 }, transport: { type: 'string', maxLength: 64 }
         },
         required: ['dataElementUrl', 'properties', 'metaData', 'lockHandle']
     };
@@ -357,7 +353,7 @@ function textElementsReadSchema(): ToolDefinition['inputSchema'] {
         type: 'object',
         properties: {
             url: { type: 'string', description: 'Text elements base ADT URL', maxLength: 2048 },
-            category: { type: 'string', enum: ['symbols', 'selections', 'headings'], optional: true }
+            category: { type: 'string', enum: ['symbols', 'selections', 'headings'] }
         }, required: ['url']
     };
 }
@@ -374,12 +370,12 @@ function textElementsMutationSchema(): ToolDefinition['inputSchema'] {
                     type: 'object', additionalProperties: false,
                     properties: {
                         id: { type: 'string', maxLength: 255 }, text: { type: 'string', maxLength: 8192 },
-                        maxLength: { type: 'number', minimum: 0, maximum: 100000, optional: true },
-                        ddicReference: { type: 'string', maxLength: 255, optional: true }
+                        maxLength: { type: 'number', minimum: 0, maximum: 100000 },
+                        ddicReference: { type: 'string', maxLength: 255 }
                     }, required: ['id', 'text']
                 }
             },
-            lockHandle: { type: 'string', maxLength: 512 }, transport: { type: 'string', maxLength: 64, optional: true }
+            lockHandle: { type: 'string', maxLength: 512 }, transport: { type: 'string', maxLength: 64 }
         }, required: ['url', 'category', 'elements', 'lockHandle']
     };
 }

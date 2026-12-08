@@ -1,7 +1,6 @@
 export interface ToolSchemaProperty {
   type: string;
   description?: string;
-  optional?: boolean;
   enum?: string[];
   minLength?: number;
   maxLength?: number;
@@ -26,7 +25,9 @@ export interface ToolDefinition {
     properties: Record<string, ToolSchemaProperty>;
     required?: string[];
     additionalProperties?: boolean;
+    oneOf?: Array<{ required: string[] }>;
   };
+  outputSchema?: { type: 'object'; [key: string]: unknown };
   annotations?: {
     readOnlyHint?: boolean;
     destructiveHint?: boolean;

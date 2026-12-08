@@ -94,20 +94,17 @@ export class KnowledgeQueriesHandlers {
             language: {
               type: 'string',
               description: 'SAP language key (1-2 letters, default EN).',
-              optional: true
             },
             mode: {
               type: 'string',
               enum: ['content', 'index'],
               description: 'content = read the latest version lines (default); index = list all documented classes/languages.',
-              optional: true
             },
             maxLines: {
               type: 'number',
               description: 'Maximum content lines to return; default 500, cap 2000. Longer documents are truncated with a note.',
               minimum: 1,
               maximum: 2000,
-              optional: true
             }
           },
           required: ['docClass', 'docObject']
@@ -131,14 +128,12 @@ export class KnowledgeQueriesHandlers {
             language: {
               type: 'string',
               description: 'SAP language key (1-2 letters, default EN).',
-              optional: true
             },
             limit: {
               type: 'number',
               description: 'Maximum nodes to return; default 40, cap 100.',
               minimum: 1,
               maximum: 100,
-              optional: true
             }
           },
           required: ['text']
@@ -162,14 +157,12 @@ export class KnowledgeQueriesHandlers {
             language: {
               type: 'string',
               description: 'SAP language key (1-2 letters, default EN).',
-              optional: true
             },
             maxRefs: {
               type: 'number',
               description: 'Maximum IMG reference nodes to expand into paths (each costs a few queries; the datapreview channel has a per-session budget). Default 20.',
               minimum: 1,
               maximum: 20,
-              optional: true
             }
           },
           required: ['activity']
@@ -193,7 +186,6 @@ export class KnowledgeQueriesHandlers {
             includePayload: {
               type: 'boolean',
               description: 'Decode EXPORT payloads (default false: directory view only). Each set then carries inputs/outputs/others, runtime, rc, exception; the saved interface snapshot appears as interface. A set whose cluster cannot be decoded keeps its directory entry and adds a note.',
-              optional: true
             }
           },
           required: ['function']
@@ -217,14 +209,12 @@ export class KnowledgeQueriesHandlers {
             where: {
               type: 'string',
               description: "Optional WHERE clause on the key columns (Open SQL fragment form, e.g. \"relid = 'FL' AND name = 'MY_FM'\"). Control characters and semicolons rejected.",
-              optional: true
             },
             maxRows: {
               type: 'number',
               description: 'Maximum database fragment rows to read; default 500, cap 1000. When the cap is reached the last (possibly incomplete) cluster is dropped and truncation is reported.',
               minimum: 1,
               maximum: 1000,
-              optional: true
             }
           },
           required: ['table']

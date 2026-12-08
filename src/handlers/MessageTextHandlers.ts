@@ -61,7 +61,7 @@ export class MessageTextHandlers {
     const common = {
       messageClass: { type: 'string', description: 'Message class name.', minLength: 2, maxLength: 20 },
       language: { type: 'string', description: '2-letter ISO language code (EN/DE/ZH...).', minLength: 2, maxLength: 2 },
-      transport: { type: 'string', description: 'Optional 10-character transport request.', optional: true }
+      transport: { type: 'string', description: 'Optional 10-character transport request.' }
     };
     return [
       {

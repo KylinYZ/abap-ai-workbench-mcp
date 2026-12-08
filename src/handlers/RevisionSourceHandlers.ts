@@ -92,13 +92,11 @@ export class RevisionSourceHandlers {
             version: {
               type: 'string',
               description: 'Revision label from the version list (case-insensitive exact match), e.g. ACTIVE.',
-              optional: true
             },
             index: {
               type: 'number',
               description: '1-based position in the revision list as returned (newest first); alternative to version.',
               minimum: 1,
-              optional: true
             }
           },
           required: ['objectType', 'objectName']
@@ -133,7 +131,6 @@ export class RevisionSourceHandlers {
             version2: {
               type: 'string',
               description: 'Comparison side: same forms as version1; defaults to "current".',
-              optional: true
             }
           },
           required: ['objectType', 'objectName', 'version1']

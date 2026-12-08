@@ -110,7 +110,6 @@ export class CrossReferenceHandlers {
               description: `Maximum callees to return; default ${DEFAULT_MAX_RESULTS}, hard cap ${MAX_RESULTS_CAP}.`,
               minimum: 1,
               maximum: MAX_RESULTS_CAP,
-              optional: true
             }
           },
           required: ['objectType', 'objectName']

@@ -114,10 +114,10 @@ function previewSchema(): ToolDefinition['inputSchema'] {
           required: ['objectType', 'objectName']
         }
       },
-      variant: { type: 'string', minLength: 1, maxLength: 64, optional: true },
-      riskLevel: { type: 'string', enum: ['HARMLESS', 'DANGEROUS', 'CRITICAL'], optional: true },
-      duration: { type: 'string', enum: ['SHORT', 'MEDIUM', 'LONG'], optional: true },
-      timeoutSeconds: { type: 'number', minimum: 5, maximum: 600, optional: true }
+      variant: { type: 'string', minLength: 1, maxLength: 64 },
+      riskLevel: { type: 'string', enum: ['HARMLESS', 'DANGEROUS', 'CRITICAL'] },
+      duration: { type: 'string', enum: ['SHORT', 'MEDIUM', 'LONG'] },
+      timeoutSeconds: { type: 'number', minimum: 5, maximum: 600 }
     },
     required: ['kind', 'objects']
   };

@@ -200,42 +200,35 @@ function applicationLogInputSchema(): ToolDefinition['inputSchema'] {
         type: 'string',
         description: 'SLG0 application log object (BALHDR OBJECT), e.g. ZMYOBJECT; matched upper-cased.',
         maxLength: APPLICATION_LOG_OBJECT_MAX_LENGTH,
-        optional: true
       },
       objectSubobject: {
         type: 'string',
         description: 'SLG0 subobject of the log object (BALHDR SUBOBJECT); matched upper-cased.',
         maxLength: APPLICATION_LOG_OBJECT_MAX_LENGTH,
-        optional: true
       },
       externalId: {
         type: 'string',
         description: 'External log identifier (BALHDR EXTNUMBER, e.g. a document number); matched verbatim as written.',
         maxLength: APPLICATION_LOG_EXTERNAL_ID_MAX_LENGTH,
-        optional: true
       },
       timeFrom: {
         type: 'string',
         description: 'Inclusive start of the time window as an ISO 8601 date or timestamp (e.g. 2026-09-01 or 2026-09-01T08:00:00); applied at day granularity on BALHDR ALDATE.',
-        optional: true
       },
       timeTo: {
         type: 'string',
         description: `Inclusive end of the time window as an ISO 8601 date or timestamp; together with timeFrom it may span at most ${APPLICATION_LOG_MAX_WINDOW_DAYS} days.`,
-        optional: true
       },
       userName: {
         type: 'string',
         description: 'SAP user name that wrote the log (BALHDR ALUSER); matched upper-cased.',
         maxLength: APPLICATION_LOG_USER_MAX_LENGTH,
-        optional: true
       },
       maxResults: {
         type: 'number',
         description: `Maximum number of log headers to return, newest first. Default ${APPLICATION_LOG_DEFAULT_MAX_RESULTS}, hard cap ${APPLICATION_LOG_MAX_RESULTS_CAP}.`,
         minimum: 1,
         maximum: APPLICATION_LOG_MAX_RESULTS_CAP,
-        optional: true
       }
     }
   };

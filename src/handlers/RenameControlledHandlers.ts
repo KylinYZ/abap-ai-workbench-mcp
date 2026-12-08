@@ -62,7 +62,7 @@ export class RenameControlledHandlers {
       newName: { type: 'string', description: 'New object name.', minLength: 3, maxLength: 40 },
       packageName: { type: 'string', description: 'Package of the renamed object.', minLength: 3, maxLength: 30 },
       transport: { type: 'string', description: '10-character transport request for both the create and the delete.', minLength: 10, maxLength: 10 },
-      description: { type: 'string', description: 'Optional new object description (default: "Renamed from <oldName>").', maxLength: 120, optional: true }
+      description: { type: 'string', description: 'Optional new object description (default: "Renamed from <oldName>").', maxLength: 120 }
     };
     return [
       {

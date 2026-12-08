@@ -60,7 +60,7 @@ export class CloneObjectHandlers {
       targetName: { type: 'string', description: 'New object name for the clone.', minLength: 3, maxLength: 40 },
       packageName: { type: 'string', description: 'Target package for the clone.', minLength: 3, maxLength: 30 },
       transport: { type: 'string', description: '10-character transport request for the write.', minLength: 10, maxLength: 10 },
-      description: { type: 'string', description: 'Optional target description (default: "Copy of <sourceName>").', maxLength: 120, optional: true }
+      description: { type: 'string', description: 'Optional target description (default: "Copy of <sourceName>").', maxLength: 120 }
     };
     return [
       {

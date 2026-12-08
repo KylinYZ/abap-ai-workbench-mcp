@@ -50,7 +50,7 @@ export const DEVELOPMENT_WORKBENCH_TOOL_NAMES = new Set([
   'getDebugOperationStatus', 'revokeDebugSession', 'previewDebugVariableChange', 'applyDebugVariableChange',
   'previewDdicPropertyChange', 'applyDdicPropertyChange', 'previewPackageChange', 'applyPackageChange',
   'previewRapOperation', 'applyRapOperation',
-  'readRuntimeDumps', 'describeClassicTable', 'inspectSapSystem', 'getAbapMemberSource',
+  'readRuntimeDumps', 'describeClassicTable', 'inspectSapSystem', 'getAbapMemberSource', 'readObjects',
   'sm21Read', 'analyzeRuntimeErrors', 'healthcheck',
   'transportInfo', 'objectStructure', 'objectStructureElements', 'searchObject', 'findObjectPath',
   'objectTypes', 'classIncludes', 'classComponents', 'syntaxCheckCode', 'syntaxCheckCdsUrl',
@@ -199,8 +199,7 @@ export const OPERATIONS_READONLY_TOOL_NAMES = new Set([
   'atcCustomizing', 'atcCheckVariant', 'atcWorklists', 'atcDocumentation',
   'tracesList', 'tracesListRequests', 'tracesHitList', 'tracesDbAccess', 'tracesStatements',
   'debuggerListeners', 'debuggerStackTrace', 'debuggerVariables', 'debuggerChildVariables',
-  'objectEnhancements', 'revisions', 'rapGenValidateInitial', 'rapGenGetSchema', 'rapGenGetContent',
-  'rapGenGetUiConfig', 'rapGenValidateContent', 'rapGenPreview', 'rapGenIsAvailable',
+  'objectEnhancements', 'revisions', 'readObjects',
   // 运维只读面追加应用日志读取（与 sm21Read 同级诊断）与 dump 增值分析
   'readApplicationLog', 'groupRuntimeDumps', 'findSimilarDumps',
   // 版本源码只读（与 revisions 清单同级的运维诊断：核对运行版本与历史差异）

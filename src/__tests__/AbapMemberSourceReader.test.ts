@@ -40,6 +40,23 @@ function methodElement(overrides: Record<string, unknown> = {}) {
 }
 
 describe('AbapMemberSourceReader', () => {
+  it('reads structure elements and the shared class source once for multiple members', async () => {
+    const client = {
+      objectStructureElements: jest.fn().mockResolvedValue([methodElement(), methodElement({ name: 'OTHER' })]),
+      objectStructure: jest.fn(),
+      getObjectSource: jest.fn().mockResolvedValue(source)
+    };
+    const resolver = { resolve: jest.fn().mockResolvedValue(object) };
+    const reader = new AbapMemberSourceReader(client, resolver);
+    const results = await reader.readMany({ objectType: 'CLASS', objectName: 'ZCL_DEMO', version: 'inactive' }, ['other', 'run']);
+    expect(results.map(result => result.member.name)).toEqual(['OTHER', 'RUN']);
+    expect(results[0].fragments).toEqual(results[1].fragments);
+    expect(resolver.resolve).toHaveBeenCalledTimes(1);
+    expect(client.objectStructureElements).toHaveBeenCalledTimes(1);
+    expect(client.getObjectSource).toHaveBeenCalledTimes(1);
+    expect(client.objectStructure).not.toHaveBeenCalled();
+  });
+
   it('crops inclusive server ranges and returns the full-source hash without using regex boundaries', async () => {
     const client = {
       objectStructureElements: jest.fn().mockResolvedValue([methodElement()]),

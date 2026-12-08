@@ -84,14 +84,12 @@ export class SafeAbapHandlers {
               description: 'Optional 1-based source line. Use with maxLines for large sources.',
               minimum: 1,
               maximum: 10_000_000,
-              optional: true
             },
             maxLines: {
               type: 'number',
               description: 'Optional maximum source lines to return. Recommended page size: 300.',
               minimum: 1,
               maximum: 1_000,
-              optional: true
             }
           },
           required: ['objectType', 'objectName']
@@ -175,9 +173,9 @@ export class SafeAbapHandlers {
           type: 'object',
           properties: {
             changePlanId: { type: 'string', description: 'Change plan identifier' },
-            diffStartLine: { type: 'number', description: 'Optional 1-based frozen-diff line for paging; also pass diffStartColumn from the previous page.', minimum: 1, maximum: 1_000_000, optional: true },
-            diffStartColumn: { type: 'number', description: 'Optional 1-based UTF-16 character column within the first returned line.', minimum: 1, maximum: 20_000_000, optional: true },
-            diffMaxLines: { type: 'number', description: 'Optional page size up to 300; default is 300.', minimum: 1, maximum: 300, optional: true }
+            diffStartLine: { type: 'number', description: 'Optional 1-based frozen-diff line for paging; also pass diffStartColumn from the previous page.', minimum: 1, maximum: 1_000_000 },
+            diffStartColumn: { type: 'number', description: 'Optional 1-based UTF-16 character column within the first returned line.', minimum: 1, maximum: 20_000_000 },
+            diffMaxLines: { type: 'number', description: 'Optional page size up to 300; default is 300.', minimum: 1, maximum: 300 }
           },
           required: ['changePlanId'],
           additionalProperties: false

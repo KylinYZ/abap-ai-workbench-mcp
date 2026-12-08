@@ -46,7 +46,6 @@ export class RenameHandlers extends BaseHandler {
                         transport: {
                             type: 'string',
                             description: 'The transport.',
-                            optional: true
                         }
                     },
                     required: ['renameRefactoring']

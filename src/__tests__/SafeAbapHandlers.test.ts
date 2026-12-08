@@ -34,8 +34,8 @@ describe('SafeAbapHandlers', () => {
       inputSchema: {
         required: ['objectType', 'objectName'],
         properties: {
-          startLine: { type: 'number', minimum: 1, maximum: 10_000_000, optional: true },
-          maxLines: { type: 'number', minimum: 1, maximum: 1_000, optional: true }
+          startLine: { type: 'number', minimum: 1, maximum: 10_000_000 },
+          maxLines: { type: 'number', minimum: 1, maximum: 1_000 }
         }
       }
     });

@@ -1,156 +1,141 @@
 import http from 'node:http'
 import https from 'node:https'
-import axios, {
-  Axios,
-  AxiosRequestConfig,
-  AxiosResponseHeaders,
-  AxiosHeaders,
-  RawAxiosResponseHeaders,
-  isAxiosError,
-  AxiosResponse
-} from "axios"
-import { ClientOptions, HttpClient } from "."
+import { promisify } from 'node:util'
+import { gunzip, unzip } from 'node:zlib'
 import {
-  HttpClientException,
-  HttpClientOptions,
-  HttpClientResponse,
-  REQUEST_CANCELLED_CODE,
-  RequestMetadata,
-  RequestOptions,
-  ResponseHeaders
-} from "./AdtHTTP"
-import { hasMessage, isString } from "./utilities"
+  type ClientOptions, type HttpClient, HttpClientException, type HttpClientOptions,
+  type HttpClientResponse, REQUEST_CANCELLED_CODE
+} from './AdtHTTP'
 
-const toAxiosConfig = (
-  options: RequestOptions & RequestMetadata
-): AxiosRequestConfig & RequestMetadata => {
-  const config: AxiosRequestConfig & RequestMetadata = {
-    method: options.method || "GET",
-    url: options.url,
-    headers: options.headers || {},
-    params: options.qs,
-    httpAgent: options.httpAgent,
-    httpsAgent: options.httpsAgent,
-    timeout: options.timeout,
-    signal: options.signal,
-    auth: options.auth,
-    data: options.body,
-    adtRequestNumber: options.adtRequestNumber,
-    adtStartTime: options.adtStartTime
-  }
-  return config
-}
-
-const convertheaders = (
-  raw: RawAxiosResponseHeaders | AxiosResponseHeaders
-): ResponseHeaders => {
-  let headers: ResponseHeaders = {}
-  if (raw instanceof AxiosHeaders) {
-    for (const [key, value] of raw) {
-      if (value instanceof AxiosHeaders)
-        headers = { ...headers, ...convertheaders(value) }
-      else headers[key] = value
-    }
-  }
-
-  for (const k of Object.keys(raw)) {
-    const val = raw[k]
-    if (val instanceof AxiosHeaders)
-      headers = { ...headers, ...convertheaders(val) }
-    else headers[k] = val
-  }
-  return headers
-}
-
-const axiosRespToHttp = (raw: AxiosResponse): HttpClientResponse => {
-  const { data, status, statusText, headers } = raw
-  const body = !data ? "" : isString(data) ? data : JSON.stringify(data)
-  return {
-    body,
-    status,
-    statusText,
-    headers: convertheaders(headers)
-  }
-}
+const decompressGzip = promisify(gunzip)
+const decompressDeflate = promisify(unzip)
 
 export const keepAliveAgentOptions = Object.freeze({
   keepAlive: true, keepAliveMsecs: 15_000, timeout: 55_000, maxSockets: 16, maxFreeSockets: 8
 })
 
+// Keep the historical class name for embedded ADT client consumers.
 export class AxiosHttpClient implements HttpClient {
-  private axios: Axios
   private readonly httpAgent?: http.Agent
   private readonly httpsAgent?: https.Agent
+
   constructor(
-    private baseURL: string,
-    private config?: ClientOptions,
-    private sapClient?: string
+    private readonly baseURL: string,
+    private readonly config?: ClientOptions,
+    private readonly sapClient?: string
   ) {
-    const conf = toAxiosConfig({ ...config })
-    if (!conf.httpAgent) this.httpAgent = new http.Agent(keepAliveAgentOptions)
-    if (!conf.httpsAgent) this.httpsAgent = new https.Agent(keepAliveAgentOptions)
-    this.axios = axios.create({
-      ...conf,
-      baseURL,
-      headers: AxiosHeaders.concat({ 'Accept-Encoding': 'gzip, deflate' }, config?.headers),
-      httpAgent: conf.httpAgent ?? this.httpAgent,
-      httpsAgent: conf.httpsAgent ?? this.httpsAgent,
-      responseType: 'text',
-      transformResponse: [],
-      transitional: { silentJSONParsing: false, forcedJSONParsing: false },
-      ...(config?.restrictToConfiguredTarget && { maxRedirects: 0 })
-    })
+    if (!config?.httpAgent) this.httpAgent = new http.Agent(keepAliveAgentOptions)
+    if (!config?.httpsAgent) this.httpsAgent = new https.Agent(keepAliveAgentOptions)
   }
 
   close(): void {
     this.httpAgent?.destroy()
     this.httpsAgent?.destroy()
   }
+
   async request(options: HttpClientOptions): Promise<HttpClientResponse> {
+    const signal = options.signal ?? this.config?.signal
     try {
-      const config = toAxiosConfig(options)
+      signal?.throwIfAborted()
+      const target = new URL(options.url, this.baseURL)
+      if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+        throw new Error('Unsupported ADT HTTP protocol')
+      }
+      if (this.config?.restrictToConfiguredTarget &&
+          (target.origin !== new URL(this.baseURL).origin || target.username || target.password)) {
+        throw new Error('ADT request does not match the configured SAP system origin')
+      }
+      for (const [key, value] of Object.entries(options.qs ?? {})) appendQuery(target.searchParams, key, value)
       if (this.config?.restrictToConfiguredTarget) {
-        const target = new URL(config.url ?? '', this.baseURL)
-        if (target.origin !== new URL(this.baseURL).origin || target.username || target.password) {
-          throw new Error('ADT request does not match the configured SAP system origin')
-        }
         const clients = [...target.searchParams].filter(([key]) => key.toLowerCase() === 'sap-client')
-        const queryClient = Object.entries(options.qs ?? {}).filter(([key]) => key.toLowerCase() === 'sap-client')
-        if ([...clients, ...queryClient].some(([, client]) => client !== this.sapClient)) {
+        const rawClients = Object.entries(options.qs ?? {}).filter(([key]) => key.toLowerCase() === 'sap-client')
+        if ([...clients, ...rawClients].some(([, client]) => client !== this.sapClient)) {
           throw new Error('ADT request does not match the configured SAP client')
         }
-        config.url = target.href
-        if (!target.searchParams.has('sap-client')) {
-          config.params = { ...config.params, 'sap-client': this.sapClient }
+        if (!clients.length && this.sapClient !== undefined) target.searchParams.append('sap-client', this.sapClient)
+      }
+
+      const headers: http.OutgoingHttpHeaders = { 'accept-encoding': 'gzip, deflate' }
+      for (const values of [this.config?.headers, options.headers]) {
+        for (const [key, value] of Object.entries(values ?? {})) headers[key.toLowerCase()] = value
+      }
+      const auth = options.auth ?? this.config?.auth
+      if (auth && headers.authorization === undefined) {
+        headers.authorization = 'Basic ' + Buffer.from(auth.username + ':' + auth.password).toString('base64')
+      }
+      const body = options.body
+      if (body !== undefined && headers['content-length'] === undefined && headers['transfer-encoding'] === undefined) {
+        headers['content-length'] = Buffer.byteLength(body)
+      }
+      const tls = target.protocol === 'https:'
+      const agent = tls ? options.httpsAgent ?? this.config?.httpsAgent ?? this.httpsAgent
+        : options.httpAgent ?? this.config?.httpAgent ?? this.httpAgent
+      const transport = tls ? https : http
+      const method = (options.method ?? 'GET').toUpperCase()
+      const timeout = options.timeout ?? this.config?.timeout
+      const response = await new Promise<HttpClientResponse>((resolve, reject) => {
+        let timer: NodeJS.Timeout | undefined
+        const clearRequestTimer = () => clearTimeout(timer)
+        const fail = (error: Error) => {
+          clearRequestTimer()
+          reject(error)
         }
+        const req = transport.request(target, { method, headers, agent, signal }, res => {
+          const chunks: Buffer[] = []
+          res.on('data', (chunk: Buffer) => chunks.push(chunk))
+          res.once('error', fail)
+          res.once('close', clearRequestTimer)
+          res.once('end', () => {
+            clearRequestTimer()
+            const status = res.statusCode ?? 0
+            const responseHeaders = res.headers as HttpClientResponse['headers']
+            const contentEncoding = responseHeaders['content-encoding']
+            const encoding = typeof contentEncoding === 'string' ? contentEncoding.trim().toLowerCase() : undefined
+            const raw = Buffer.concat(chunks)
+            const decoded = raw.length && encoding === 'gzip' ? decompressGzip(raw)
+              : raw.length && encoding === 'deflate' ? decompressDeflate(raw) : Promise.resolve(raw)
+            decoded.then(data => {
+              if (raw.length && (encoding === 'gzip' || encoding === 'deflate')) {
+                delete responseHeaders['content-encoding']
+              }
+              resolve({ body: data.toString('utf8').replace(/^\uFEFF/, ''), status,
+                statusText: res.statusMessage ?? '', headers: responseHeaders })
+            }, reject)
+          })
+        })
+        req.once('error', fail)
+        req.once('close', clearRequestTimer)
+        req.end(body)
+        if (timeout) {
+          timer = setTimeout(() => {
+            req.destroy(Object.assign(new Error(`timeout of ${timeout}ms exceeded`), { code: 'ECONNABORTED' }))
+          }, timeout)
+          timer.unref?.()
+        }
+      })
+      signal?.throwIfAborted()
+      if (response.status < 200 || response.status >= 300) {
+        throw new HttpClientException('Request failed with status code ' + response.status,
+          undefined, response.status, this.config, options, response)
       }
-      const raw = await this.axios.request(config)
-      return axiosRespToHttp(raw)
+      return response
     } catch (error) {
-      if (!isAxiosError(error)) {
-        const message = hasMessage(error)
-          ? error.message
-          : "Unknown error in HTTP client"
-        throw new HttpClientException(
-          message,
-          undefined,
-          undefined,
-          this.config,
-          options,
-          undefined,
-          error
-        )
-      }
-      const response = error.response && axiosRespToHttp(error.response)
-      throw new HttpClientException(
-        error.message,
-        axios.isCancel(error) ? REQUEST_CANCELLED_CODE : error.code,
-        error.status,
-        this.config,
-        options,
-        response,
-        error
-      )
+      if (error instanceof HttpClientException) throw error
+      const code = signal?.aborted ? REQUEST_CANCELLED_CODE : (error as NodeJS.ErrnoException)?.code
+      throw new HttpClientException(signal?.aborted ? 'Request cancelled' :
+        error instanceof Error ? error.message : 'Unknown error in HTTP client', code,
+      undefined, this.config, options, undefined, error)
     }
   }
+}
+
+function appendQuery(query: URLSearchParams, key: string, value: unknown): void {
+  if (value == null) return
+  if (value instanceof Date) query.append(key, value.toISOString())
+  else if (Array.isArray(value)) {
+    const flat = value.every(item => item == null || typeof item !== 'object')
+    value.forEach((item, index) => appendQuery(query, flat ? key.replace(/\[\]$/, '') + '[]' : key + '[' + index + ']', item))
+  } else if (typeof value === 'object') {
+    for (const [name, item] of Object.entries(value)) appendQuery(query, key + '[' + name + ']', item)
+  } else query.append(key, String(value))
 }

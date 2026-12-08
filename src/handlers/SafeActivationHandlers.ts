@@ -128,16 +128,14 @@ function previewSchema(): ToolDefinition['inputSchema'] {
         description: 'Exact repository names. Includes are selected only through SAP-provided parent relations. Targeted apply rechecks ownership and scope before activation.',
         minItems: 1,
         maxItems: 50,
-        optional: true,
         items: { type: 'string', minLength: 1, maxLength: 128 }
       },
       objectType: {
         type: 'string',
         description: 'Optional exact ADT type such as CLAS/OC to disambiguate objectNames. Requires objectNames.',
         maxLength: 40,
-        optional: true
       },
-      preauditRequested: { type: 'boolean', optional: true }
+      preauditRequested: { type: 'boolean' }
     },
     required: []
   };

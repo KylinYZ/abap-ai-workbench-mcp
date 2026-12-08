@@ -124,14 +124,12 @@ export class ContextAnalysisHandlers {
               description: 'Contract budget: how many dependencies to resolve (default 20, cap 50). Failed fetches cost a fetch, not a slot.',
               minimum: 1,
               maximum: MAX_DEPS_CAP,
-              optional: true
             },
             depth: {
               type: 'number',
               description: 'Dependency expansion depth: 1 = direct deps only (default), up to 3 = deps of deps.',
               minimum: 1,
               maximum: MAX_DEPTH,
-              optional: true
             }
           },
           required: ['objectType', 'objectName']
@@ -150,20 +148,17 @@ export class ContextAnalysisHandlers {
               type: 'string',
               description: 'ABAP source to analyze. Optional: give objectType+objectName instead to fetch it.',
               maxLength: MAX_SOURCE_LENGTH,
-              optional: true
             },
             objectType: {
               type: 'string',
               description: 'Object type when reading by name: CLAS, INTF, FUNC or PROG.',
               enum: [...SUPPORTED_SOURCE_KINDS],
-              optional: true
             },
             objectName: {
               type: 'string',
               description: 'Exact object name when reading by name.',
               minLength: 1,
               maxLength: OBJECT_NAME_MAX_LENGTH,
-              optional: true
             }
           }
         },
@@ -181,20 +176,17 @@ export class ContextAnalysisHandlers {
               type: 'string',
               description: 'ABAP source to parse. Optional: give objectType+objectName instead to fetch it.',
               maxLength: MAX_SOURCE_LENGTH,
-              optional: true
             },
             objectType: {
               type: 'string',
               description: 'Object type when reading by name: CLAS, INTF, FUNC or PROG.',
               enum: [...SUPPORTED_SOURCE_KINDS],
-              optional: true
             },
             objectName: {
               type: 'string',
               description: 'Exact object name when reading by name.',
               minLength: 1,
               maxLength: OBJECT_NAME_MAX_LENGTH,
-              optional: true
             }
           }
         },
@@ -212,20 +204,17 @@ export class ContextAnalysisHandlers {
               type: 'string',
               description: 'ABAP source to analyze. Optional: give objectType+objectName instead to fetch it.',
               maxLength: MAX_SOURCE_LENGTH,
-              optional: true
             },
             objectType: {
               type: 'string',
               description: 'Object type when reading by name: CLAS, INTF, FUNC or PROG.',
               enum: [...SUPPORTED_SOURCE_KINDS],
-              optional: true
             },
             objectName: {
               type: 'string',
               description: 'Exact object name when reading by name.',
               minLength: 1,
               maxLength: OBJECT_NAME_MAX_LENGTH,
-              optional: true
             }
           }
         },

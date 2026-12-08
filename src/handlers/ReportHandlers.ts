@@ -61,13 +61,11 @@ export class ReportHandlers {
       description: 'Variant name (alternative to params; takes precedence when provided).',
       minLength: 1,
       maxLength: 14,
-      optional: true
     };
     const paramsProperty = {
       type: 'object' as const,
       description: "Selection parameters as an object of parameter name (max 8 chars, e.g. \"PA_DATE\") to string value; applied as RSPARAMS kind='P' rows.",
       additionalProperties: { type: 'string' },
-      optional: true
     };
 
     return [
@@ -99,7 +97,6 @@ export class ReportHandlers {
               description: 'Seconds to wait for the job to finish before returning (default 60, cap 300). On timeout the result is marked pollTimeout and the job keeps running (continue with listJobs).',
               minimum: 5,
               maximum: 300,
-              optional: true
             }
           },
           required: ['report']
@@ -140,7 +137,6 @@ export class ReportHandlers {
               type: 'object',
               description: 'IMPORT parameters as an object of parameter name to string value.',
               additionalProperties: { type: 'string' },
-              optional: true
             }
           },
           required: ['function']

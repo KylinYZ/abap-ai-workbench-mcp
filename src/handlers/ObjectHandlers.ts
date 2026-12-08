@@ -1,6 +1,7 @@
 import { McpError, ErrorCode } from "../lib/McpErrorCompat.js";
 import { BaseHandler } from './BaseHandler.js';
 import type { ToolDefinition } from '../types/tools.js';
+import { encodeTable, tabularFormatProperty } from '../lib/tabularResponse.js';
 import { isSessionExpiredError } from '../adt/index.js';
 import { ADTClient } from "../adt/index.js";
 import { readOnlyRawTool } from './rawToolMetadata.js';
@@ -22,7 +23,6 @@ export class ObjectHandlers extends BaseHandler {
                         version: {
                             type: 'string',
                             description: 'Version of the object',
-                            optional: true
                         }
                     },
                     required: ['objectUrl']
@@ -34,6 +34,7 @@ export class ObjectHandlers extends BaseHandler {
                 inputSchema: {
                     type: 'object',
                     properties: {
+                        format: tabularFormatProperty,
                         query: {
                             type: 'string',
                             description: 'Search query string'
@@ -41,12 +42,10 @@ export class ObjectHandlers extends BaseHandler {
                         objType: {
                             type: 'string',
                             description: 'Object type filter',
-                            optional: true
                         },
                         max: {
                             type: 'number',
                             description: 'Maximum number of results',
-                            optional: true
                         }
                     },
                     required: ['query']
@@ -89,7 +88,7 @@ export class ObjectHandlers extends BaseHandler {
                     type: 'object',
                     properties: {
                         objectUrl: { type: 'string', description: 'Class or interface ADT object URL', maxLength: 2048 },
-                        version: { type: 'string', description: 'active, inactive, or workingArea', enum: ['active', 'inactive', 'workingArea'], optional: true }
+                        version: { type: 'string', description: 'active, inactive, or workingArea', enum: ['active', 'inactive', 'workingArea'] }
                     },
                     required: ['objectUrl']
                 }
@@ -191,7 +190,7 @@ export class ObjectHandlers extends BaseHandler {
                         type: 'text',
                         text: serializeJsonText({
                             status: 'success',
-                            results,
+                            results: results && encodeTable(results, args.format),
                             message: 'Object search completed successfully'
                         })
                     }

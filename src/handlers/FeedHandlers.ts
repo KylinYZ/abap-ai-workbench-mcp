@@ -24,7 +24,6 @@ export class FeedHandlers extends BaseHandler {
                         query: {
                             type: 'string',
                             description: 'An optional query string to filter the dumps.',
-                            optional: true
                         }
                     }
                 }

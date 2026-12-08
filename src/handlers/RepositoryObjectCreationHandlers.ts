@@ -233,9 +233,9 @@ function cleanupPreviewSchema(): ToolDefinition['inputSchema'] {
     properties: {
       objectKind: { type: 'string', enum: [...REPOSITORY_OBJECT_KINDS] },
       name: { type: 'string', minLength: 1, maxLength: 128 },
-      parentName: { type: 'string', minLength: 1, maxLength: 128, optional: true },
+      parentName: { type: 'string', minLength: 1, maxLength: 128 },
       creationPlanId: {
-        type: 'string', minLength: 8, maxLength: 64, optional: true,
+        type: 'string', minLength: 8, maxLength: 64,
         description: 'Bind this cleanup to one FAILED/OUTCOME_UNKNOWN/COMPENSATION_FAILED creation plan to recover its leftover (identity must match the plan target).'
       }
     },
@@ -252,19 +252,19 @@ function previewSchema(): ToolDefinition['inputSchema'] {
       objectKind: { type: 'string', enum: [...REPOSITORY_OBJECT_KINDS] },
       name: { type: 'string', minLength: 1, maxLength: 128 },
       description: { type: 'string', minLength: 1, maxLength: 120 },
-      packageName: { type: 'string', maxLength: 30, optional: true },
-      parentPackageName: { type: 'string', maxLength: 30, optional: true },
-      parentFunctionGroup: { type: 'string', maxLength: 26, optional: true },
-      softwareComponent: { type: 'string', maxLength: 30, optional: true },
-      transportLayer: { type: 'string', maxLength: 20, optional: true },
+      packageName: { type: 'string', maxLength: 30 },
+      parentPackageName: { type: 'string', maxLength: 30 },
+      parentFunctionGroup: { type: 'string', maxLength: 26 },
+      softwareComponent: { type: 'string', maxLength: 30 },
+      transportLayer: { type: 'string', maxLength: 20 },
       transportRequest: { type: 'string', minLength: 10, maxLength: 10 },
-      source: { type: 'string', optional: true },
+      source: { type: 'string' },
       properties: {
-        type: 'object', additionalProperties: false, optional: true,
+        type: 'object', additionalProperties: false,
         description: 'Typed DDIC domain or data-element properties.',
         properties: {
           typeInformation: {
-            type: 'object', additionalProperties: false, optional: true,
+            type: 'object', additionalProperties: false,
             properties: {
               datatype: { type: 'string', minLength: 1, maxLength: 30 },
               length: { type: 'number', minimum: 1, maximum: 5000 },
@@ -272,105 +272,104 @@ function previewSchema(): ToolDefinition['inputSchema'] {
             }, required: ['datatype', 'length', 'decimals']
           },
           outputInformation: {
-            type: 'object', additionalProperties: false, optional: true,
+            type: 'object', additionalProperties: false,
             properties: {
               length: { type: 'number', minimum: 1, maximum: 5000 },
-              style: { type: 'string', maxLength: 30, optional: true },
-              conversionExit: { type: 'string', maxLength: 5, optional: true },
+              style: { type: 'string', maxLength: 30 },
+              conversionExit: { type: 'string', maxLength: 5 },
               signExists: { type: 'boolean' },
               lowercase: { type: 'boolean' },
               ampmFormat: { type: 'boolean' }
             }, required: ['length', 'signExists', 'lowercase', 'ampmFormat']
           },
           valueInformation: {
-            type: 'object', additionalProperties: false, optional: true,
+            type: 'object', additionalProperties: false,
             properties: {
-              valueTableRef: { type: 'string', maxLength: 30, optional: true },
+              valueTableRef: { type: 'string', maxLength: 30 },
               appendExists: { type: 'boolean' },
               fixValues: {
-                type: 'array', maxItems: 100, optional: true,
+                type: 'array', maxItems: 100,
                 items: {
                   type: 'object', additionalProperties: false,
                   properties: {
                     low: { type: 'string', minLength: 1, maxLength: 60 },
-                    high: { type: 'string', minLength: 1, maxLength: 60, optional: true },
-                    text: { type: 'string', minLength: 1, maxLength: 60, optional: true }
+                    high: { type: 'string', minLength: 1, maxLength: 60 },
+                    text: { type: 'string', minLength: 1, maxLength: 60 }
                   }, required: ['low']
                 }
               }
             }, required: ['appendExists']
           },
-          typeName: { type: 'string', maxLength: 30, optional: true },
-          dataType: { type: 'string', minLength: 1, maxLength: 30, optional: true },
-          dataTypeLength: { type: 'number', minimum: 1, maximum: 5000, optional: true },
-          dataTypeDecimals: { type: 'number', minimum: 0, maximum: 31, optional: true },
+          typeName: { type: 'string', maxLength: 30 },
+          dataType: { type: 'string', minLength: 1, maxLength: 30 },
+          dataTypeLength: { type: 'number', minimum: 1, maximum: 5000 },
+          dataTypeDecimals: { type: 'number', minimum: 0, maximum: 31 },
           fieldLabels: {
-            type: 'object', additionalProperties: false, optional: true,
+            type: 'object', additionalProperties: false,
             properties: {
               shortFieldLabel: { type: 'string', minLength: 1, maxLength: 10 },
-              shortFieldLength: { type: 'number', minimum: 1, maximum: 10, optional: true },
+              shortFieldLength: { type: 'number', minimum: 1, maximum: 10 },
               mediumFieldLabel: { type: 'string', minLength: 1, maxLength: 20 },
-              mediumFieldLength: { type: 'number', minimum: 1, maximum: 20, optional: true },
+              mediumFieldLength: { type: 'number', minimum: 1, maximum: 20 },
               longFieldLabel: { type: 'string', minLength: 1, maxLength: 40 },
-              longFieldLength: { type: 'number', minimum: 1, maximum: 40, optional: true },
+              longFieldLength: { type: 'number', minimum: 1, maximum: 40 },
               headingFieldLabel: { type: 'string', minLength: 1, maxLength: 55 },
-              headingFieldLength: { type: 'number', minimum: 1, maximum: 55, optional: true }
+              headingFieldLength: { type: 'number', minimum: 1, maximum: 55 }
             }, required: ['shortFieldLabel', 'mediumFieldLabel', 'longFieldLabel', 'headingFieldLabel']
           },
-          searchHelp: { type: 'string', maxLength: 30, optional: true },
-          searchHelpParameter: { type: 'string', maxLength: 30, optional: true },
-          setGetParameter: { type: 'string', maxLength: 20, optional: true },
-          defaultComponentName: { type: 'string', maxLength: 30, optional: true },
-          deactivateInputHistory: { type: 'boolean', optional: true },
-          changeDocument: { type: 'boolean', optional: true },
-          leftToRightDirection: { type: 'boolean', optional: true },
-          deactivateBIDIFiltering: { type: 'boolean', optional: true }
+          searchHelp: { type: 'string', maxLength: 30 },
+          searchHelpParameter: { type: 'string', maxLength: 30 },
+          setGetParameter: { type: 'string', maxLength: 20 },
+          defaultComponentName: { type: 'string', maxLength: 30 },
+          deactivateInputHistory: { type: 'boolean' },
+          changeDocument: { type: 'boolean' },
+          leftToRightDirection: { type: 'boolean' },
+          deactivateBIDIFiltering: { type: 'boolean' }
         }
       },
-      referencedObjectName: { type: 'string', maxLength: 30, optional: true },
-      serviceDefinition: { type: 'string', maxLength: 30, optional: true },
-      bindingType: { type: 'string', enum: ['ODATA_V2_UI', 'ODATA_V2_WEB_API', 'ODATA_V4_UI', 'ODATA_V4_WEB_API'], optional: true },
-      bindingCategory: { type: 'string', enum: ['0', '1'], optional: true },
-      defaultRemoteSchemaName: { type: 'string', minLength: 1, maxLength: 255, optional: true },
-      abapLanguageVersion: { type: 'string', enum: ['standard', 'cloudDevelopment'], optional: true },
-      primaryTable: { type: 'string', minLength: 1, maxLength: 30, optional: true },
-      numberLengthDomain: { type: 'string', minLength: 1, maxLength: 30, optional: true },
-      percentWarning: { type: 'number', minimum: 0.1, maximum: 99.9, optional: true },
-      subType: { type: 'string', minLength: 1, maxLength: 30, optional: true },
-      untilYear: { type: 'boolean', optional: true },
-      rolling: { type: 'boolean', optional: true },
-      prefix: { type: 'boolean', optional: true },
-      transactionId: { type: 'string', minLength: 1, maxLength: 20, optional: true },
-      buffering: { type: 'string', enum: ['mainBuffer', 'parallel', 'none'], optional: true },
-      bufferedNumbers: { type: 'number', minimum: 0, maximum: 99999999, optional: true },
+      referencedObjectName: { type: 'string', maxLength: 30 },
+      serviceDefinition: { type: 'string', maxLength: 30 },
+      bindingType: { type: 'string', enum: ['ODATA_V2_UI', 'ODATA_V2_WEB_API', 'ODATA_V4_UI', 'ODATA_V4_WEB_API'] },
+      bindingCategory: { type: 'string', enum: ['0', '1'] },
+      defaultRemoteSchemaName: { type: 'string', minLength: 1, maxLength: 255 },
+      abapLanguageVersion: { type: 'string', enum: ['standard', 'cloudDevelopment'] },
+      primaryTable: { type: 'string', minLength: 1, maxLength: 30 },
+      numberLengthDomain: { type: 'string', minLength: 1, maxLength: 30 },
+      percentWarning: { type: 'number', minimum: 0.1, maximum: 99.9 },
+      subType: { type: 'string', minLength: 1, maxLength: 30 },
+      untilYear: { type: 'boolean' },
+      rolling: { type: 'boolean' },
+      prefix: { type: 'boolean' },
+      transactionId: { type: 'string', minLength: 1, maxLength: 20 },
+      buffering: { type: 'string', enum: ['mainBuffer', 'parallel', 'none'] },
+      bufferedNumbers: { type: 'number', minimum: 0, maximum: 99999999 },
       typeCategory: {
         type: 'string',
         enum: ['businessObject', 'technicalObject', 'analyticalObject', 'configurationObject', 'dependentObject', 'hierarchyObject'],
-        optional: true
       },
-      sapObjectTypeName: { type: 'string', minLength: 1, maxLength: 30, optional: true },
-      rootNode: { type: 'boolean', optional: true },
-      category: { type: 'string', enum: ['standard', 'behaviorDefinition'], optional: true },
+      sapObjectTypeName: { type: 'string', minLength: 1, maxLength: 30 },
+      rootNode: { type: 'boolean' },
+      category: { type: 'string', enum: ['standard', 'behaviorDefinition'] },
       tablesAndStructures: {
-        type: 'array', minItems: 1, maxItems: 100, optional: true,
+        type: 'array', minItems: 1, maxItems: 100,
         items: {
           type: 'object', additionalProperties: false,
           properties: {
             name: { type: 'string', minLength: 1, maxLength: 30 },
-            referenceTable: { type: 'string', maxLength: 30, optional: true },
-            multipleChanges: { type: 'boolean', optional: true },
+            referenceTable: { type: 'string', maxLength: 30 },
+            multipleChanges: { type: 'boolean' },
             databaseInsertions: {
-              type: 'object', additionalProperties: false, optional: true,
+              type: 'object', additionalProperties: false,
               properties: {
-                logValues: { type: 'boolean', optional: true },
-                logInitialValues: { type: 'boolean', optional: true }
+                logValues: { type: 'boolean' },
+                logInitialValues: { type: 'boolean' }
               }
             },
             databaseDeletions: {
-              type: 'object', additionalProperties: false, optional: true,
+              type: 'object', additionalProperties: false,
               properties: {
-                logValues: { type: 'boolean', optional: true },
-                logInitialValues: { type: 'boolean', optional: true }
+                logValues: { type: 'boolean' },
+                logInitialValues: { type: 'boolean' }
               }
             }
           },
@@ -378,7 +377,7 @@ function previewSchema(): ToolDefinition['inputSchema'] {
         }
       },
       errorMessage: {
-        type: 'object', additionalProperties: false, optional: true,
+        type: 'object', additionalProperties: false,
         properties: {
           id: { type: 'string', minLength: 1, maxLength: 20 },
           number: { type: 'string', minLength: 3, maxLength: 3 }
@@ -386,7 +385,7 @@ function previewSchema(): ToolDefinition['inputSchema'] {
         required: ['id', 'number']
       },
       initialFunctionModule: {
-        type: 'object', additionalProperties: false, optional: true,
+        type: 'object', additionalProperties: false,
         properties: {
           name: { type: 'string', minLength: 1, maxLength: 30 },
           description: { type: 'string', minLength: 1, maxLength: 120 },
@@ -395,48 +394,48 @@ function previewSchema(): ToolDefinition['inputSchema'] {
         required: ['name', 'description', 'source']
       },
       fields: {
-        type: 'array', minItems: 1, maxItems: 500, optional: true,
+        type: 'array', minItems: 1, maxItems: 500,
         items: {
           type: 'object', additionalProperties: false,
           properties: {
             name: { type: 'string', minLength: 1, maxLength: 30 },
-            key: { type: 'boolean', optional: true },
+            key: { type: 'boolean' },
             type: { type: 'string', minLength: 1, maxLength: 128 },
-            length: { type: 'number', minimum: 1, maximum: 5000, optional: true },
-            decimals: { type: 'number', minimum: 0, maximum: 31, optional: true },
-            notNull: { type: 'boolean', optional: true },
-            description: { type: 'string', maxLength: 120, optional: true },
-            referenceField: { type: 'string', maxLength: 30, optional: true }
+            length: { type: 'number', minimum: 1, maximum: 5000 },
+            decimals: { type: 'number', minimum: 0, maximum: 31 },
+            notNull: { type: 'boolean' },
+            description: { type: 'string', maxLength: 120 },
+            referenceField: { type: 'string', maxLength: 30 }
           },
           required: ['name', 'type']
         }
       },
       rowType: {
-        type: 'object', additionalProperties: false, optional: true,
+        type: 'object', additionalProperties: false,
         properties: {
           typeKind: { type: 'string', enum: ['predefinedAbapType', 'dictionaryType', 'referenceToPredefinedType', 'referenceToDictionaryType', 'referenceToClassInterface', 'rangeTableOnPredefinedType', 'rangeTableOnDataElement'] },
-          typeName: { type: 'string', maxLength: 30, optional: true },
-          dataType: { type: 'string', maxLength: 30, optional: true },
-          length: { type: 'number', minimum: 1, maximum: 5000, optional: true },
-          decimals: { type: 'number', minimum: 0, maximum: 31, optional: true },
-          rangeType: { type: 'string', maxLength: 30, optional: true }
+          typeName: { type: 'string', maxLength: 30 },
+          dataType: { type: 'string', maxLength: 30 },
+          length: { type: 'number', minimum: 1, maximum: 5000 },
+          decimals: { type: 'number', minimum: 0, maximum: 31 },
+          rangeType: { type: 'string', maxLength: 30 }
         }, required: ['typeKind']
       },
-      initialRowCount: { type: 'number', minimum: 0, maximum: 99999, optional: true },
-      accessType: { type: 'string', enum: ['standard', 'sorted', 'hashed', 'index'], optional: true },
+      initialRowCount: { type: 'number', minimum: 0, maximum: 99999 },
+      accessType: { type: 'string', enum: ['standard', 'sorted', 'hashed', 'index'] },
       primaryKey: {
-        type: 'object', additionalProperties: false, optional: true,
+        type: 'object', additionalProperties: false,
         properties: {
-          definition: { type: 'string', enum: ['standard', 'rowType', 'keyComponents', 'empty'], optional: true },
-          kind: { type: 'string', enum: ['unique', 'nonUnique'], optional: true }
+          definition: { type: 'string', enum: ['standard', 'rowType', 'keyComponents', 'empty'] },
+          kind: { type: 'string', enum: ['unique', 'nonUnique'] }
         }
       },
       secondaryKeys: {
-        type: 'object', additionalProperties: false, optional: true,
-        properties: { allowed: { type: 'string', enum: ['allowed', 'notAllowed', 'notSpecified'], optional: true } }
+        type: 'object', additionalProperties: false,
+        properties: { allowed: { type: 'string', enum: ['allowed', 'notAllowed', 'notSpecified'] } }
       },
       technicalSettings: {
-        type: 'object', additionalProperties: false, optional: true,
+        type: 'object', additionalProperties: false,
         properties: {
           dataClass: { type: 'string', enum: ['APPL0', 'APPL1', 'APPL2', 'APPL3', 'USER'] },
           sizeCategory: { type: 'number', minimum: 0, maximum: 9 },

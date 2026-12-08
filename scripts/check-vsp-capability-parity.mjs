@@ -279,7 +279,7 @@ function renderMarkdown(m) {
 const renderedMd = renderMarkdown(matrix);
 
 if (checkOnly) {
-  const existing = fs.existsSync(matrixMdPath) ? fs.readFileSync(matrixMdPath, 'utf8') : '';
+  const existing = fs.existsSync(matrixMdPath) ? fs.readFileSync(matrixMdPath, 'utf8').replace(/\r\n/g, '\n') : '';
   if (existing !== renderedMd) {
     fail('Markdown 与 JSON 不同步；请运行 `node scripts/check-vsp-capability-parity.mjs` 重新生成');
   }

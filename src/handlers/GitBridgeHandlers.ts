@@ -52,7 +52,7 @@ export class GitBridgeHandlers {
           additionalProperties: false,
           properties: {
             packages: { type: 'array', description: 'Package names to export (e.g. ["Z001"]).', items: { type: 'string' }, minItems: 1 },
-            includeSubpackages: { type: 'boolean', description: 'Include subpackages (default true).', optional: true }
+            includeSubpackages: { type: 'boolean', description: 'Include subpackages (default true).' }
           },
           required: ['packages']
         },

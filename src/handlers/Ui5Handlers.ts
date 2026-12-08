@@ -87,14 +87,12 @@ export class Ui5Handlers {
               type: 'string',
               description: 'Name filter with * wildcards, e.g. Z*. Empty lists everything (may be large).',
               maxLength: 60,
-              optional: true
             },
             maxResults: {
               type: 'number',
               description: `Maximum applications to return; default 100, hard cap ${MAX_RESULTS_CAP}.`,
               minimum: 1,
               maximum: MAX_RESULTS_CAP,
-              optional: true
             }
           }
         },

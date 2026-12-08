@@ -37,7 +37,7 @@ export const INITIAL_REPOSITORY_CREATION_CAPABILITIES: RepositoryCreationCapabil
         ...commonObjectProperties,
         packageName: { type: 'string', description: 'Existing transportable package', minLength: 1, maxLength: 30 },
         messages: {
-          type: 'array', minItems: 0, maxItems: 100, optional: true,
+          type: 'array', minItems: 0, maxItems: 100,
           items: {
             type: 'object', additionalProperties: false,
             properties: {
@@ -70,8 +70,8 @@ export const INITIAL_REPOSITORY_CREATION_CAPABILITIES: RepositoryCreationCapabil
           type: 'object', additionalProperties: false,
           properties: {
             typeInformation: { type: 'object', additionalProperties: false, properties: { datatype: { type: 'string', minLength: 1, maxLength: 30 }, length: { type: 'number', minimum: 1, maximum: 5000 }, decimals: { type: 'number', minimum: 0, maximum: 31 } }, required: ['datatype', 'length', 'decimals'] },
-            outputInformation: { type: 'object', additionalProperties: false, properties: { length: { type: 'number', minimum: 1, maximum: 5000 }, style: { type: 'string', maxLength: 30, optional: true }, conversionExit: { type: 'string', maxLength: 5, optional: true }, signExists: { type: 'boolean' }, lowercase: { type: 'boolean' }, ampmFormat: { type: 'boolean' } }, required: ['length', 'signExists', 'lowercase', 'ampmFormat'] },
-            valueInformation: { type: 'object', additionalProperties: false, optional: true, properties: { valueTableRef: { type: 'string', maxLength: 30, optional: true }, appendExists: { type: 'boolean' }, fixValues: { type: 'array', maxItems: 100, optional: true } }, required: ['appendExists'] }
+            outputInformation: { type: 'object', additionalProperties: false, properties: { length: { type: 'number', minimum: 1, maximum: 5000 }, style: { type: 'string', maxLength: 30 }, conversionExit: { type: 'string', maxLength: 5 }, signExists: { type: 'boolean' }, lowercase: { type: 'boolean' }, ampmFormat: { type: 'boolean' } }, required: ['length', 'signExists', 'lowercase', 'ampmFormat'] },
+            valueInformation: { type: 'object', additionalProperties: false, properties: { valueTableRef: { type: 'string', maxLength: 30 }, appendExists: { type: 'boolean' }, fixValues: { type: 'array', maxItems: 100 } }, required: ['appendExists'] }
           },
           required: ['typeInformation', 'outputInformation']
         }
@@ -97,19 +97,19 @@ export const INITIAL_REPOSITORY_CREATION_CAPABILITIES: RepositoryCreationCapabil
         properties: {
           type: 'object', additionalProperties: false,
           properties: {
-            typeName: { type: 'string', description: 'Existing domain name, or empty for a predefined ABAP type', maxLength: 30, optional: true },
+            typeName: { type: 'string', description: 'Existing domain name, or empty for a predefined ABAP type', maxLength: 30 },
             dataType: { type: 'string', minLength: 1, maxLength: 30 },
             dataTypeLength: { type: 'number', minimum: 1, maximum: 5000 },
-            dataTypeDecimals: { type: 'number', minimum: 0, maximum: 31, optional: true },
+            dataTypeDecimals: { type: 'number', minimum: 0, maximum: 31 },
             fieldLabels: { type: 'object', additionalProperties: false, properties: { shortFieldLabel: { type: 'string', minLength: 1, maxLength: 10 }, mediumFieldLabel: { type: 'string', minLength: 1, maxLength: 20 }, longFieldLabel: { type: 'string', minLength: 1, maxLength: 40 }, headingFieldLabel: { type: 'string', minLength: 1, maxLength: 55 } }, required: ['shortFieldLabel', 'mediumFieldLabel', 'longFieldLabel', 'headingFieldLabel'] },
-            searchHelp: { type: 'string', maxLength: 30, optional: true },
-            searchHelpParameter: { type: 'string', maxLength: 30, optional: true },
-            setGetParameter: { type: 'string', maxLength: 20, optional: true },
-            defaultComponentName: { type: 'string', maxLength: 30, optional: true },
-            deactivateInputHistory: { type: 'boolean', optional: true },
-            changeDocument: { type: 'boolean', optional: true },
-            leftToRightDirection: { type: 'boolean', optional: true },
-            deactivateBIDIFiltering: { type: 'boolean', optional: true }
+            searchHelp: { type: 'string', maxLength: 30 },
+            searchHelpParameter: { type: 'string', maxLength: 30 },
+            setGetParameter: { type: 'string', maxLength: 20 },
+            defaultComponentName: { type: 'string', maxLength: 30 },
+            deactivateInputHistory: { type: 'boolean' },
+            changeDocument: { type: 'boolean' },
+            leftToRightDirection: { type: 'boolean' },
+            deactivateBIDIFiltering: { type: 'boolean' }
           },
           required: ['dataType', 'dataTypeLength', 'fieldLabels']
         }
@@ -249,27 +249,27 @@ export const INITIAL_REPOSITORY_CREATION_CAPABILITIES: RepositoryCreationCapabil
             type: 'object', additionalProperties: false,
             properties: {
               name: { type: 'string', minLength: 1, maxLength: 30 },
-              key: { type: 'boolean', optional: true },
+              key: { type: 'boolean' },
               type: {
                 type: 'string',
                 description: 'Built-in type (CLNT/LANG/DATS/TIMS/ACCP/FLTP/INT1/INT2/INT4/INT8/DECFLOAT16/DECFLOAT34/UTCLONG are fixed-length: omit length; CHAR/NUMC/RAW/SSTRING take length; DEC/CURR/QUAN take length+decimals; STRING defaults to sstring(255); CUKY/UNIT generate standard data elements waers/meins) or an existing data element name',
                 minLength: 1, maxLength: 128
               },
-              length: { type: 'number', minimum: 1, maximum: 5000, optional: true, description: 'Only for CHAR/NUMC/RAW/SSTRING/STRING/DEC/CURR/QUAN; omit for fixed-length types' },
-              decimals: { type: 'number', minimum: 0, maximum: 31, optional: true, description: 'Only for DEC/CURR/QUAN' },
-              notNull: { type: 'boolean', optional: true },
-              description: { type: 'string', maxLength: 120, optional: true },
+              length: { type: 'number', minimum: 1, maximum: 5000, description: 'Only for CHAR/NUMC/RAW/SSTRING/STRING/DEC/CURR/QUAN; omit for fixed-length types' },
+              decimals: { type: 'number', minimum: 0, maximum: 31, description: 'Only for DEC/CURR/QUAN' },
+              notNull: { type: 'boolean' },
+              description: { type: 'string', maxLength: 120 },
               referenceField: {
                 type: 'string',
                 description: 'Required for CURR (reference a CUKY/WAERS field) and QUAN (reference a UNIT/MEINS field); the referenced field is reordered before it automatically; not allowed for DEC — use CURR/QUAN',
-                maxLength: 30, optional: true
+                maxLength: 30
               }
             },
             required: ['name', 'type']
           }
         },
         technicalSettings: {
-          type: 'object', additionalProperties: false, optional: true,
+          type: 'object', additionalProperties: false,
           properties: {
             dataClass: { type: 'string', enum: ['APPL0', 'APPL1', 'APPL2', 'APPL3', 'USER'] },
             sizeCategory: { type: 'number', minimum: 0, maximum: 9 },
@@ -300,26 +300,26 @@ export const INITIAL_REPOSITORY_CREATION_CAPABILITIES: RepositoryCreationCapabil
           type: 'object', additionalProperties: false,
           properties: {
             typeKind: { type: 'string', enum: ['predefinedAbapType', 'dictionaryType', 'referenceToPredefinedType', 'referenceToDictionaryType', 'referenceToClassInterface', 'rangeTableOnPredefinedType', 'rangeTableOnDataElement'] },
-            typeName: { type: 'string', description: 'Existing DDIC/class/interface type when required by typeKind', minLength: 1, maxLength: 30, optional: true },
-            dataType: { type: 'string', description: 'Type advertised by the target /ddic/codecompletion abapType endpoint', minLength: 1, maxLength: 30, optional: true },
-            length: { type: 'number', minimum: 0, maximum: 32000, optional: true },
-            decimals: { type: 'number', minimum: 0, maximum: 31, optional: true },
-            rangeType: { type: 'string', maxLength: 30, optional: true }
+            typeName: { type: 'string', description: 'Existing DDIC/class/interface type when required by typeKind', minLength: 1, maxLength: 30 },
+            dataType: { type: 'string', description: 'Type advertised by the target /ddic/codecompletion abapType endpoint', minLength: 1, maxLength: 30 },
+            length: { type: 'number', minimum: 0, maximum: 32000 },
+            decimals: { type: 'number', minimum: 0, maximum: 31 },
+            rangeType: { type: 'string', maxLength: 30 }
           },
           required: ['typeKind']
         },
-        initialRowCount: { type: 'number', minimum: 0, maximum: 99999, optional: true },
-        accessType: { type: 'string', enum: ['standard', 'sorted', 'hashed', 'index'], optional: true },
+        initialRowCount: { type: 'number', minimum: 0, maximum: 99999 },
+        accessType: { type: 'string', enum: ['standard', 'sorted', 'hashed', 'index'] },
         primaryKey: {
-          type: 'object', additionalProperties: false, optional: true,
+          type: 'object', additionalProperties: false,
           properties: {
-            definition: { type: 'string', enum: ['standard', 'rowType', 'keyComponents', 'empty'], optional: true },
-            kind: { type: 'string', enum: ['unique', 'nonUnique'], optional: true }
+            definition: { type: 'string', enum: ['standard', 'rowType', 'keyComponents', 'empty'] },
+            kind: { type: 'string', enum: ['unique', 'nonUnique'] }
           }
         },
         secondaryKeys: {
-          type: 'object', additionalProperties: false, optional: true,
-          properties: { allowed: { type: 'string', enum: ['allowed', 'notAllowed', 'notSpecified'], optional: true } }
+          type: 'object', additionalProperties: false,
+          properties: { allowed: { type: 'string', enum: ['allowed', 'notAllowed', 'notSpecified'] } }
         }
       },
       required: ['name', 'description', 'packageName', 'transportRequest', 'rowType']
@@ -353,9 +353,9 @@ export const INITIAL_REPOSITORY_CREATION_CAPABILITIES: RepositoryCreationCapabil
             properties: {
               name: { type: 'string', minLength: 1, maxLength: 30 },
               type: { type: 'string', description: 'Allowed ABAP built-in type or data element', minLength: 1, maxLength: 128 },
-              length: { type: 'number', minimum: 1, maximum: 5000, optional: true },
-              decimals: { type: 'number', minimum: 0, maximum: 31, optional: true },
-              description: { type: 'string', maxLength: 120, optional: true }
+              length: { type: 'number', minimum: 1, maximum: 5000 },
+              decimals: { type: 'number', minimum: 0, maximum: 31 },
+              description: { type: 'string', maxLength: 120 }
             },
             required: ['name', 'type']
           }
@@ -436,7 +436,7 @@ export const INITIAL_REPOSITORY_CREATION_CAPABILITIES: RepositoryCreationCapabil
         ...commonObjectProperties,
         packageName: { type: 'string', description: 'Existing transportable package', minLength: 1, maxLength: 30 },
         defaultRemoteSchemaName: { type: 'string', description: 'Default remote schema name', minLength: 1, maxLength: 255 },
-        abapLanguageVersion: { type: 'string', enum: ['standard', 'cloudDevelopment'], optional: true }
+        abapLanguageVersion: { type: 'string', enum: ['standard', 'cloudDevelopment'] }
       },
       required: ['name', 'description', 'packageName', 'defaultRemoteSchemaName', 'transportRequest']
     },
@@ -466,14 +466,14 @@ export const INITIAL_REPOSITORY_CREATION_CAPABILITIES: RepositoryCreationCapabil
         packageName: { type: 'string', description: 'Existing transportable package', minLength: 1, maxLength: 30 },
         numberLengthDomain: { type: 'string', description: 'Active CHAR or NUMC domain with length 1-20', minLength: 1, maxLength: 30 },
         percentWarning: { type: 'number', minimum: 0.1, maximum: 99.9 },
-        subType: { type: 'string', description: 'Optional active Data Element whose domain has a check table and length 1-6', minLength: 1, maxLength: 30, optional: true },
+        subType: { type: 'string', description: 'Optional active Data Element whose domain has a check table and length 1-6', minLength: 1, maxLength: 30 },
         untilYear: { type: 'boolean', description: 'Differentiate intervals by financial year' },
         rolling: { type: 'boolean', description: 'Restart assignment after an interval is exhausted' },
         prefix: { type: 'boolean', description: 'Prefix assigned numbers with the subobject name' },
-        transactionId: { type: 'string', description: 'Optional active application transaction', minLength: 1, maxLength: 20, optional: true },
+        transactionId: { type: 'string', description: 'Optional active application transaction', minLength: 1, maxLength: 20 },
         buffering: { type: 'string', enum: ['mainBuffer', 'parallel', 'none'] },
         bufferedNumbers: { type: 'number', minimum: 0, maximum: 99999999 },
-        abapLanguageVersion: { type: 'string', enum: ['standard', 'cloudDevelopment'], optional: true }
+        abapLanguageVersion: { type: 'string', enum: ['standard', 'cloudDevelopment'] }
       },
       required: [
         'name', 'description', 'packageName', 'numberLengthDomain', 'percentWarning',

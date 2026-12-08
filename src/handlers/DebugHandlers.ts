@@ -33,7 +33,6 @@ export class DebugHandlers extends BaseHandler {
                         checkConflict: {
                             type: 'boolean',
                             description: 'Whether to check for conflicts.',
-                            optional: true
                         }
                     },
                     required: ['debuggingMode', 'terminalId', 'ideId', 'user']
@@ -64,12 +63,10 @@ export class DebugHandlers extends BaseHandler {
                         checkConflict: {
                             type: 'boolean',
                             description: 'Whether to check for conflicts.',
-                            optional: true
                         },
                         isNotifiedOnConflict: {
                             type: 'boolean',
                             description: 'Whether to be notified on conflict.',
-                            optional: true
                         }
                     },
                     required: ['debuggingMode', 'terminalId', 'ideId', 'user']
@@ -134,22 +131,18 @@ export class DebugHandlers extends BaseHandler {
                         scope: {
                             type: 'string',
                             description: 'The debugger scope.',
-                            optional: true
                         },
                         systemDebugging: {
                             type: 'boolean',
                             description: 'Whether to enable system debugging.',
-                            optional: true
                         },
                         deactivated: {
                             type: 'boolean',
                             description: 'Whether to deactivate the breakpoints.',
-                            optional: true
                         },
                         syncScupeUrl: {
                             type: 'string',
                             description: 'The URL for scope synchronization.',
-                            optional: true
                         }
                     },
                     required: ['debuggingMode', 'terminalId', 'ideId', 'clientId', 'breakpoints', 'user']
@@ -184,7 +177,6 @@ export class DebugHandlers extends BaseHandler {
                         scope: {
                             type: 'string',
                             description: 'The debugger scope.',
-                            optional: true
                         }
                     },
                     required: ['breakpoint', 'debuggingMode', 'terminalId', 'ideId', 'requestUser']
@@ -211,7 +203,6 @@ export class DebugHandlers extends BaseHandler {
                         dynproDebugging: {
                             type: 'boolean',
                             description: 'Whether to enable Dynpro debugging.',
-                            optional: true
                         }
                     },
                     required: ['debuggingMode', 'debuggeeId', 'user']
@@ -240,7 +231,6 @@ export class DebugHandlers extends BaseHandler {
                         semanticURIs: {
                             type: 'boolean',
                             description: 'Whether to use semantic URIs.',
-                            optional: true
                         }
                     }
                 }
@@ -268,7 +258,6 @@ export class DebugHandlers extends BaseHandler {
                         parent: {
                             type: 'array',
                             description: 'The parent variable name.',
-                            optional: true
                         }
                     }
                 }
@@ -286,7 +275,6 @@ export class DebugHandlers extends BaseHandler {
                         url: {
                             type: 'string',
                             description: 'The URL for step types "stepRunToLine" or "stepJumpToLine".',
-                            optional: true
                         }
                     },
                     required: ['steptype']

@@ -30,10 +30,10 @@ export class HealthHandlers {
           type: 'object',
           additionalProperties: false,
           properties: {
-            packageName: { type: 'string', description: 'Package to analyze (either this or objectType+objectName).', optional: true },
-            objectType: { type: 'string', description: 'Object type (CLAS/PROG/INTF/FUGR, or FUNC with parent).', optional: true },
-            objectName: { type: 'string', description: 'Object name.', optional: true },
-            parent: { type: 'string', description: 'Function group name (required for objectType=FUNC).', optional: true }
+            packageName: { type: 'string', description: 'Package to analyze (either this or objectType+objectName).' },
+            objectType: { type: 'string', description: 'Object type (CLAS/PROG/INTF/FUGR, or FUNC with parent).' },
+            objectName: { type: 'string', description: 'Object name.' },
+            parent: { type: 'string', description: 'Function group name (required for objectType=FUNC).' }
           }
         },
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },

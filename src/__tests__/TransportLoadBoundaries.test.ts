@@ -168,10 +168,10 @@ describe('transport member and outgoing-load boundary composition', () => {
     const f = fixture([member('ZA')], [load('ZA', 'ZB')]);
     const handler = new TransportScopeHandlers(f.run);
     const basic = await handler.handle('getTransportScope', input);
-    expect(basic.structuredContent.result).not.toHaveProperty('analysis');
+    expect(basic.structuredContent!.result).not.toHaveProperty('analysis');
     expect(f.run).toHaveBeenCalledTimes(3);
     const composed = await handler.handle('getTransportScope', { ...input, includeLoadBoundaries: true });
-    expect(composed.structuredContent.result).toMatchObject({ scope: 'explicit-transport-outgoing-loads', analysis: { summary: { missingCustom: 1 } } });
+    expect(composed.structuredContent!.result).toMatchObject({ scope: 'explicit-transport-outgoing-loads', analysis: { summary: { missingCustom: 1 } } });
   });
 
   it.each([{ includeLoadBoundaries: 'true' }, { includeLoadBoundaries: null }, { maxEntries: 1 },

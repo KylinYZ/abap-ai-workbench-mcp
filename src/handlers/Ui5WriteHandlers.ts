@@ -39,7 +39,7 @@ export class Ui5WriteHandlers {
   getTools(): ToolDefinition[] {
     const common = {
       appName: { type: 'string', description: 'Target UI5 BSP application name (A-Z 0-9 _ $, optional one-level namespace like /NS/APP).', minLength: 1, maxLength: 40 },
-      transport: { type: 'string', description: 'Optional transport/correction number (corrNr; create_app/delete_app).', optional: true }
+      transport: { type: 'string', description: 'Optional transport/correction number (corrNr; create_app/delete_app).' }
     };
     return [
       {
@@ -51,11 +51,11 @@ export class Ui5WriteHandlers {
           properties: {
             kind: { type: 'string', description: 'Write operation kind.', enum: ['create_app', 'upload_file', 'delete_file', 'delete_app'] },
             ...common,
-            description: { type: 'string', description: 'create_app: application description (<=60 chars).', optional: true },
-            packageName: { type: 'string', description: 'create_app: development package (required).', optional: true },
-            filePath: { type: 'string', description: 'upload_file/delete_file: file path relative to the app root.', optional: true },
-            content: { type: 'string', description: 'upload_file: file content (<=2 MiB).', optional: true },
-            contentType: { type: 'string', description: 'upload_file: Content-Type (default application/octet-stream).', optional: true }
+            description: { type: 'string', description: 'create_app: application description (<=60 chars).' },
+            packageName: { type: 'string', description: 'create_app: development package (required).' },
+            filePath: { type: 'string', description: 'upload_file/delete_file: file path relative to the app root.' },
+            content: { type: 'string', description: 'upload_file: file content (<=2 MiB).' },
+            contentType: { type: 'string', description: 'upload_file: Content-Type (default application/octet-stream).' }
           },
           required: ['kind', 'appName']
         },

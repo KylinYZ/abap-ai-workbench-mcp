@@ -58,16 +58,15 @@ export class RepositoryObjectImportHandlers {
           additionalProperties: false,
           properties: {
             packageName: { type: 'string', description: 'Target package name: transportable package (with transportRequest) for CLAS/PROG, or $ local package for PROG-only imports.' },
-            transportRequest: { type: 'string', description: 'Transportable mode: unreleased transport number registered to the package (required for CLAS; omit for $ local-package PROG-only imports).', optional: true },
-            zipBase64: { type: 'string', description: 'abapGit-format ZIP content as base64 (exactly one of zipBase64/zipPath).', optional: true },
-            zipPath: { type: 'string', description: 'Absolute local path to an abapGit-format ZIP file (exactly one of zipBase64/zipPath).', optional: true },
-            nameFilter: { type: 'string', description: 'Optional case-insensitive substring filter on object names.', optional: true },
-            activationMode: { type: 'string', enum: ['per-object', 'batch'], description: 'Defaults to per-object. Batch explicitly stages all changes before one activation and per-object readback.', optional: true },
+            transportRequest: { type: 'string', description: 'Transportable mode: unreleased transport number registered to the package (required for CLAS; omit for $ local-package PROG-only imports).' },
+            zipBase64: { type: 'string', description: 'abapGit-format ZIP content as base64 (exactly one of zipBase64/zipPath).' },
+            zipPath: { type: 'string', description: 'Absolute local path to an abapGit-format ZIP file (exactly one of zipBase64/zipPath).' },
+            nameFilter: { type: 'string', description: 'Optional case-insensitive substring filter on object names.' },
+            activationMode: { type: 'string', enum: ['per-object', 'batch'], description: 'Defaults to per-object. Batch explicitly stages all changes before one activation and per-object readback.' },
             typeFilter: {
               type: 'array',
               description: 'Optional object type filter (subset of CLAS/INTF/PROG).',
               items: { type: 'string', enum: ['CLAS', 'INTF', 'PROG'] },
-              optional: true
             }
           },
           required: ['packageName']

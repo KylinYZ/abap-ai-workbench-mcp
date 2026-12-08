@@ -73,25 +73,21 @@ export class BoundaryCheckHandlers {
               type: 'array',
               description: 'Z-packages that may be crossed without a violation; supports * wildcards, e.g. Z*_COMMON.',
               items: { type: 'string', maxLength: 40 },
-              optional: true
             },
             objectKinds: {
               type: 'array',
               description: 'Object kinds to analyze; defaults to PROG+CLAS+INTF.',
               items: { type: 'string', enum: ['PROG', 'CLAS', 'INTF'] },
-              optional: true
             },
             namePattern: {
               type: 'string',
               description: 'Only analyze object names starting with this prefix (e.g. ZV).',
-              optional: true
             },
             objectLimit: {
               type: 'number',
               description: `Maximum objects to analyze; default 10, cap ${MAX_OBJECT_LIMIT}. Objects are analyzed serially.`,
               minimum: 1,
               maximum: MAX_OBJECT_LIMIT,
-              optional: true
             }
           },
           required: ['packageName']

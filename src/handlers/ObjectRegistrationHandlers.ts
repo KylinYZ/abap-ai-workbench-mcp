@@ -39,8 +39,8 @@ export class ObjectRegistrationHandlers extends BaseHandler {
             parentName: { type: 'string' },
             description: { type: 'string' },
             parentPath: { type: 'string' },
-            responsible: { type: 'string', optional: true },
-            transport: { type: 'string', optional: true }
+            responsible: { type: 'string' },
+            transport: { type: 'string' }
           },
           required: ['objtype', 'name', 'parentName', 'description', 'parentPath']
         }

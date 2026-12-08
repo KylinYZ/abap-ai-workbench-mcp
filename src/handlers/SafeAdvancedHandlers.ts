@@ -189,37 +189,37 @@ function ddicPreviewSchema(): ToolDefinition['inputSchema'] {
         properties: {
           kind: { type: 'string', enum: ['SET_DOMAIN_PROPERTIES', 'SET_DATA_ELEMENT_PROPERTIES', 'SET_TEXT_ELEMENTS', 'APPEND_DATABASE_TABLE_FIELDS'] },
           objectName: { type: 'string', minLength: 1, maxLength: 255 },
-          objectType: { type: 'string', enum: ['PROGRAM', 'CLASS', 'FUNCTION_GROUP'], optional: true },
+          objectType: { type: 'string', enum: ['PROGRAM', 'CLASS', 'FUNCTION_GROUP'] },
           transportRequest: { type: 'string', minLength: 10, maxLength: 10 },
           properties: ddicPropertiesSchema(),
           metaData: ddicMetadataSchema(),
           fields: {
-            type: 'array', minItems: 1, maxItems: 50, optional: true,
+            type: 'array', minItems: 1, maxItems: 50,
             description: 'Read-only existing-table append precheck. Existing-table write and data-preservation acceptance evidence is required before apply can be enabled.',
             items: {
               type: 'object', additionalProperties: false,
               properties: {
                 name: { type: 'string', minLength: 1, maxLength: 30 },
                 type: { type: 'string', minLength: 1, maxLength: 64 },
-                length: { type: 'number', minimum: 0, maximum: 100000, optional: true },
-                decimals: { type: 'number', minimum: 0, maximum: 100, optional: true },
-                key: { type: 'boolean', description: 'Only false is supported.', optional: true },
-                notNull: { type: 'boolean', description: 'Only false is supported pending initial-value semantics verification.', optional: true },
-                description: { type: 'string', maxLength: 120, optional: true },
-                referenceField: { type: 'string', minLength: 1, maxLength: 30, optional: true }
+                length: { type: 'number', minimum: 0, maximum: 100000 },
+                decimals: { type: 'number', minimum: 0, maximum: 100 },
+                key: { type: 'boolean', description: 'Only false is supported.' },
+                notNull: { type: 'boolean', description: 'Only false is supported pending initial-value semantics verification.' },
+                description: { type: 'string', maxLength: 120 },
+                referenceField: { type: 'string', minLength: 1, maxLength: 30 }
               },
               required: ['name', 'type']
             }
           },
-          category: { type: 'string', enum: ['symbols', 'selections', 'headings'], optional: true },
+          category: { type: 'string', enum: ['symbols', 'selections', 'headings'] },
           elements: {
-            type: 'array', maxItems: 500, optional: true,
+            type: 'array', maxItems: 500,
             items: {
               type: 'object', additionalProperties: false,
               properties: {
                 id: { type: 'string', maxLength: 255 }, text: { type: 'string', maxLength: 8192 },
-                maxLength: { type: 'number', minimum: 0, maximum: 100000, optional: true },
-                ddicReference: { type: 'string', maxLength: 255, optional: true }
+                maxLength: { type: 'number', minimum: 0, maximum: 100000 },
+                ddicReference: { type: 'string', maxLength: 255 }
               },
               required: ['id', 'text']
             }
@@ -234,69 +234,69 @@ function ddicPreviewSchema(): ToolDefinition['inputSchema'] {
 
 function ddicPropertiesSchema(): ToolSchemaProperty {
   return {
-    type: 'object', additionalProperties: false, optional: true,
+    type: 'object', additionalProperties: false,
     properties: {
       typeInformation: {
-        type: 'object', additionalProperties: false, optional: true,
+        type: 'object', additionalProperties: false,
         properties: {
           datatype: { type: 'string', maxLength: 32 }, length: { type: 'number', minimum: 0, maximum: 100000 },
           decimals: { type: 'number', minimum: 0, maximum: 100 }
         }, required: ['datatype', 'length', 'decimals']
       },
       outputInformation: {
-        type: 'object', additionalProperties: false, optional: true,
+        type: 'object', additionalProperties: false,
         properties: {
-          length: { type: 'number', minimum: 0, maximum: 100000 }, style: { type: 'string', maxLength: 64, optional: true },
-          conversionExit: { type: 'string', maxLength: 64, optional: true }, signExists: { type: 'boolean' },
+          length: { type: 'number', minimum: 0, maximum: 100000 }, style: { type: 'string', maxLength: 64 },
+          conversionExit: { type: 'string', maxLength: 64 }, signExists: { type: 'boolean' },
           lowercase: { type: 'boolean' }, ampmFormat: { type: 'boolean' }
         }, required: ['length', 'signExists', 'lowercase', 'ampmFormat']
       },
       valueInformation: {
-        type: 'object', additionalProperties: false, optional: true,
+        type: 'object', additionalProperties: false,
         properties: {
           valueTableRef: { type: 'string', maxLength: 255 }, appendExists: { type: 'boolean' },
           fixValues: {
-            type: 'array', maxItems: 500, optional: true,
+            type: 'array', maxItems: 500,
             items: {
               type: 'object', additionalProperties: false,
               properties: {
-                low: { type: 'string', maxLength: 1024 }, high: { type: 'string', maxLength: 1024, optional: true },
-                text: { type: 'string', maxLength: 2048, optional: true }
+                low: { type: 'string', maxLength: 1024 }, high: { type: 'string', maxLength: 1024 },
+                text: { type: 'string', maxLength: 2048 }
               }, required: ['low']
             }
           }
         }, required: ['valueTableRef', 'appendExists']
       },
-      typeName: { type: 'string', maxLength: 255, optional: true },
-      dataType: { type: 'string', maxLength: 32, optional: true },
-      dataTypeLength: { type: 'number', minimum: 0, maximum: 100000, optional: true },
-      dataTypeDecimals: { type: 'number', minimum: 0, maximum: 100, optional: true },
+      typeName: { type: 'string', maxLength: 255 },
+      dataType: { type: 'string', maxLength: 32 },
+      dataTypeLength: { type: 'number', minimum: 0, maximum: 100000 },
+      dataTypeDecimals: { type: 'number', minimum: 0, maximum: 100 },
       fieldLabels: {
-        type: 'object', additionalProperties: false, optional: true,
+        type: 'object', additionalProperties: false,
         properties: {
           shortFieldLabel: { type: 'string', maxLength: 255 }, mediumFieldLabel: { type: 'string', maxLength: 255 },
           longFieldLabel: { type: 'string', maxLength: 255 }, headingFieldLabel: { type: 'string', maxLength: 255 }
         }, required: ['shortFieldLabel', 'mediumFieldLabel', 'longFieldLabel', 'headingFieldLabel']
       },
-      searchHelp: { type: 'string', maxLength: 255, optional: true },
-      searchHelpParameter: { type: 'string', maxLength: 255, optional: true },
-      setGetParameter: { type: 'string', maxLength: 255, optional: true },
-      defaultComponentName: { type: 'string', maxLength: 255, optional: true },
-      deactivateInputHistory: { type: 'boolean', optional: true }, changeDocument: { type: 'boolean', optional: true },
-      leftToRightDirection: { type: 'boolean', optional: true }, deactivateBIDIFiltering: { type: 'boolean', optional: true }
+      searchHelp: { type: 'string', maxLength: 255 },
+      searchHelpParameter: { type: 'string', maxLength: 255 },
+      setGetParameter: { type: 'string', maxLength: 255 },
+      defaultComponentName: { type: 'string', maxLength: 255 },
+      deactivateInputHistory: { type: 'boolean' }, changeDocument: { type: 'boolean' },
+      leftToRightDirection: { type: 'boolean' }, deactivateBIDIFiltering: { type: 'boolean' }
     }
   };
 }
 
 function ddicMetadataSchema(): ToolSchemaProperty {
   return {
-    type: 'object', additionalProperties: false, optional: true,
+    type: 'object', additionalProperties: false,
     properties: {
       name: { type: 'string', maxLength: 255 }, description: { type: 'string', maxLength: 255 },
       language: { type: 'string', maxLength: 10 }, masterLanguage: { type: 'string', maxLength: 10 },
       masterSystem: { type: 'string', maxLength: 32 }, responsible: { type: 'string', maxLength: 64 },
-      packageName: { type: 'string', maxLength: 255 }, packageDescription: { type: 'string', maxLength: 255, optional: true },
-      packageUri: { type: 'string', maxLength: 2048, optional: true }
+      packageName: { type: 'string', maxLength: 255 }, packageDescription: { type: 'string', maxLength: 255 },
+      packageUri: { type: 'string', maxLength: 2048 }
     },
     required: ['name', 'description', 'language', 'masterLanguage', 'masterSystem', 'responsible', 'packageName']
   };
@@ -324,11 +324,11 @@ function rapPreviewSchema(): ToolDefinition['inputSchema'] {
         type: 'object', additionalProperties: false,
         properties: {
           kind: { type: 'string', enum: ['RAP_GENERATE', 'RAP_PUBLISH_SERVICE'] },
-          genId: { type: 'string', enum: ['uiservice', 'webapiservice'], optional: true },
-          referenceObjectName: { type: 'string', maxLength: 255, optional: true },
-          packageName: { type: 'string', maxLength: 255, optional: true },
-          transportRequest: { type: 'string', minLength: 10, maxLength: 10, optional: true },
-          serviceBindingName: { type: 'string', maxLength: 255, optional: true },
+          genId: { type: 'string', enum: ['uiservice', 'webapiservice'] },
+          referenceObjectName: { type: 'string', maxLength: 255 },
+          packageName: { type: 'string', maxLength: 255 },
+          transportRequest: { type: 'string', minLength: 10, maxLength: 10 },
+          serviceBindingName: { type: 'string', maxLength: 255 },
           content: rapContentSchema()
         },
         required: ['kind']
@@ -340,16 +340,16 @@ function rapPreviewSchema(): ToolDefinition['inputSchema'] {
 
 function rapContentSchema(): ToolSchemaProperty {
   return {
-    type: 'object', additionalProperties: false, optional: true,
+    type: 'object', additionalProperties: false,
     properties: {
       metadata: {
-        type: 'object', additionalProperties: false, optional: true,
-        properties: { package: { type: 'string', maxLength: 255 }, masterLanguage: { type: 'string', maxLength: 10, optional: true } },
+        type: 'object', additionalProperties: false,
+        properties: { package: { type: 'string', maxLength: 255 }, masterLanguage: { type: 'string', maxLength: 10 } },
         required: ['package']
       },
       general: {
         type: 'object', additionalProperties: false,
-        properties: { referenceObjectName: { type: 'string', maxLength: 255, optional: true }, description: { type: 'string', maxLength: 255 } },
+        properties: { referenceObjectName: { type: 'string', maxLength: 255 }, description: { type: 'string', maxLength: 255 } },
         required: ['description']
       },
       businessObject: {
@@ -357,7 +357,7 @@ function rapContentSchema(): ToolSchemaProperty {
         properties: {
           dataModelEntity: {
             type: 'object', additionalProperties: false,
-            properties: { cdsName: { type: 'string', maxLength: 255 }, entityName: { type: 'string', maxLength: 255, optional: true } },
+            properties: { cdsName: { type: 'string', maxLength: 255 }, entityName: { type: 'string', maxLength: 255 } },
             required: ['cdsName']
           },
           behavior: {

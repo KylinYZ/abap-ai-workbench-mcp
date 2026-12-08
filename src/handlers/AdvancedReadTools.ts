@@ -1,16 +1,7 @@
 import { McpError, ErrorCode } from '../lib/McpErrorCompat.js';
 import type { ToolDefinition } from '../types/tools.js';
-
-const READ_TOOLS = new Set([
-  'analyzeDependencyGraph', 'getDependencyContext', 'getImpactAnalysis',
-  'getLoadGraph', 'buildLoadDependencyGraph', 'getCdsDependencies', 'getCdsImpactAnalysis',
-  'getCdsElementInfo', 'getCallees', 'getUsageExamples', 'getTransportScope',
-  'readApplicationLog', 'sm21Read', 'listJobs', 'listSpoolRequests',
-  'getWhereUsedConfig', 'getRevisionSource', 'compareRevisions', 'rapGenIsAvailable',
-  'tableContents', 'runQuery', 'findDefinition', 'usageReferences', 'usageReferenceSnippets',
-  'analyzeLint', 'classComponents', 'objectStructure', 'inactiveObjects', 'userTransports',
-  'atcCheckVariant', 'listRepositoryObjectCreationCapabilities', 'describeRepositoryObjectCreation'
-]);
+import { isToolAllowedForSystemRole, toolOperationClass } from '../config/ToolOperationPolicy.js';
+import { FOCUSED_VISIBLE_TOOL_NAMES } from '../config/ToolProfiles.js';
 
 const DEBUG_TOOLS = new Set([
   'previewDebugOperation', 'applyDebugOperation', 'getDebugOperationStatus',
@@ -20,14 +11,15 @@ const DEBUG_TOOLS = new Set([
   'checkAmdpDebugger'
 ]);
 
-const DEVELOPMENT_TOOLS = new Set([
-  'previewQualityCheck', 'runQualityCheck', 'getQualityCheckStatus', 'unitTestEvaluation', 'runUnitCoverage',
-  'listRepositoryObjectCreationCapabilities', 'describeRepositoryObjectCreation',
-  'previewRepositoryObjectCreation', 'applyRepositoryObjectCreation', 'getRepositoryObjectCreationStatus',
-  'previewObjectActivation', 'applyObjectActivation', 'getObjectActivationStatus',
-  'previewTransportCreation', 'applyTransportCreation', 'getTransportCreationStatus',
-  'previewTransportRelease', 'applyTransportRelease', 'getTransportReleaseStatus'
-]);
+function belongsToFamily(name: string, family: 'read' | 'debug' | 'development'): boolean {
+  if (name === 'sap' || name === 'sapAdvanced' || name === 'sapDebug') return false;
+  const operation = toolOperationClass(name);
+  const readable = operation === 'read-only' || operation === 'local';
+  if (family === 'read') return readable && isToolAllowedForSystemRole(name, 'QAS') && !DEBUG_TOOLS.has(name);
+  if (family === 'debug') return DEBUG_TOOLS.has(name);
+  return !FOCUSED_VISIBLE_TOOL_NAMES.has(name) && !DEBUG_TOOLS.has(name) &&
+    (!readable || !isToolAllowedForSystemRole(name, 'QAS'));
+}
 
 export const advancedReadTool: ToolDefinition = {
   name: 'sapAdvanced',
@@ -69,8 +61,7 @@ export async function handleAdvancedRead(
   family: 'read' | 'debug' | 'development' = 'read'
 ): Promise<unknown> {
   const { action, query, tool, params } = args;
-  const selection = family === 'debug' ? DEBUG_TOOLS : family === 'development' ? DEVELOPMENT_TOOLS : READ_TOOLS;
-  const tools = catalog.filter(definition => selection.has(definition.name));
+  const tools = catalog.filter(definition => belongsToFamily(definition.name, family));
   const callAction = family === 'read' ? 'read' : 'call';
   if (action === 'search') {
     if (query !== undefined && (typeof query !== 'string' || query.length > 120)) {
@@ -82,8 +73,10 @@ export async function handleAdvancedRead(
       return terms.every(term => text.includes(term));
     });
     const available = await Promise.all(matches.map(definition => isAvailable(definition.name)));
-    return { tools: matches.filter((_, index) => available[index]).map(({ name, description }) => ({
-      name, description: description.slice(0, 160)
+    return { tools: matches.filter((_, index) => available[index]).map(({ name, description, inputSchema }) => ({
+      name, description: description.slice(0, 160),
+      params: Object.keys(inputSchema.properties).map(key =>
+        `${key}${inputSchema.required?.includes(key) ? '*' : '?'}`).join(', ')
     })) };
   }
   if (action !== 'describe' && action !== callAction) {

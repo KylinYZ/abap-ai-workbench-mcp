@@ -53,14 +53,12 @@ export class WhereUsedConfigHandlers {
             grep: {
               type: 'boolean',
               description: 'Grep each candidate source for the variable name (default true). false lists table-touching candidates only.',
-              optional: true
             },
             maxGrep: {
               type: 'integer',
               description: 'Maximum candidates to source-grep; default 10, cap 30. Unreached candidates are reported as unsearched.',
               minimum: 1,
               maximum: 30,
-              optional: true
             }
           },
           required: ['variable']

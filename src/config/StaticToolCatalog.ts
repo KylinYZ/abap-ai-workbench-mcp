@@ -1,7 +1,7 @@
 import type { ToolDefinition } from '../types/tools.js';
 import { parseConfirmationMode, parseToolProfile } from '../safe/SafetyPolicy.js';
 import { isToolAvailableForBasisRelease } from './SapReleaseCapability.js';
-import { assertToolCatalogClassified, toolOperationClass } from './ToolOperationPolicy.js';
+import { assertToolCatalogClassified, isToolAllowedForSystemRole, toolOperationClass } from './ToolOperationPolicy.js';
 import { FOCUSED_VISIBLE_TOOL_NAMES, selectProfileTools, usesCompactToolCatalog } from './ToolProfiles.js';
 import { advancedReadTool, debugTool } from '../handlers/AdvancedReadTools.js';
 import { SafeAbapHandlers } from '../handlers/SafeAbapHandlers.js';
@@ -101,10 +101,10 @@ export function filterCatalogForBasisRelease(tools: ToolDefinition[], release?: 
 
 export function selectVisibleCatalog(tools: ToolDefinition[], role?: string, compact = false): ToolDefinition[] {
   if (!compact) return tools;
+  const systemRole = role?.trim().toUpperCase() ?? '';
   return [
     ...tools.filter(tool => FOCUSED_VISIBLE_TOOL_NAMES.has(tool.name)),
-    withCanonicalToolMetadata(advancedReadTool),
-    ...(role?.trim().toUpperCase() === 'DEV' ? [withCanonicalToolMetadata(debugTool)] : [])
+    ...[advancedReadTool, debugTool].filter(tool => isToolAllowedForSystemRole(tool.name, systemRole)).map(withCanonicalToolMetadata)
   ];
 }
 

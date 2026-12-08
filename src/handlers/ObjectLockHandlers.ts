@@ -19,7 +19,6 @@ export class ObjectLockHandlers extends BaseHandler {
           accessMode: { 
             type: 'string',
             description: 'Access mode for the lock',
-            optional: true 
           }
         },
         required: ['objectUrl']

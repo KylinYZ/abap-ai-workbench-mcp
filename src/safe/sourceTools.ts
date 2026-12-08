@@ -25,6 +25,18 @@ export function sourceHash(source: string): string {
   return createHash('sha256').update(source, 'utf8').digest('hex');
 }
 
+export function splitSourceLines(source: string): string[] {
+  const lines: string[] = [];
+  let start = 0;
+  for (const match of source.matchAll(/\r\n|\n|\r/g)) {
+    const end = match.index + match[0].length;
+    lines.push(source.slice(start, end));
+    start = end;
+  }
+  lines.push(source.slice(start));
+  return lines;
+}
+
 export function compareSources(expectedSource: string, actualSource: string): SourceComparison {
   const expectedHash = sourceHash(expectedSource);
   const actualHash = sourceHash(actualSource);

@@ -26,12 +26,10 @@ export class ObjectSourceHandlers extends BaseHandler {
             startLine: {
               type: 'number',
               description: '1-based line number to start from (default 1). Use with maxLines to page through large sources.',
-              optional: true
             },
             maxLines: {
               type: 'number',
               description: 'Maximum number of lines to return from startLine. Omit to return the rest of the source.',
-              optional: true
             }
           },
           required: ['objectSourceUrl']

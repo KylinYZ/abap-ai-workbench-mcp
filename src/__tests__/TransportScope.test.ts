@@ -20,7 +20,7 @@ describe('read-only explicit transport scope collector', () => {
     const handler = new TransportScopeHandlers(reader([header('DEVK900001')], [], [member()]));
     expect(handler.getTools()[0]).toMatchObject({ name: 'getTransportScope', annotations: { readOnlyHint: true }, _meta: { approvalRequired: false } });
     expect(usesSapExecutionGate('getTransportScope')).toBe(true);
-    expect((await handler.handle('getTransportScope', input)).structuredContent.result.boundaryScope.objectIds).toEqual(['CLAS:ZCL_A']);
+    expect((await handler.handle('getTransportScope', input)).structuredContent!.result.boundaryScope.objectIds).toEqual(['CLAS:ZCL_A']);
     await expect(handler.handle('wrong', input)).rejects.toMatchObject({ code: -32601 });
   });
 

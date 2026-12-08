@@ -51,7 +51,6 @@ export class ObjectManagementHandlers extends BaseHandler {
             preauditRequested: {
               type: 'boolean',
               description: 'Whether to perform pre-audit checks',
-              optional: true
             }
           },
           required: ['objects']
@@ -74,12 +73,10 @@ export class ObjectManagementHandlers extends BaseHandler {
             mainInclude: {
               type: 'string',
               description: 'Main include context',
-              optional: true
             },
             preauditRequested: {
               type: 'boolean',
               description: 'Whether to perform pre-audit checks',
-              optional: true
             }
           },
           required: ['objectName', 'objectUrl']

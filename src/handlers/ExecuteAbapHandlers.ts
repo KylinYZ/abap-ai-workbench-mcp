@@ -99,19 +99,16 @@ export class ExecuteAbapHandlers {
               type: 'string',
               description: 'Declares what the code does and which ABAP Unit risk levels are enabled: harmless (default, no DB writes), dangerous (includes dangerous), critical (all levels).',
               enum: [...EXECUTE_ABAP_RISK_LEVELS],
-              optional: true
             },
             returnVariable: {
               type: 'string',
               description: `Wrapper string variable the code assigns results to (default lv_result, max ${EXECUTE_ABAP_VARIABLE_MAX} chars, ABAP identifier rules). Its final value is returned as output.`,
               minLength: 1,
               maxLength: EXECUTE_ABAP_VARIABLE_MAX,
-              optional: true
             },
             keepProgram: {
               type: 'boolean',
               description: 'Keep the temporary program instead of deleting it (debugging aid; default false). The program name is returned either way.',
-              optional: true
             }
           },
           required: ['code']

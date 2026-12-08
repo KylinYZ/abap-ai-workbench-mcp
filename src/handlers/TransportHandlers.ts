@@ -20,12 +20,10 @@ export class TransportHandlers extends BaseHandler {
                         devClass: {
                             type: 'string',
                             description: 'Development class',
-                            optional: true
                         },
                         operation: {
                             type: 'string',
                             description: 'Transport operation',
-                            optional: true
                         }
                     },
                     required: ['objSourceUrl']
@@ -52,7 +50,6 @@ export class TransportHandlers extends BaseHandler {
                         transportLayer: {
                             type: 'string',
                             description: 'Transport layer',
-                            optional: true
                         }
                     },
                     required: ['objSourceUrl', 'REQUEST_TEXT', 'DEVCLASS']
@@ -131,7 +128,6 @@ export class TransportHandlers extends BaseHandler {
                         targets: {
                             type: 'boolean',
                             description: 'Whether to include target systems.',
-                            optional: true
                         }
                     },
                     required: ['user']
@@ -150,7 +146,6 @@ export class TransportHandlers extends BaseHandler {
                         targets: {
                             type: 'boolean',
                             description: 'Whether to include target systems.',
-                            optional: true
                         }
                     },
                     required: ['configUri']
@@ -183,12 +178,10 @@ export class TransportHandlers extends BaseHandler {
                         ignoreLocks: {
                             type: 'boolean',
                             description: 'Whether to ignore locks.',
-                            optional: true
                         },
                         IgnoreATC: {
                             type: 'boolean',
                             description: 'Whether to ignore ATC checks.',
-                            optional: true
                         }
                     },
                     required: ['transportNumber']
@@ -259,7 +252,6 @@ export class TransportHandlers extends BaseHandler {
                         tr_number: {
                             type: 'string',
                             description: 'The transport number.',
-                            optional: true
                         }
                     },
                     required: ['pgmid', 'obj_wbtype', 'obj_name']

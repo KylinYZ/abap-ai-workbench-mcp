@@ -16,7 +16,6 @@ export class TraceHandlers extends BaseHandler {
                         user: {
                             type: 'string',
                             description: 'The user.',
-                            optional: true
                         }
                     }
                 }
@@ -30,7 +29,6 @@ export class TraceHandlers extends BaseHandler {
                         user: {
                             type: 'string',
                             description: 'The user.',
-                            optional: true
                         }
                     }
                 }
@@ -48,7 +46,6 @@ export class TraceHandlers extends BaseHandler {
                         withSystemEvents: {
                             type: 'boolean',
                             description: 'Whether to include system events.',
-                            optional: true
                         }
                     },
                     required: ['id']
@@ -67,7 +64,6 @@ export class TraceHandlers extends BaseHandler {
                         withSystemEvents: {
                             type: 'boolean',
                             description: 'Whether to include system events.',
-                            optional: true
                         }
                     },
                     required: ['id']
@@ -86,7 +82,6 @@ export class TraceHandlers extends BaseHandler {
                         options: {
                             type: 'string',
                             description: 'Options for retrieving statements.',
-                            optional: true
                         }
                     },
                     required: ['id']

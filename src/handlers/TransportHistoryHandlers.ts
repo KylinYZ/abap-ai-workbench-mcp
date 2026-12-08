@@ -2,6 +2,7 @@ import { ErrorCode, McpError } from '../lib/McpErrorCompat.js';
 import type { ToolDefinition } from '../types/tools.js';
 import type { TransportHistoryClient } from '../adt/TransportHistoryApi.js';
 import type { ImpactAnalysisClient } from '../adt/ImpactAnalysisApi.js';
+import { encodeTable, tabularFormatProperty } from '../lib/tabularResponse.js';
 import { serializeJsonText } from '../lib/jsonResponse';
 
 /**
@@ -119,7 +120,6 @@ export class TransportHistoryHandlers {
               description: 'Maximum co-changed objects to return; default 20, cap 50.',
               minimum: 1,
               maximum: 50,
-              optional: true
             }
           },
           required: ['objectType', 'objectName']
@@ -150,8 +150,8 @@ export class TransportHistoryHandlers {
               description: 'BFS depth cap; default 3, max 5.',
               minimum: 1,
               maximum: 5,
-              optional: true
-            }
+            },
+            format: tabularFormatProperty
           },
           required: ['objectType', 'objectName']
         },
@@ -175,11 +175,18 @@ export class TransportHistoryHandlers {
           throw invalid(`${toolName} requires objectName: a non-empty object name of at most 40 characters matching [A-Z0-9_/=$].`);
         }
         const maxDepth = this.boundedNumber(toolName, argumentsValue.maxDepth, 'maxDepth', 1, 5);
-        return success(await this.impactAnalysis.getImpactAnalysis({
+        const result = await this.impactAnalysis.getImpactAnalysis({
           objectType: impactType,
           objectName: impactName,
           ...(maxDepth !== undefined ? { maxDepth } : {})
-        }));
+        });
+        const { format } = argumentsValue;
+        return success(format === undefined || format === 'json' ? result : {
+          ...result,
+          directCallers: encodeTable(result.directCallers, format),
+          levels: result.levels.map(level => ({ ...level, nodes: encodeTable(level.nodes, format) })),
+          edges: encodeTable(result.edges, format)
+        });
       }
       if (toolName !== 'getCrHistory' && toolName !== 'getCoChange') {
         throw new McpError(ErrorCode.MethodNotFound, `Unknown transport-history tool: ${toolName}`);

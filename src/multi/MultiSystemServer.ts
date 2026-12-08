@@ -13,6 +13,8 @@ import type { ToolDefinition } from '../types/tools.js';
 import { SystemWorkerClient, WorkerTransportError } from './SystemWorkerClient.js';
 import type { WorkerCall } from './SystemWorkerProtocol.js';
 
+import { jsonToolResult } from '../lib/jsonResponse.js';
+
 const SYSTEM_LIST = 'listSapSystems';
 const TARGET_META = 'sap/target';
 const CONTINUATION_TTL_MS = 15 * 60 * 1000;
@@ -133,7 +135,7 @@ export class MultiSystemServer extends Server {
       profile: system.profile,
       state: this.workers.get(system.id)?.isReady ? 'worker-ready' : 'idle'
     }));
-    return { content: [{ type: 'text', text: JSON.stringify({ systems }) }], structuredContent: { systems } };
+    return jsonToolResult({ systems });
   }
 
   private async route(call: WorkerCall, signal: AbortSignal) {

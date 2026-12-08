@@ -206,20 +206,17 @@ export class RfcProbeHandlers {
             whereClause: {
               type: 'string',
               description: "WHERE clause in Open SQL fragment form, e.g. \"BUKRS = '1000'\"; passed verbatim to the RFM.",
-              optional: true
             },
             fields: {
               type: 'array',
               description: 'Column names to read; empty reads all columns.',
               items: { type: 'string' },
-              optional: true
             },
             maxRows: {
               type: 'number',
               description: 'Maximum rows to return; default 100, cap 1000.',
               minimum: 1,
               maximum: 1000,
-              optional: true
             }
           },
           required: ['table']
@@ -262,14 +259,12 @@ export class RfcProbeHandlers {
             args: {
               type: 'object',
               description: 'RFM arguments keyed by parameter name (top-level keys are case-normalized to uppercase); use describeRfm to discover names.',
-              optional: true
             },
             timeoutSeconds: {
               type: 'number',
               description: 'Call timeout in seconds; default 30, cap 120.',
               minimum: 1,
               maximum: 120,
-              optional: true
             }
           },
           required: ['functionName']

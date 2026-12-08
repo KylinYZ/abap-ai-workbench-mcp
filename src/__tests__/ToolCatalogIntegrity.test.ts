@@ -4,9 +4,12 @@ import { AdtErrorException, type ADTClient } from '../adt/index.js';
 import { createGitBridgeTarget } from '../handlers/GitBridgeHandlers';
 import { sourceCache } from '../lib/sourceCache';
 import { RfcConnectionPool } from '../rfc/pool';
+import { jsonToolResult, readInternalResult } from '../lib/jsonResponse';
+import type { HttpClientOptions } from '../adt/index.js';
 import {
   CONTROLLED_ADVANCED_MUTATION_TOOL_NAMES,
   RAW_ADVANCED_MUTATION_TOOL_NAMES,
+  isToolAllowedForSystemRole,
   toolOperationClass
 } from '../config/ToolOperationPolicy';
 
@@ -41,22 +44,18 @@ describe('tool catalog integrity and raw advanced role policy', () => {
 
   it.each([
     ['safe', 7],
-    // development 211：208 + 受控释放三件套（2026-10-21 受控释放边界）
-    ['development', 211],
-    // diagnostic-readonly 149：不公开会实际执行 ABAP Unit 的工具
-    ['diagnostic-readonly', 149],
-    // legacy-full 220：专家完整面（不含受控导入链——同克隆/重命名链不进 legacy）
-    ['legacy-full', 220],
-    // development-workbench 188：185 + 受控释放三件套（workbench 显式名单）
-    ['development-workbench', 188],
+    ['development', 212],
+    ['diagnostic-readonly', 150],
+    ['legacy-full', 221],
+    ['development-workbench', 189],
     ['business-readonly', 18],
-    // operations-readonly 58：运维只读面（不含受控导入写链）
-    ['operations-readonly', 58]
+    ['operations-readonly', 52]
   ])('locks the DEV %s catalog at %i unique tools', (profile, expected) => {
     const server = configureServer('DEV', profile);
     const catalog = (server as any).toolCatalog as Array<{ name: string }>;
     expect(catalog).toHaveLength(expected);
     expect(new Set(catalog.map(tool => tool.name))).toHaveProperty('size', expected);
+    expect(JSON.stringify(catalog)).not.toMatch(/"optional":true/);
   });
 
   it('keeps a compact default and explicit full workbench tools for existing scripts', () => {
@@ -65,10 +64,55 @@ describe('tool catalog integrity and raw advanced role policy', () => {
     const compact = focused.getConfiguredToolCatalog();
     expect(compact).toHaveLength(18);
     expect(Buffer.byteLength(JSON.stringify(compact))).toBeLessThan(15_000);
+    expect(compact.every(tool => tool.annotations && tool._meta)).toBe(true);
     expect(compact.map(tool => tool.name)).toEqual(expect.arrayContaining(['sapAdvanced', 'sapDebug']));
     expect(compact.map(tool => tool.name)).not.toContain('previewRepositoryObjectCreation');
-    expect(workbench.getConfiguredToolCatalog(757)).toHaveLength(188);
+    expect(workbench.getConfiguredToolCatalog(757)).toHaveLength(189);
     expect(workbench.getConfiguredToolCatalog(757).map(tool => tool.name)).toContain('previewRepositoryObjectCreation');
+  });
+
+  it.each([751, 753, 757])('reaches the full BASIS %i workbench through focused', async basis => {
+    const server = configureServer('DEV', 'focused') as any;
+    jest.spyOn(server, 'resolveBasisRelease').mockResolvedValue(basis);
+    const read = await server.dispatchTool('sapAdvanced', { action: 'search' });
+    const debug = await server.dispatchTool('sapDebug', { action: 'search' });
+    const develop = await server.dispatchTool('sap', { action: 'develop', params: { action: 'search' } });
+    const workbench = buildStaticToolCatalog({ systemRole: 'DEV', toolProfile: 'development-workbench', basisRelease: basis });
+    const delegatedNames = [...read.tools, ...debug.tools, ...develop.tools].map(tool => tool.name);
+    expect(new Set(delegatedNames).size).toBe(delegatedNames.length);
+    expect(read.tools.every((tool: { name: string }) => isToolAllowedForSystemRole(tool.name, 'QAS'))).toBe(true);
+    const reachable = new Set([...server.getConfiguredToolCatalog(basis).map((tool: { name: string }) => tool.name), ...delegatedNames]);
+    expect(workbench.filter(tool => !reachable.has(tool.name))).toEqual([]);
+    expect(read.tools).toContainEqual(expect.objectContaining({ name: 'readObjects', params: 'objects*' }));
+    expect(develop.tools).toEqual(expect.arrayContaining([
+      'executeAbap', 'previewCloneObject', 'gitTypes', 'lock', 'previewTransportCreation', 'previewRepositoryObjectImport',
+      'listRepositoryObjectCreationCapabilities', 'describeRepositoryObjectCreation'
+    ]
+      .map(name => expect.objectContaining({ name }))));
+    if (basis === 751) {
+      for (const action of ['describe', 'read']) {
+        await expect(server.dispatchTool('sapAdvanced', { action, tool: 'rapGenIsAvailable' })).rejects.toThrow('unavailable');
+      }
+    }
+  });
+
+  it.each(['QAS', 'PRD', '', 'UNKNOWN'])('hides and rejects every DEV-only route for %p', async role => {
+    const server = configureServer(role, 'focused') as any;
+    const workbench = buildStaticToolCatalog({ systemRole: 'DEV', toolProfile: 'development-workbench' });
+    const forbidden = workbench.filter(tool => !isToolAllowedForSystemRole(tool.name, role)).map(tool => tool.name);
+    const reads = await server.dispatchTool('sapAdvanced', { action: 'search' });
+    const exposed = [...reads.tools, ...server.getConfiguredToolCatalog()];
+    expect(exposed.filter(tool => forbidden.includes(tool.name))).toEqual([]);
+    for (const tool of forbidden) {
+      await expect(server.dispatchTool(tool, {})).rejects.toThrow();
+      for (const action of ['describe', 'read']) {
+        await expect(server.dispatchTool('sapAdvanced', { action, tool })).rejects.toThrow('unavailable');
+      }
+      for (const action of ['describe', 'call']) {
+        await expect(server.dispatchTool('sap', { action: 'develop', params: { action, tool } })).rejects.toThrow();
+        await expect(server.dispatchTool('sapDebug', { action, tool })).rejects.toThrow();
+      }
+    }
   });
 
   it.each(['DEV', 'QAS', 'PRD', '', 'UNKNOWN'])('matches the static catalog for %s across profiles and BASIS releases', role => {
@@ -76,8 +120,8 @@ describe('tool catalog integrity and raw advanced role policy', () => {
     try {
       delete process.env.SAP_MCP_CONFIRMATION_MODE;
       delete process.env.SAP_MCP_BASIS_RELEASE;
-      for (const profile of ['focused', 'business', 'operations', 'expert', 'safe', 'development',
-        'development-workbench', 'diagnostic-readonly', 'legacy-full']) {
+      for (const profile of ['focused', 'developer', 'business', 'operations', 'expert', 'safe', 'development',
+        'development-workbench', 'diagnostic-readonly', 'legacy-full', 'business-readonly', 'operations-readonly']) {
         const server = configureServer(role, profile);
         for (const basisRelease of [751, 753, 757, undefined]) {
           expect(buildStaticToolCatalog({ systemRole: role, toolProfile: profile, basisRelease }))
@@ -112,6 +156,85 @@ describe('tool catalog integrity and raw advanced role policy', () => {
     expect(inactiveSearch).not.toHaveBeenCalled();
     expect(inactiveTransport).not.toHaveBeenCalled();
     expect(server['readExecutionGate'] === server['executionGate']).toBe(!statelessReads);
+  });
+
+  it.each([true, false])('enforces access and shared source-read concurrency with statelessReads=%s', async stateless => {
+    const environment = { ...process.env };
+    const server = configureServer('DEV', 'focused', { SAP_MCP_STATELESS_READS: String(stateless),
+      SAP_MCP_MAX_READ_CONCURRENT_TOOLS: '2' }) as any;
+    const primary = server.adtClient;
+    const read = stateless ? primary.statelessClone : primary;
+    const scope = jest.spyOn(server.safetyPolicy, 'assertReadAllowed');
+    const urls: string[] = [];
+    let active = 0;
+    let peak = 0;
+    const http = jest.spyOn(read.httpClient['httpclient'], 'request').mockImplementation(async (value: unknown) => {
+      const options = value as HttpClientOptions;
+      if (options.method === 'HEAD') return { status: 200, statusText: 'OK', body: '', headers: { 'x-csrf-token': 'fixture' } };
+      urls.push(options.url);
+      peak = Math.max(peak, ++active);
+      await new Promise(resolve => setImmediate(resolve));
+      active--;
+      if (options.url.includes('zfail')) throw new Error('private fixture data');
+      return { status: 200, statusText: 'OK', body: 'one\r\ntwo\nthree', headers: {} };
+    });
+    const descriptor = (objectName: string) => ({ objectType: 'PROGRAM', objectName, startLine: 2, maxLines: 1 });
+    const batch = (names: string[]) => server.executeToolRequest({ name: 'sapAdvanced', arguments: {
+      action: 'read', tool: 'readObjects', params: { objects: names.map(descriptor) }
+    } });
+    try {
+      const [first, second] = await Promise.all([batch(['Z1', 'SAP_DENIED', 'ZFAIL']), batch(['Z2', 'Z3', 'Z4'])]);
+      const results = (output: any) => JSON.parse(output.content[0].text).result.objects;
+      expect(results(first)).toEqual([
+        expect.objectContaining({ objectName: 'Z1', source: 'two\n', sourceHash: expect.stringMatching(/^[a-f0-9]{64}$/), totalLines: 3, hasMore: true }),
+        expect.objectContaining({ objectName: 'SAP_DENIED', status: 'error' }),
+        expect.objectContaining({ objectName: 'ZFAIL', status: 'error' })
+      ]);
+      expect(JSON.stringify(first)).not.toContain('private fixture data');
+      expect(results(second).map((item: any) => item.objectName)).toEqual(['Z2', 'Z3', 'Z4']);
+      expect(scope).toHaveBeenCalledTimes(6);
+      expect(urls).toHaveLength(5);
+      expect(peak).toBe(stateless ? 2 : 1);
+      expect((await batch(Array.from({ length: 21 }, (_, index) => `Z${index}`))).isError).toBe(true);
+      expect(urls).toHaveLength(5);
+    } finally {
+      process.env = environment;
+      http.mockRestore();
+      read.httpClient.close();
+      primary.httpClient.close();
+    }
+  });
+
+  it('applies the wire opt-out before the byte cap and unwraps focused delegation', async () => {
+    const environment = { ...process.env };
+    const server = configureServer('DEV', 'focused', { SAP_MCP_MAX_RESPONSE_BYTES: '1048576' }) as any;
+    const tool = { name: 'describeClassicTable', arguments: { tableName: 'T000' } };
+    const payload = { status: 'success', result: { data: 'x'.repeat(600_000) } };
+    const handler = jest.spyOn(server.highLevelReadHandlers, 'handle').mockImplementation(async () => jsonToolResult(payload));
+    try {
+      delete process.env.SAP_MCP_EMIT_STRUCTURED_CONTENT;
+      expect(jsonToolResult(payload)).toHaveProperty('structuredContent', payload);
+      expect(JSON.parse((await server.executeToolRequest(tool)).content[0].text).code).toBe(413);
+      const duplicate = JSON.stringify(jsonToolResult(payload));
+      process.env.SAP_MCP_EMIT_STRUCTURED_CONTENT = 'no';
+      const single = await server.executeToolRequest(tool);
+      expect(single).not.toHaveProperty('structuredContent');
+      expect(readInternalResult(single)).toEqual(payload);
+      expect(Buffer.byteLength(duplicate) / Buffer.byteLength(JSON.stringify(single))).toBeCloseTo(2, 2);
+      const focused = await server.executeToolRequest({ name: 'sap', arguments: { action: 'table', params: tool.arguments } });
+      expect(focused).not.toHaveProperty('structuredContent');
+      expect(JSON.parse(focused.content[0].text).result.result).toEqual(payload.result);
+      handler.mockResolvedValue({ ...single, structuredContent: payload });
+      expect(await server.executeToolRequest(tool)).not.toHaveProperty('structuredContent');
+      const definition = server.visibleToolCatalog.find((item: { name: string }) => item.name === tool.name);
+      const smallPayload = { status: 'success', result: { columns: [] } };
+      definition.outputSchema = { type: 'object' };
+      handler.mockImplementation(async () => jsonToolResult(smallPayload));
+      expect(await server.executeToolRequest(tool)).toHaveProperty('structuredContent', smallPayload);
+    } finally {
+      handler.mockRestore();
+      process.env = environment;
+    }
   });
 
   it('discovers daily development chains without loading their individual schemas at startup', async () => {
@@ -189,7 +312,12 @@ describe('tool catalog integrity and raw advanced role policy', () => {
     const server = configureServer('DEV', 'developer') as any;
     jest.spyOn(server, 'resolveBasisRelease').mockResolvedValue(751);
     await expect(server.dispatchTool('applyTransportCreation', {})).rejects.toThrow('unavailable');
-    await expect(server.dispatchTool('sapAdvanced', { action: 'read', tool: 'previewTransportCreation' })).rejects.toThrow('unavailable');
+    for (const tool of ['previewTransportCreation', 'applyTransportCreation', 'previewAbapChange', 'previewRepositoryObjectImport',
+      'previewDebugOperation', 'debuggerVariables']) {
+      for (const action of ['describe', 'read']) {
+        await expect(server.dispatchTool('sapAdvanced', { action, tool })).rejects.toThrow('unavailable');
+      }
+    }
     await expect(server.dispatchTool('sapAdvanced', { action: 'describe', tool: 'rapGenIsAvailable' })).rejects.toThrow('unavailable');
     await expect(server.dispatchTool('sapAdvanced', { action: 'read', tool: 'runQuery', params: { sqlQuery: 'DELETE FROM T000' } })).rejects.toThrow(/read-only|SELECT/i);
   });
@@ -332,7 +460,7 @@ describe('tool catalog integrity and raw advanced role policy', () => {
     try {
       await expect(server.resolveBasisRelease()).resolves.toBeUndefined();
       clock.mockReturnValue(start + 299_999);
-      expect(server.getConfiguredToolCatalog()).toHaveLength(211);
+      expect(server.getConfiguredToolCatalog()).toHaveLength(212);
       await expect(server.resolveBasisRelease()).resolves.toBeUndefined();
       expect(probe).toHaveBeenCalledTimes(1);
       expect(write).not.toHaveBeenCalled();
@@ -396,7 +524,7 @@ describe('tool catalog integrity and raw advanced role policy', () => {
       jest.spyOn(server.basisReleaseCache, 'write').mockReturnValue({ value: 751, expiresAt: Date.now() + 60_000 });
       await expect(server.dispatchTool('healthcheck', {})).resolves.toMatchObject({ sapRelease: { source: 'unresolved' } });
       expect(probe).not.toHaveBeenCalled();
-      expect(server.getConfiguredToolCatalog()).toHaveLength(211);
+      expect(server.getConfiguredToolCatalog()).toHaveLength(212);
       const calls = Promise.all([server.resolveBasisRelease(), server.resolveBasisRelease()]);
       expect(probe).toHaveBeenCalledTimes(1);
       finishProbe(751);

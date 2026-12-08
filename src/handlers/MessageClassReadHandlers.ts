@@ -76,7 +76,6 @@ export class MessageClassReadHandlers {
             language: {
               type: 'string',
               description: 'SAP language key override (1-2 letters, e.g. EN, DE, ZH). Defaults to the logon language.',
-              optional: true
             }
           },
           required: ['messageClass']

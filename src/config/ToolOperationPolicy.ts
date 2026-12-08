@@ -196,7 +196,7 @@ const READ_ONLY_TOOL_NAMES = new Set([
   'getDataElementProperties', 'getTextElements', 'atcDocumentation', 'changePackagePreview',
   'rapGenValidateInitial', 'rapGenGetSchema', 'rapGenGetContent', 'rapGenGetUiConfig',
   'rapGenValidateContent', 'rapGenPreview', 'rapGenIsAvailable',
-  'readRuntimeDumps', 'describeClassicTable', 'inspectSapSystem', 'getAbapMemberSource',
+  'readRuntimeDumps', 'describeClassicTable', 'inspectSapSystem', 'getAbapMemberSource', 'readObjects',
   'listRepositoryObjectCreationCapabilities', 'describeRepositoryObjectCreation', 'previewRepositoryObjectCreation',
   'previewRepositoryObjectCleanup',
   'previewObjectActivation',
