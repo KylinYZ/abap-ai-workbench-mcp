@@ -13,7 +13,7 @@ function fixture(members: Record<string, unknown>[], loads: Record<string, unkno
       if (sql.includes('FROM e070 WHERE trkorr IN')) return { values: [{ TRKORR: tr, STRKORR: '' }] };
       if (sql.includes('FROM e070 WHERE strkorr IN')) return { values: [] };
       if (sql.includes('FROM e071')) return { values: members };
-      expect(sql).toMatch(/FROM D010INC WHERE \(?MASTER LIKE/); expect(limit).toBe(2000);
+      expect(sql).toMatch(/FROM D010INC WHERE MASTER LIKE/); expect(limit).toBe(2000);
       if (loads instanceof Error) throw loads;
       return { values: loads };
     } finally { active--; }
@@ -32,7 +32,8 @@ describe('transport member and outgoing-load boundary composition', () => {
     expect(batch.graph).toEqual(serial.graph);
     expect(batch.analysis).toEqual(serial.analysis);
     expect(batch.collection.dependencyQueryCount).toBe(1);
-    expect(f.run.mock.calls[3][0]).toMatch(/MASTER LIKE 'ZA%'.* OR\s+\(MASTER LIKE 'ZB%'/s);
+    expect(f.run.mock.calls[3][0]).toBe('SELECT MASTER, INCLUDE, OBSOLETE_IN_VERSION FROM D010INC WHERE '
+      + "MASTER LIKE 'ZA%' OR MASTER = 'SAPLZA' OR\nMASTER LIKE 'ZB%' OR MASTER = 'SAPLZB'");
   });
   it('collects every supported member once, classifies internal/external dependencies and never follows external targets', async () => {
     const f = fixture([member('ZA'), member('ZB')], [load('ZA', 'ZB'), load('ZB', 'ZOUT'), load('ZOUT', 'ZFAR')]);
@@ -203,6 +204,40 @@ describe('transport crossref structural boundary composition (WBCROSSGT/CROSS)',
   }
   const wbRow = (include: string, name: string, direct = 'X') => ({ INCLUDE: include, OTYPE: 'ME', NAME: name, DIRECT: direct });
   const crossRow = (include: string, name: string, prog = '') => ({ INCLUDE: include, TYPE: 'PERFORM', NAME: name, PROG: prog });
+
+  it.each([
+    {
+      label: 'one member',
+      members: [member('ZA')],
+      predicate: "INCLUDE LIKE 'ZA%'"
+    },
+    {
+      label: 'mixed class, function group, interface and program members',
+      members: [member('ZA'), member('ZFG', 'FUGR'), member('ZIF', 'INTF'), member('ZPROG', 'PROG')],
+      predicate: "INCLUDE LIKE 'ZA%' OR\nINCLUDE LIKE 'LZFG%' OR\nINCLUDE LIKE 'ZIF%' OR\nINCLUDE = 'ZPROG'"
+    }
+  ])('batches $label with parenthesis-free crossref predicates and serial graph parity', async ({ members, predicate }) => {
+    const f = crossFixture(members,
+      [wbRow('ZA===CP', 'ZOUT'), wbRow('LZFGU01', 'ZOUT'), wbRow('ZIF===IP', 'ZOUT'), wbRow('ZPROG', 'ZOUT')],
+      [crossRow('ZA===CP', 'DO_FORM', 'ZCALL')]);
+    const options = { ...input, includeCrossRefBoundaries: true, maxDependencyQueries: 8 };
+    const serial = await collectTransportLoadBoundaries(f.run, options);
+    f.run.mockClear();
+    const batch = await collectTransportLoadBoundaries(f.run, options, true, true);
+    const batchSqlCalls = f.run.mock.calls.slice(3);
+    expect(batchSqlCalls).toHaveLength(2);
+    expect(batchSqlCalls).toEqual(expect.arrayContaining([
+      [`SELECT INCLUDE, OTYPE, NAME, DIRECT FROM WBCROSSGT WHERE ${predicate}`, 2000],
+      [`SELECT INCLUDE, TYPE, NAME, PROG FROM CROSS WHERE ${predicate}`, 2000]
+    ]));
+    expect(batch.graph).toEqual(serial.graph);
+    expect(batch.analysis).toEqual(serial.analysis);
+    expect(batch.graph.edges.filter(edge => edge.kind === 'REFERENCES')).toHaveLength(members.length);
+    expect(batch.graph.edges.filter(edge => edge.kind === 'CALLS')).toHaveLength(1);
+    expect(batch.collection.issues).toEqual([]);
+    expect(batch.collection.status).toBe(serial.collection.status);
+    expect(batch.collection.dependencyQueryCount).toBe(2);
+  });
 
   it('collects WBCROSSGT REFERENCES and CROSS CALLS with component merge, direct/noise and sibling filters', async () => {
     const f = crossFixture(

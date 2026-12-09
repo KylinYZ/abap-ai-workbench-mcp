@@ -208,7 +208,7 @@ export async function getLoadGraphBatch(runQuery: LoadGraphQueryRunner, names: r
   const axis = direction === 'loads' ? 'down' : 'up'
   const key = axis === 'down' ? 'MASTER' : 'INCLUDE'
   const objects = names.map(name => validateLoadToken(name, 'getLoadGraphBatch', 'objectName', 40))
-  const predicates = objects.map(name => `(${loadPredicate(name, axis)})`)
+  const predicates = objects.map(name => loadPredicate(name, axis))
   const result = await runQuery(`SELECT MASTER, INCLUDE, OBSOLETE_IN_VERSION FROM D010INC WHERE ${predicates.join(' OR\n')}`, LOAD_ROW_LIMIT)
   if (!Array.isArray(result?.values)) throw new Error('Missing D010INC row array')
   const rows = result.values

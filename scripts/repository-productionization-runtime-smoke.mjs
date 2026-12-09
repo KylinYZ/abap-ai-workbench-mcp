@@ -3,6 +3,10 @@ import { resolve } from 'path';
 import dotenv from 'dotenv';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { singleSystemSmokeEnvironment } from './single-system-smoke-environment.mjs';
+import releaseCapabilities from '../dist/config/SapReleaseCapability.js';
+
+const { isRepositoryCreationKindAvailableForBasisRelease } = releaseCapabilities;
 
 const environmentFile = process.argv[2];
 if (!environmentFile) {
@@ -52,15 +56,15 @@ async function main() {
     assert(health.configuredTarget?.client === expectedClient, `runtime target client is ${expectedClient}`);
     assert(health.session?.state === 'disconnected' && health.session?.generation === 0, 'new process starts with a fresh SAP session');
 
-    const oldCreationPlan = parse(await validationRuntime.call('getRepositoryObjectCreationStatus', {
-      creationPlanId: 'be766b83-ed0a-46ed-943b-8ba18623d6f5'
-    }));
-    assert(oldCreationPlan.error?.code === 'PLAN_NOT_FOUND', 'historical creation plan is absent from the new process');
-
-    const oldCleanupPlan = parse(await validationRuntime.call('getRepositoryObjectCleanupStatus', {
-      cleanupPlanId: 'historical-cleanup-plan'
-    }));
-    assert(oldCleanupPlan.error?.code === 'PLAN_NOT_FOUND', 'historical cleanup plan is absent from the new process');
+    const oldPlanId = process.env.SAP_SMOKE_OLD_CREATION_PLAN_ID?.trim();
+    if (oldPlanId) {
+      const oldCreationPlan = parse(await validationRuntime.call('getRepositoryObjectCreationStatus', {
+        creationPlanId: oldPlanId
+      }));
+      assert(oldCreationPlan.error?.code === 'PLAN_NOT_FOUND', 'supplied creation plan is absent from the new process');
+    } else {
+      process.stdout.write('SKIP plan invalidation: supply SAP_SMOKE_OLD_CREATION_PLAN_ID from the preceding process\n');
+    }
   } finally {
     await validationRuntime.client.close();
   }
@@ -74,8 +78,14 @@ async function main() {
       assert(available.has(name), `${name} remains available independently of validation mode`);
     }
     const catalog = parse(await productionRuntime.call('listRepositoryObjectCreationCapabilities'));
+    const health = parse(await productionRuntime.call('healthcheck'));
+    const basisRelease = health.sapRelease?.basisRelease ?? undefined;
+    const expectedKinds = maturityManifest.records.map(record => record.objectKind)
+      .filter(kind => isRepositoryCreationKindAvailableForBasisRelease(kind, basisRelease)).sort();
     const verified = (catalog.capabilities || []).filter(capability => capability.maturity === 'REAL_DEV_VERIFIED');
-    assert(verified.length === maturityManifest.records.length, `${maturityManifest.records.length} repository kinds remain REAL_DEV_VERIFIED with validation disabled`);
+    const verifiedKinds = verified.map(capability => capability.objectKind).sort();
+    assert(JSON.stringify(verifiedKinds) === JSON.stringify(expectedKinds),
+      `${expectedKinds.length} repository kinds match the maturity evidence and BASIS ${basisRelease ?? 'unresolved'} gate`);
     assert(verified.every(capability => capability.writable === true), 'all REAL_DEV_VERIFIED kinds remain writable with validation disabled');
     assert(verified.some(capability => capability.objectKind === 'CHANGE_DOCUMENT_OBJECT'), 'Change Document Object remains writable with validation disabled');
   } finally {
@@ -84,14 +94,12 @@ async function main() {
 }
 
 function runtime(realDevValidation) {
-  const childEnvironment = Object.fromEntries(
-    Object.entries(process.env).filter(([, value]) => typeof value === 'string')
-  );
-  Object.assign(childEnvironment, {
-    SAP_MCP_ENV_FILE: resolve(environmentFile),
+  const childEnvironment = {
+    ...singleSystemSmokeEnvironment(environmentFile),
+    SAP_MCP_TOOL_PROFILE: 'development-workbench',
     SAP_MCP_LOG_LEVEL: 'warn',
     SAP_MCP_REAL_DEV_VALIDATION: realDevValidation
-  });
+  };
   const client = new Client({ name: 'repository-productionization-runtime-smoke', version: '1.0.0' });
   const transport = new StdioClientTransport({
     command: process.execPath,

@@ -33,7 +33,8 @@ describe('bounded load dependency graph composition', () => {
     expect(result.graph).toEqual(legacy.graph);
     expect(result.collection.queryCount).toBe(2);
     expect(legacy.collection.queryCount).toBe(3);
-    expect(runQuery.mock.calls[1][0]).toMatch(/INCLUDE LIKE 'B%'.* OR\s+\(INCLUDE LIKE 'D%'/s);
+    expect(runQuery.mock.calls[1][0]).toBe('SELECT MASTER, INCLUDE, OBSOLETE_IN_VERSION FROM D010INC WHERE '
+      + "INCLUDE LIKE 'B%' OR\nINCLUDE LIKE 'D%'");
   });
   it('collects reverse LOADS serially with shortest-path impact and directly reusable snapshot', async () => {
     const edges = [edge('B', 'A'), edge('C', 'B'), edge('D', 'A'), edge('C', 'D')];

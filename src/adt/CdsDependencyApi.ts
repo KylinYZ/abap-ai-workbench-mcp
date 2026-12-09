@@ -154,7 +154,8 @@ function normalizeCdsObjectName(value: unknown, capability: string): string {
  */
 function parseAdtXmlLenient(body: string): any {
   try {
-    return fullParse(body, { removeNSPrefix: true })
+    // ADT identifiers and annotation values can contain significant leading zeroes.
+    return fullParse(body, { removeNSPrefix: true, parseAttributeValue: false })
   } catch {
     return undefined
   }
@@ -350,9 +351,7 @@ function parseCdsImpactAnalysis(body: string, objectName: string): CdsImpactAnal
 
   const impactedObjects: CdsImpactedObject[] = []
   for (const entry of referenced) {
-    // isResult 经 parseAttributeValue 解析后为布尔；兼容字符串 "true" 的版本差异
-    const isResult = entry?.['@_isResult']
-    if (isResult !== true && isResult !== 'true') continue
+    if (entry?.['@_isResult'] !== 'true') continue
 
     const objectAttr = xmlNodeAttr(entry?.adtObject)
     const packageAttr = xmlNodeAttr(entry?.adtObject?.packageRef)

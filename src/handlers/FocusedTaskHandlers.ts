@@ -46,7 +46,7 @@ export class FocusedTaskHandlers {
       },
       {
         name: 'sapDoctor',
-        description: 'Run a compact onboarding and troubleshooting preflight: local configuration plus bounded SAP ADT capability probes. Never writes SAP.',
+        description: 'Check local configuration and SAP ADT capabilities. Never writes SAP.',
         inputSchema: { type: 'object', additionalProperties: false, properties: {} },
         annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
         _meta: { operationClass: 'read-only tenant', approvalRequired: false }

@@ -178,7 +178,7 @@ export async function collectTransportLoadBoundaries(runQuery: TransportHistoryQ
     const cost = Number(includeLoad) + (includeCrossRef ? 2 : 0);
     for (let offset = 0; offset < supported.length && queryCount + cost <= maxDependencyQueries; offset += 12) {
       const members = supported.slice(offset, offset + 12);
-      const predicate = members.map(member => `(${crossRefPredicate(member.type, member.name)})`).join(' OR\n');
+      const predicate = members.map(member => crossRefPredicate(member.type, member.name)).join(' OR\n');
       const sources = [...(includeCrossRef ? ['WBCROSSGT', 'CROSS'] as const : []), ...(includeLoad ? ['D010INC'] as const : [])];
       const wave = await mapReadOperations(sources, async table => {
         try {

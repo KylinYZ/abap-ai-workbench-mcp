@@ -11,6 +11,7 @@ import {
   REQUEST_CANCELLED_CODE
 } from "../adt/index.js"
 import { AxiosHttpClient } from "../adt/index.js"
+import { adtHttpStatus } from '../adt/AdtException.js'
 import {
   fromException,
   isRequestCancelled
@@ -243,44 +244,31 @@ describe('ADT session probes', () => {
   const graph = '/sap/bc/adt/compatibility/graph'
   const missingToken = { ...response, headers: {} }
 
-  test.each([405, 501, 404, 200, 204])('remembers GET discovery after an incompatible HEAD (%i)', async status => {
-    const request = jest.fn(async (options: HttpClientOptions) => options.method === 'HEAD'
-      ? { ...missingToken, status } : response)
+  test('uses GET discovery for login, keepalive, reconnect and drop', async () => {
+    const request = jest.fn(async (_options: HttpClientOptions) => response)
     const adt = new AdtHTTP({ request }, 'developer', 'fixture', '100', 'EN')
     await adt.login()
     expect(adt.csrfToken).toBe('token')
-    expect(request.mock.calls.map(([call]) => [call.method, call.url])).toEqual([['HEAD', discovery], ['GET', discovery]])
+    expect(request.mock.calls.map(([call]) => [call.method, call.url])).toEqual([['GET', discovery]])
     await adt['keep_session']()
     await adt['keep_session']()
     await adt.reconnect()
     await adt.dropSession()
-    expect(request.mock.calls.slice(2).map(([call]) => [call.method, call.url])).toEqual(Array(3).fill(['GET', discovery]))
+    expect(request.mock.calls.slice(1).map(([call]) => [call.method, call.url])).toEqual(Array(3).fill(['GET', discovery]))
     expect(adt.loggedin).toBe(false)
   })
 
   test.each([404, 405, 501, 200])('keeps compatibility graph after discovery GET fails (%i)', async status => {
     const request = jest.fn(async (options: HttpClientOptions) => options.url === discovery
-      ? { ...missingToken, status: options.method === 'HEAD' ? 405 : status } : response)
+      ? { ...missingToken, status } : response)
     const adt = new AdtHTTP({ request }, 'developer', 'fixture', '100', 'EN')
     await adt.login()
     await adt.login()
     await adt['keep_session']()
     await adt['keep_session']()
     expect(request.mock.calls.map(([call]) => [call.method, call.url])).toEqual([
-      ['HEAD', discovery], ['GET', discovery], ['GET', graph], ['GET', graph], ['GET', graph]
+      ['GET', discovery], ['GET', graph], ['GET', graph], ['GET', graph]
     ])
-  })
-
-  test('logs in with an empty HEAD response and fails immediately on an authentication error', async () => {
-    const request = jest.fn(async (_options: HttpClientOptions) => response)
-    const adt = new AdtHTTP({ request }, 'developer', 'fixture', '100', 'EN')
-    await adt.login()
-    expect(request).toHaveBeenCalledTimes(1)
-    expect(request).toHaveBeenCalledWith(expect.objectContaining({ method: 'HEAD', url: discovery }))
-    expect(adt.csrfToken).toBe('token')
-    request.mockResolvedValueOnce({ ...response, status: 401 })
-    await expect(adt.login()).rejects.toBeDefined()
-    expect(request).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -289,14 +277,12 @@ describe('ADT session compatibility over HTTP', () => {
   const logoff = '/sap/public/bc/icf/logoff'
   let server: Server
   let adt: AdtHTTP
-  let headStatus: number
   let getStatus: number
   let requests: { method: string | undefined; url: URL; cookie: string | undefined }[]
   const sessionEvent = jest.fn()
   const getToken = jest.fn(async () => 'fixture-bearer')
 
   beforeEach(async () => {
-    headStatus = 400
     getStatus = 200
     requests = []
     sessionEvent.mockClear()
@@ -307,7 +293,7 @@ describe('ADT session compatibility over HTTP', () => {
       if (url.pathname === logoff) {
         result.writeHead(403, { 'x-csrf-token': 'Required' }).end('Forbidden')
       } else if (url.pathname === discovery) {
-        result.writeHead(request.method === 'HEAD' ? headStatus : getStatus, {
+        result.writeHead(request.method === 'GET' ? getStatus : 400, {
           'x-csrf-token': 'local-csrf', 'Set-Cookie': 'SAP_SESSIONID_TEST_200=local-session; Path=/'
         }).end()
       } else {
@@ -328,7 +314,7 @@ describe('ADT session compatibility over HTTP', () => {
     return requests.map(({ method, url }) => `${method} ${url.pathname}`)
   }
 
-  test('uses GET after HEAD 400 and reuses the working probe for keepalive, drop and login', async () => {
+  test('uses one GET for login and reuses discovery for keepalive, drop and login', async () => {
     await adt.login()
     expect(adt.csrfToken).toBe('local-csrf')
     expect(adt.ascookies()).toContain('SAP_SESSIONID_TEST_200=local-session')
@@ -337,21 +323,15 @@ describe('ADT session compatibility over HTTP', () => {
     await adt.dropSession()
     expect(adt.loggedin).toBe(false)
     await adt.login()
-    expect(probes()).toEqual([`HEAD ${discovery}`, ...Array(4).fill(`GET ${discovery}`)])
+    expect(probes()).toEqual(Array(4).fill(`GET ${discovery}`))
     expect(sessionEvent).toHaveBeenCalledWith({ type: 'keepalive-success' })
   })
 
-  test.each([401, 403])('fails immediately on HEAD %i', async status => {
-    headStatus = status
-    await expect(adt.login()).rejects.toBeDefined()
-    expect(probes()).toEqual([`HEAD ${discovery}`])
-    expect(adt.loggedin).toBe(false)
-  })
-
-  test('fails on GET 400 without probing the compatibility graph', async () => {
-    getStatus = 400
-    await expect(adt.login()).rejects.toBeDefined()
-    expect(probes()).toEqual([`HEAD ${discovery}`, `GET ${discovery}`])
+  test.each([400, 401, 403])('fails immediately on discovery GET %i', async status => {
+    getStatus = status
+    const actualStatus = await adt.login().then(() => undefined, error => adtHttpStatus(error))
+    expect(actualStatus).toBe(status)
+    expect(probes()).toEqual([`GET ${discovery}`])
     expect(adt.loggedin).toBe(false)
   })
 

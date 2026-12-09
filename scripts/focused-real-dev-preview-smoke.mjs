@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { singleSystemSmokeEnvironment } from './single-system-smoke-environment.mjs';
 
 const environmentFile = process.argv[2];
 const objectName = (process.argv[3] ?? process.env.SAP_SMOKE_PROGRAM ?? 'ZCODEX_MCP_TEST').trim().toUpperCase();
@@ -11,18 +12,14 @@ if (!environmentFile) throw new Error('Pass the explicit sap-dev.env path.');
 if (!['auto', 'native'].includes(confirmationMode)) throw new Error('SAP_MCP_CONFIRMATION_MODE must be auto or native.');
 const auditPath = await mkdtemp(resolve('.tmp-focused-preview-audit-'));
 
-const childEnvironment = Object.fromEntries(
-  Object.entries(process.env).filter(([key, value]) => key !== 'SAP_MCP_ENV_FILE' && typeof value === 'string')
-);
-Object.assign(childEnvironment, {
-  SAP_MCP_ENV_FILE: resolve(environmentFile),
+const childEnvironment = {
+  ...singleSystemSmokeEnvironment(environmentFile),
   SAP_MCP_TOOL_PROFILE: 'focused',
-  SAP_MCP_SYSTEM_ROLE: 'DEV',
   SAP_MCP_CONFIRMATION_MODE: confirmationMode,
   SAP_MCP_MAX_CONCURRENT_TOOLS: '1',
   SAP_MCP_AUDIT_PATH: auditPath,
   SAP_MCP_LOG_LEVEL: 'warn'
-});
+};
 
 const client = new Client({ name: 'focused-real-dev-preview-smoke', version: '1.0.0' });
 const transport = new StdioClientTransport({
@@ -51,13 +48,14 @@ function assert(condition, message) {
 
 async function call(name, argumentsValue) {
   const result = await client.callTool({ name, arguments: argumentsValue });
-  const payload = parsedPayload(result);
-  if (result.isError === true) throw new Error(`${name} returned an MCP error: ${JSON.stringify(payload)}`);
-  return payload;
+  if (result.isError === true) throw new Error(`${name} returned an MCP error.`);
+  return result.structuredContent ?? parsedPayload(result);
 }
 
 try {
   await client.connect(transport);
+  const health = await call('healthcheck', {});
+  assert(health.configuredTarget?.systemRole === 'DEV', 'preview target role is DEV');
   const read = await call('sap', { action: 'read', params: { objectType: 'PROGRAM', objectName } });
   const originalSource = read.result?.result?.source;
   assert(typeof originalSource === 'string' && originalSource.length > 0, `read ${objectName} source for preview baseline`);

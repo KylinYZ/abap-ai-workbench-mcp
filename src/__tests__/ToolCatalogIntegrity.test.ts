@@ -189,7 +189,7 @@ describe('tool catalog integrity and raw advanced role policy', () => {
     let peak = 0;
     const http = jest.spyOn(read.httpClient['httpclient'], 'request').mockImplementation(async (value: unknown) => {
       const options = value as HttpClientOptions;
-      if (options.method === 'HEAD') return { status: 200, statusText: 'OK', body: '', headers: { 'x-csrf-token': 'fixture' } };
+      if (options.method === 'GET' && options.url === '/sap/bc/adt/core/discovery') return { status: 200, statusText: 'OK', body: '', headers: { 'x-csrf-token': 'fixture' } };
       urls.push(options.url);
       peak = Math.max(peak, ++active);
       await new Promise(resolve => setImmediate(resolve));

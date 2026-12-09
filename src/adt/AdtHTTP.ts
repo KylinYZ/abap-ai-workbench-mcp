@@ -194,7 +194,6 @@ function isDatapreviewBudgetError(error: AdtException, reusedSession: boolean): 
 }
 
 const SESSION_PROBES = [
-  { method: 'HEAD', url: '/sap/bc/adt/core/discovery' },
   { method: 'GET', url: '/sap/bc/adt/core/discovery' },
   { method: 'GET', url: '/sap/bc/adt/compatibility/graph' }
 ] as const
@@ -443,7 +442,7 @@ export class AdtHTTP {
         response = await request(url, method)
       } catch (error) {
         const status = adtHttpStatus(fromException(error, { url, method }))
-        if (!last && (status === 404 || status === 405 || status === 501 || (method === 'HEAD' && status === 400))) continue
+        if (!last && (status === 404 || status === 405 || status === 501)) continue
         throw error
       }
       const token = response.headers[CSRF_TOKEN_HEADER]

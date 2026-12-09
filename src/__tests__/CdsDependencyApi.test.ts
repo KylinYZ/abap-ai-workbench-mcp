@@ -54,6 +54,14 @@ const DDL_SOURCE_XML = `<?xml version="1.0" encoding="UTF-8"?>
 </ddl:ddlSource>`;
 
 describe('CdsDependencyApi getCdsDependencies (read-only upstream tree)', () => {
+  it('preserves numeric-looking upstream references returned by ADT', async () => {
+    const client = http(DOUBLE_DATA_XML.replace('cds_name="ZC_TRAVEL_U"', 'cds_name="00000000"')
+      .replace('double_name="/DMO/I_TRAVEL"', 'double_name="00000001"'));
+    const result = await getCdsDependencies(client, { objectName: 'ZC_TRAVEL_U' });
+    expect(result.root.name).toBe('00000000');
+    expect(result.dependencies[0].name).toBe('00000001');
+  });
+
   it('requests the testcodegen doubledata endpoint and parses a trimmed upstream tree', async () => {
     const client = http(DOUBLE_DATA_XML);
     const result = await getCdsDependencies(client, { objectName: 'zc_travel_u' });
@@ -111,6 +119,14 @@ describe('CdsDependencyApi getCdsDependencies (read-only upstream tree)', () => 
 });
 
 describe('CdsDependencyApi getCdsImpactAnalysis (read-only downstream impact)', () => {
+  it('preserves leading zeroes in numeric-looking downstream object names', async () => {
+    const client = http(USAGE_REFERENCES_XML.replace('adtcore:name="ZC_CONSUMER"', 'adtcore:name="00000000"'));
+    const result = await getCdsImpactAnalysis(client, { objectName: 'I_CURRENCY' });
+
+    expect(result.impactedObjects).toHaveLength(1);
+    expect(result.impactedObjects[0].name).toBe('00000000');
+  });
+
   it('posts the usageReferences query with a server-derived CDS URI and keeps hits only', async () => {
     const client = http(USAGE_REFERENCES_XML);
     const result = await getCdsImpactAnalysis(client, { objectName: 'zc_travel_u' });
@@ -165,6 +181,13 @@ describe('CdsDependencyApi getCdsImpactAnalysis (read-only downstream impact)', 
 });
 
 describe('CdsDependencyApi getCdsElementInfo (read-only element metadata)', () => {
+  it('preserves numeric-looking field names and annotation values', async () => {
+    const client = http(DDL_SOURCE_XML.replace('ddl:name="TravelUUID"', 'ddl:name="00000000"')
+      .replace('ddl:value="Travel"', 'ddl:value="00000001"'));
+    const result = await getCdsElementInfo(client, { objectName: 'ZC_TRAVEL_U' });
+    expect(result.elements[0]).toMatchObject({ name: '00000000', annotations: { 'EndUserText.label': '00000001' } });
+  });
+
   it('reads ddlsources.v2 metadata and parses elements with annotations', async () => {
     const client = http(DDL_SOURCE_XML);
     const result = await getCdsElementInfo(client, { objectName: 'zc_travel_u' });
@@ -221,7 +244,7 @@ describe('CdsDependencyApi getCdsElementInfo (read-only element metadata)', () =
   <p:name>ZOLD_SQL</p:name>
   <p:cdsEntityName>ZC_OLD_ENTITY</p:cdsEntityName>
   <p:columns><p:metadata p:name="COMPANYCODE" p:camelCaseName="CompanyCode" p:type="C" p:colType="CHAR" p:description="公司代码" p:keyAttribute="true"/><p:dataSet/></p:columns>
-  <p:columns><p:metadata p:name="CURRENCY" p:type="C" p:colType="CUKY" p:keyAttribute="false"/><p:dataSet/></p:columns>
+  <p:columns><p:metadata p:name="00000000" p:type="C" p:colType="CUKY" p:keyAttribute="false"/><p:dataSet/></p:columns>
 </p:tableData>` });
     const client = { request } as unknown as AdtHTTP;
     const result = await getCdsElementInfo(client, { objectName: 'ZC_OLD' });
@@ -234,7 +257,7 @@ describe('CdsDependencyApi getCdsElementInfo (read-only element metadata)', () =
     });
     expect(result).toMatchObject({ objectName: 'ZC_OLD', viewName: 'ZC_OLD_ENTITY', elements: [
       { name: 'CompanyCode', type: 'CHAR', description: '公司代码', semantics: 'key' },
-      { name: 'CURRENCY', type: 'CUKY' }
+      { name: '00000000', type: 'CUKY' }
     ] });
     expect(result.note).toContain('annotations are unavailable');
   });
