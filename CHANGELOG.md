@@ -3,6 +3,13 @@
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-08
+
+- Add `readObjects` for batching ABAP source reads. The focused profile exposes more operations through its existing workspace tools. Supported table queries offer compact and TSV formats. Clients can opt out of duplicate structured payloads when the tool schema permits it.
+- Reduce CLI startup and repeated read overhead with lazy loading, shared read concurrency, request coalescing and caching. Keep the CommonJS module paths in the npm package.
+- Improve SAP BASIS 751 compatibility for login, spool and application log reads, CTS validation, source replacement and object creation. Recovery does not replay an uncertain write.
+- Move the test suite to Vitest and enforce the public ADT import boundary.
+
 ## [0.12.1] - 2026-12-08
 
 - Treat a debuggee ending after Continue as a successful resume and revoke the completed session's debugger authorization. Focused transport and object queries use the read session.

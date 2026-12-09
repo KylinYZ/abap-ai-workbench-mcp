@@ -6,7 +6,7 @@
 
 ## 结论
 
-- `0.12.1` 修复调试继续、只读会话及源码缓存、RFC 连接和数据解析，并统一 DEV 受控写链权限。现有 SAP 环境升级及 `focused` 实际断点命中仍待验收。历史版本见 [CHANGELOG](CHANGELOG.md)。
+- `0.13.0` 提供批量源码读取、表格输出和 BASIS 751 兼容修复。实际 SAP 环境升级和写入闭环待现场验收。历史版本见 [CHANGELOG](CHANGELOG.md)。
 - ED1 兼容修复在独立检出中通过 211 套 Jest 测试、2,923 个用例、TypeScript 类型检查（`tsc --noEmit`）及 `git diff --check`。
 - VSP 能力对齐：**64/71**（MCP_SUPERSET=13、EQUIVALENT=51、PARTIAL=3、INTENTIONAL_RESTRICTION=4）。剩余：`ui5.write` PARTIAL（需具备可写 filestore 控制器的目标 DEV，双系统 405 定性留档）；RESTRICTION 行中 `transport.merge-move` 与 `debug.amdp-helper` 建议永久维持，`install.zadt-vsp`/`install.abapgit` 为终态边界声明。逐行解除条件见看板。
 - ED1（S/4HANA 1610 / BASIS 751 SP2）历史验收覆盖版本探测、RAP 工具裁剪和长 `IN` 条件。12 月 7 日现场反馈另有热补丁及直接 ADT 验证记录。本轮源码构建在 ED1 和较高版本上的运行回归待执行。 [低版本兼容记录](docs/S4低版本适配规划.md#2026-12-07-ed1-兼容修复) · [ED1 验证手册](docs/ED1验证手册.md)

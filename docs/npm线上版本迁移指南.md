@@ -1,6 +1,6 @@
-# 迁移到 `0.12.1`
+# 迁移到 `0.13.0`
 
-目标版本为 `0.12.1`。保留现有连接配置。DEV 未显式设置 `SAP_MCP_CONFIRMATION_MODE` 时，采用服务端审批策略的受控操作默认 auto。需要继续手工审批时，在原私有环境文件中显式设为 `native`。[GitHub Release](https://github.com/KylinYZ/abap-ai-workbench-mcp/releases/tag/v0.12.1)
+目标版本为 `0.13.0`。保留现有连接配置。DEV 未显式设置 `SAP_MCP_CONFIRMATION_MODE` 时，采用服务端审批策略的受控操作默认 auto。需要继续手工审批时，在原私有环境文件中显式设为 `native`。[GitHub Release](https://github.com/KylinYZ/abap-ai-workbench-mcp/releases/tag/v0.13.0)
 
 ## 迁移原则
 
@@ -22,7 +22,7 @@ Codex TOML：
 enabled = true
 startup_timeout_sec = 120
 command = 'C:\Program Files\nodejs\npx.cmd'
-args = ['-y', 'abap-ai-workbench-mcp@0.12.1']
+args = ['-y', 'abap-ai-workbench-mcp@0.13.0']
 
 [mcp_servers.sap-dev.env]
 SAP_MCP_ENV_FILE = 'D:\sap-mcp-config\sap-dev.env'
@@ -35,7 +35,7 @@ JSON/JSONC：
   "mcpServers": {
     "sap-dev": {
       "command": "npx",
-      "args": ["-y", "abap-ai-workbench-mcp@0.12.1"],
+      "args": ["-y", "abap-ai-workbench-mcp@0.13.0"],
       "env": { "SAP_MCP_ENV_FILE": "D:\\sap-mcp-config\\sap-dev.env" }
     }
   }
@@ -59,11 +59,11 @@ where.exe npx
 需要访问 npm 时验证目标包：
 
 ```powershell
-npm view abap-ai-workbench-mcp@0.12.1 version
-npm view abap-ai-workbench-mcp@0.12.1 bin
+npm view abap-ai-workbench-mcp@0.13.0 version
+npm view abap-ai-workbench-mcp@0.13.0 bin
 ```
 
-预期版本为 `0.12.1`，bin 为 `abap-ai-workbench-mcp`。若解析失败，可使用同版 `.tgz` 并保留旧配置备份。
+预期版本为 `0.13.0`，bin 为 `abap-ai-workbench-mcp`。若解析失败，可使用同版 `.tgz` 并保留旧配置备份。
 
 修改后完整退出并重启 MCP 客户端，然后按顺序确认：进程启动、工具列表加载、Profile 工具数、`healthcheck` 身份（如可用）和一次最小只读调用。
 
