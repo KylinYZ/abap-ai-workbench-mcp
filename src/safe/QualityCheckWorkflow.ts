@@ -5,11 +5,10 @@ import type { AuditEvent } from './AuditLogger.js';
 import { SafeAbapError } from './errors.js';
 import { QualityCheckPlanStore } from './QualityCheckPlanStore.js';
 import { SafetyPolicy } from './SafetyPolicy.js';
-import { atcFailureContext, AtcResponseParseError } from '../adt/api/atc.js';
 import { backendDiagnostic } from './PreviewDiagnostics.js';
 import { mapReadOperations } from '../lib/readOperations.js';
 import { canonicalSourceUrl } from '../read/CanonicalSource.js';
-import { isAdtNotFound } from '../adt/index.js';
+import { atcFailureContext, AtcResponseParseError, isAdtNotFound } from '../adt/index.js';
 import type {
   AtcResultSummary,
   QualityCheckContext,

@@ -47,8 +47,7 @@ import type {
   TransportRequest
 } from '../adt/index.js';
 import type { AdtHTTP } from '../adt/AdtHTTP.js';
-import { isSessionExpiredError } from '../adt/index.js';
-import { createImportObjectShell, type ImportShellInput } from '../adt/api/ImportShellCreation.js';
+import { createImportObjectShell, isSessionExpiredError, type ImportShellInput } from '../adt/index.js';
 import { readZipTextEntries, ZipParseError } from '../abapgit/zip-reader.js';
 import { parseAbapGitOfflineEntries } from '../abapgit/serialization.js';
 import { buildDeploymentPlan } from '../abapgit/deployment-plan.js';

@@ -1,4 +1,4 @@
-import type { ActivationResult } from '../adt/api/activate.js';
+import type { ActivationResult } from '../adt/index.js';
 import type { ObjectActivationResultSummary } from './objectActivationTypes.js';
 import { sanitizeMessage } from './errors.js';
 

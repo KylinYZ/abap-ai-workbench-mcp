@@ -18,7 +18,7 @@ import {
 } from './DebugSessionAuthorizationStore.js';
 import { SafeAbapError, errorMessage } from './errors.js';
 import { SafetyPolicy } from './SafetyPolicy.js';
-import { DebugListenerRequestError } from '../adt/api/debugger.js';
+import { DebugListenerRequestError } from '../adt/index.js';
 import { isAdtError } from '../adt/AdtException.js';
 import { backendDiagnostic } from './PreviewDiagnostics.js';
 import type {

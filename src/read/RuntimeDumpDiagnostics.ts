@@ -1,4 +1,4 @@
-import { RuntimeDumpFeedError } from '../adt/api/feeds.js';
+import { RuntimeDumpFeedError } from '../adt/index.js';
 import { ErrorCode, McpError } from '../lib/McpErrorCompat.js';
 import { backendDiagnostic } from '../safe/PreviewDiagnostics.js';
 import { serializeJsonText } from '../lib/jsonResponse.js';

@@ -245,14 +245,21 @@ export {
 // Deterministic protocol helpers are exposed through the same stable entry point
 // so MCP tests and future handlers never couple to embedded implementation paths.
 export {
+  ActivationResponseDecodeError,
+  atcFailureContext,
+  AtcResponseParseError,
   createAtcRun,
   debuggerListen,
+  DebugListenerRequestError,
   dumps,
+  InactiveObjectFeedDecodeError,
   parseRapGenObjectRefs,
   parseRapGenValidation,
   rapGenBuildQs,
-  runUnitTest
+  runUnitTest,
+  RuntimeDumpFeedError
 } from "./api"
+export { createImportObjectShell, type ImportShellInput } from './api/ImportShellCreation.js';
 export {
   parseTraceDbAccess,
   parseTraceHitList,

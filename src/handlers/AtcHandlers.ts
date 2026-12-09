@@ -1,11 +1,9 @@
-import { ADTClient } from '../adt/index.js';
+import { ADTClient, atcFailureContext, AtcResponseParseError, type AtcProposal } from '../adt/index.js';
 import { BaseHandler } from './BaseHandler.js';
 import type { ToolDefinition } from '../types/tools.js';
-import { AtcProposal } from '../adt/index.js';
 import { readOnlyRawTool } from './rawToolMetadata.js';
 import { McpError, ErrorCode } from "../lib/McpErrorCompat.js";
 import { serializeJsonText } from '../lib/jsonResponse';
-import { atcFailureContext, AtcResponseParseError } from '../adt/api/atc.js';
 import { backendDiagnostic } from '../safe/PreviewDiagnostics.js';
 
 function atcError(error: unknown, operation: string) {

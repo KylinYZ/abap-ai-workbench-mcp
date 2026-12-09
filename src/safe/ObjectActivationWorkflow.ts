@@ -21,7 +21,7 @@
 import type { ActivationResult, InactiveObject, InactiveObjectRecord, SearchResult } from '../adt/index.js';
 import type { AuditEvent } from './AuditLogger.js';
 import { SafeAbapError } from './errors.js';
-import { ActivationResponseDecodeError } from '../adt/api/activate.js';
+import { ActivationResponseDecodeError, InactiveObjectFeedDecodeError } from '../adt/index.js';
 import { summarizeActivation } from './ActivationDiagnostics.js';
 import { ObjectActivationPlanStore } from './ObjectActivationPlanStore.js';
 import { SafetyPolicy } from './SafetyPolicy.js';
@@ -36,7 +36,6 @@ import type {
   PreviewObjectActivationInput
 } from './objectActivationTypes.js';
 import { backendDiagnostic } from './PreviewDiagnostics.js';
-import { InactiveObjectFeedDecodeError } from '../adt/api/activate.js';
 
 /** 工作流依赖的 ADT 客户端端口（结构子集，便于测试 mock）。 */
 interface ObjectActivationClient {
