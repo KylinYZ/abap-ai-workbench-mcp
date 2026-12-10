@@ -1031,7 +1031,9 @@ export class AbapAdtServer extends Server {
         new DataElementCreationAdapter(this.adtClient, this.safetyPolicy, this.observeCompatibility,
           () => this.effectiveBasisRelease()),
         new MessageClassCreationAdapter(this.adtClient, this.safetyPolicy, this.observeCompatibility),
-        new SourceObjectCreationAdapter('ABAP_CLASS', this.adtClient, this.safetyPolicy),
+        new SourceObjectCreationAdapter('ABAP_CLASS', this.adtClient, this.safetyPolicy, {
+          observe: this.observeCompatibility
+        }),
         new SourceObjectCreationAdapter('ABAP_INTERFACE', this.adtClient, this.safetyPolicy),
         new SourceObjectCreationAdapter('PROGRAM_INCLUDE', this.adtClient, this.safetyPolicy),
         new SourceObjectCreationAdapter('CDS_DATA_DEFINITION', this.adtClient, this.safetyPolicy, {

@@ -25,6 +25,8 @@ import type { SafetyPolicy } from '../SafetyPolicy.js'
 import { compareAbapClassSources, compareSources, sourceHash } from '../sourceTools.js'
 import type { ControlledCreationAdtClient } from './controlledCreationTools.js'
 import { readCreationPackageIdentity } from './creationPackageIdentity.js'
+import { creationPreviewRead } from './creationPreviewDiagnostic.js'
+import { CONTRACTS } from '../../adt/api/sourceObjectCreation.js'
 import {
   assertActivation,
   assertNoCheckErrors,
@@ -88,8 +90,10 @@ export class SourceObjectCreationAdapter implements RepositoryObjectCreationAdap
     assertSourceFrame(this.objectKind, name, source, referencedObjectName)
 
     const [targetMatches, packageMatches, referenceMatches] = await Promise.all([
-      this.client.searchObject(name, adtType, 10),
-      this.client.searchObject(packageName, 'DEVC/K', 10),
+      creationPreviewRead('OBJECT_SEARCH', '/sap/bc/adt/repository/informationsystem/search',
+        () => this.client.searchObject(name, adtType, 10)),
+      creationPreviewRead('PACKAGE_SEARCH', '/sap/bc/adt/repository/informationsystem/search',
+        () => this.client.searchObject(packageName, 'DEVC/K', 10)),
       referencedObjectName
         ? this.client.searchObject(referencedObjectName, referenceSearchType(this.objectKind), 10)
         : Promise.resolve([])
@@ -104,7 +108,7 @@ export class SourceObjectCreationAdapter implements RepositoryObjectCreationAdap
       throw new Error(`Referenced object ${referencedObjectName} was not found for ${this.objectKind}.`)
     }
     if (reference) await assertActiveReference(this.client, reference, this.objectKind)
-    const packageMetadata = this.objectKind === 'CDS_DATA_DEFINITION'
+    const packageMetadata = ['CDS_DATA_DEFINITION', 'ABAP_CLASS'].includes(this.objectKind)
       ? await readCreationPackageIdentity(
         this.client, packageName, this.policy.sapUser, context?.basisRelease, this.options?.observe
       )
@@ -122,14 +126,18 @@ export class SourceObjectCreationAdapter implements RepositoryObjectCreationAdap
     const input: ControlledSourceObjectInput = {
       objectKind: this.objectKind, adtType, name, description, packageName, transportRequest,
       language, masterLanguage, masterSystem, responsible,
+      ...(this.objectKind === 'ABAP_CLASS' ? { basisRelease: context?.basisRelease } : {}),
       ...(cdsCreationCompatibility ? {
         basisRelease: context?.basisRelease, cdsCreationCompatibility
       } : {})
     }
-    assertValidation(await this.client.validateControlledSourceObject(input), name)
+    assertValidation(await creationPreviewRead('OBJECT_VALIDATION', CONTRACTS[this.objectKind].validationPath,
+      () => this.client.validateControlledSourceObject(input)), name)
     const [transportInfo, transportDetails] = await Promise.all([
-      this.client.transportInfo(packageObject['adtcore:uri'], packageName, 'I'),
-      this.client.transportDetails(transportRequest)
+      creationPreviewRead('CTS_PREFLIGHT', '/sap/bc/adt/cts/transportchecks',
+        () => this.client.transportInfo(packageObject['adtcore:uri'], packageName, 'I')),
+      creationPreviewRead('CTS_DETAILS', `/sap/bc/adt/cts/transportrequests/${transportRequest}`,
+        () => this.client.transportDetails(transportRequest))
     ])
     assertTransportAvailable(transportInfo, transportDetails, transportRequest)
     const objectUrl = controlledSourceObjectUrl(this.objectKind, name)
@@ -270,7 +278,7 @@ export class SourceObjectCreationAdapter implements RepositoryObjectCreationAdap
         'adtcore:type': input.adtType,
         'adtcore:name': input.name,
         'adtcore:parentUri': decision?.activationParentUri ?? payload.packageUrl
-      }, true)
+      }, !(input.objectKind === 'ABAP_CLASS' && input.basisRelease === 751))
     } catch (error) {
       throw unknownWrite('Source object activation', error)
     }

@@ -4,6 +4,7 @@ import type { ControlledCreationAdtClient } from '../safe/adapters/controlledCre
 import { RepositoryCreationOutcomeUnknownError } from '../safe/RepositoryObjectCreationWorkflow'
 import type { PreparedRepositoryCreation, RepositoryCreationPlan } from '../safe/repositoryCreationTypes'
 import { SafetyPolicy } from '../safe/SafetyPolicy'
+import { AdtErrorException } from '../adt/AdtException'
 
 const policy = new SafetyPolicy({
   sapUrl: 'https://dev.example.test', sapClient: '300', sapUser: '068157', systemRole: 'DEV',
@@ -148,6 +149,157 @@ function plan(prepared: PreparedRepositoryCreation): RepositoryCreationPlan {
 }
 
 describe('SourceObjectCreationAdapter', () => {
+  const context751 = { systemRole: 'DEV', toolProfile: 'development' as const, basisRelease: 751 }
+
+  function package404Client() {
+    const client = clientFor(cases[0])
+    client.readControlledPackage.mockRejectedValue(new AdtErrorException(404, {}, '', 'Resource not found'))
+    client.runQuery = jest.fn()
+      .mockResolvedValueOnce({ columns: [], values: [{ PGMID: 'R3TR', OBJECT: 'DEVC', OBJ_NAME: 'Z001', SRCSYSTEM: 'ED1', MASTERLANG: '1' }] })
+      .mockResolvedValueOnce({ columns: [], values: [{ SPRAS: '1', LAISO: 'ZH' }] })
+    return client
+  }
+
+  it('uses the 0.13.3 package identity reader for a 751 CLAS package GET 404', async () => {
+    const client = package404Client()
+    const observe = jest.fn()
+    const adapter = new SourceObjectCreationAdapter('ABAP_CLASS', client, policy, { observe })
+    const prepared = await adapter.prepare(request(cases[0]), context751)
+    expect((prepared.payload as any).input).toMatchObject({
+      basisRelease: 751, language: 'ZH', masterLanguage: 'ZH', masterSystem: 'ED1', responsible: policy.sapUser
+    })
+    expect(client.runQuery).toHaveBeenNthCalledWith(1,
+      "SELECT pgmid, object, obj_name, srcsystem, masterlang FROM tadir WHERE pgmid = 'R3TR' AND object = 'DEVC' AND obj_name = 'Z001'", 2, false)
+    expect(client.runQuery).toHaveBeenNthCalledWith(2, "SELECT spras, laiso FROM t002 WHERE spras = '1'", 2, false)
+    expect(observe).toHaveBeenCalledWith(expect.objectContaining({
+      operationId: 'repository.package.identity', route: 'tadir-package', status: 'ok', evidence: 'read-observed'
+    }))
+    expect(client.createControlledSourceObjectShell).not.toHaveBeenCalled()
+    expect(client.transportInfo).toHaveBeenCalledWith('/sap/bc/adt/packages/z001', 'Z001', 'I')
+    await adapter.execute(plan(prepared), jest.fn())
+    expect(client.activate).toHaveBeenCalledWith(expect.objectContaining({ 'adtcore:type': 'CLAS/OC' }), false)
+    expect(client.createControlledSourceObjectShell).toHaveBeenCalledTimes(1)
+    expect(client.readControlledPackage).toHaveBeenCalledTimes(1)
+    expect(client.runQuery).toHaveBeenCalledTimes(2)
+  })
+
+  it('uses configured language only for a proven initial package master language', async () => {
+    const previous = process.env.SAP_LANGUAGE
+    process.env.SAP_LANGUAGE = 'ZH'
+    try {
+      const client = package404Client()
+      jest.mocked(client.runQuery!).mockReset().mockResolvedValue({ columns: [], values: [{
+        PGMID: 'R3TR', OBJECT: 'DEVC', OBJ_NAME: 'Z001', SRCSYSTEM: 'ED1', MASTERLANG: ''
+      }] } as never)
+      const prepared = await new SourceObjectCreationAdapter('ABAP_CLASS', client, policy).prepare(request(cases[0]), context751)
+      expect((prepared.payload as any).input).toMatchObject({ masterLanguage: 'ZH', masterSystem: 'ED1' })
+      expect(client.runQuery).toHaveBeenCalledTimes(1)
+    } finally {
+      if (previous === undefined) delete process.env.SAP_LANGUAGE
+      else process.env.SAP_LANGUAGE = previous
+    }
+  })
+
+  it.each([
+    [undefined, 404, 'Resource not found'], [816, 404, 'Resource not found'],
+    [751, 401, 'Unauthorized'], [751, 403, 'Forbidden'], [751, 404, 'Not authorized'],
+    [751, 500, 'Internal error'], [751, 504, 'Timed out']
+  ] as const)('keeps CLAS package read failure scoped on BASIS %s HTTP %s', async (basisRelease, status, message) => {
+    const client = package404Client()
+    client.readControlledPackage.mockRejectedValue(new AdtErrorException(status, {}, '', message))
+    await expect(new SourceObjectCreationAdapter('ABAP_CLASS', client, policy).prepare(request(cases[0]), { ...context751, basisRelease }))
+      .rejects.toMatchObject({ stage: 'PACKAGE_METADATA', details: { diagnostic: {
+        endpoint: '/sap/bc/adt/packages/z001', httpStatus: status
+      } } })
+    expect(client.runQuery).not.toHaveBeenCalled()
+    expect(client.validateControlledSourceObject).not.toHaveBeenCalled()
+    expect(client.createControlledSourceObjectShell).not.toHaveBeenCalled()
+  })
+
+  it('keeps the exact package route when a 751 404 has no query channel', async () => {
+    const client = package404Client()
+    delete client.runQuery
+    await expect(new SourceObjectCreationAdapter('ABAP_CLASS', client, policy).prepare(request(cases[0]), context751))
+      .rejects.toMatchObject({ stage: 'PACKAGE_METADATA', details: { diagnostic: {
+        endpoint: '/sap/bc/adt/packages/z001', httpStatus: 404
+      } } })
+    expect(client.createControlledSourceObjectShell).not.toHaveBeenCalled()
+  })
+
+  it.each(['wrong-package', 'duplicate', 'missing-system', 'missing-language', 'wrong-language'])('rejects unproven fallback identity %s before validation', async kind => {
+    const client = package404Client()
+    const row: Record<string, string> = { PGMID: 'R3TR', OBJECT: 'DEVC', OBJ_NAME: 'Z001', SRCSYSTEM: 'ED1', MASTERLANG: '1' }
+    if (kind === 'wrong-package') row.OBJ_NAME = 'ZOTHER'
+    if (kind === 'missing-system') delete row.SRCSYSTEM
+    if (kind === 'missing-language') delete row.MASTERLANG
+    jest.mocked(client.runQuery!).mockReset()
+      .mockResolvedValueOnce({ columns: [], values: kind === 'duplicate' ? [row, row] : [row] } as never)
+      .mockResolvedValueOnce({ columns: [], values: [{ SPRAS: 'E', LAISO: 'EN' }] } as never)
+    await expect(new SourceObjectCreationAdapter('ABAP_CLASS', client, policy).prepare(request(cases[0]), context751))
+      .rejects.toMatchObject({ stage: 'PACKAGE_METADATA', details: { diagnostic: {
+        endpoint: '/sap/bc/adt/datapreview/freestyle', category: 'PACKAGE_IDENTITY_UNPROVEN'
+      } } })
+    expect(client.validateControlledSourceObject).not.toHaveBeenCalled()
+    expect(client.createControlledSourceObjectShell).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['object-search', 'OBJECT_SEARCH', '/sap/bc/adt/repository/informationsystem/search'],
+    ['package-search', 'PACKAGE_SEARCH', '/sap/bc/adt/repository/informationsystem/search'],
+    ['validation', 'OBJECT_VALIDATION', '/sap/bc/adt/oo/validation/objectname'],
+    ['cts', 'CTS_PREFLIGHT', '/sap/bc/adt/cts/transportchecks'],
+    ['details', 'CTS_DETAILS', '/sap/bc/adt/cts/transportrequests/S4HK900009']
+  ])('identifies the actual %s 404 stage without trying a write route', async (failure, stage, endpoint) => {
+    const client = clientFor(cases[0])
+    const error = new AdtErrorException(404, {}, '', 'private-backend-response')
+    client.runQuery = jest.fn()
+    if (failure.endsWith('search')) {
+      const original = client.searchObject.getMockImplementation()!
+      client.searchObject.mockImplementation(async (...args) => {
+        if (args[0] === (failure === 'object-search' ? cases[0].name : 'Z001')) throw error
+        return original(...args)
+      })
+    }
+    if (failure === 'validation') client.validateControlledSourceObject.mockRejectedValue(error)
+    if (failure === 'cts') client.transportInfo.mockRejectedValue(error)
+    if (failure === 'details') client.transportDetails.mockRejectedValue(error)
+    const result = await new SourceObjectCreationAdapter('ABAP_CLASS', client, policy)
+      .prepare(request(cases[0]), context751).catch(error => error)
+    expect(result).toMatchObject({ stage, details: { diagnostic: { stage, endpoint, httpStatus: 404 } } })
+    expect(JSON.stringify(result.toResponse())).not.toContain('private-backend-response')
+    expect(client.runQuery).not.toHaveBeenCalled()
+    expect(client.createControlledSourceObjectShell).not.toHaveBeenCalled()
+    expect(client.lock).not.toHaveBeenCalled()
+  })
+
+  it.each([751, 816, undefined])('freezes the independent class activation mode from BASIS %s', async basisRelease => {
+    const client = clientFor(cases[0])
+    const adapter = new SourceObjectCreationAdapter('ABAP_CLASS', client, policy)
+    const prepared = await adapter.prepare(request(cases[0]), { ...context751, basisRelease })
+    await adapter.execute(plan(prepared), jest.fn())
+    expect(client.activate).toHaveBeenCalledWith(expect.objectContaining({
+      'adtcore:uri': objectUrl(cases[0]), 'adtcore:type': 'CLAS/OC', 'adtcore:parentUri': '/sap/bc/adt/packages/z001'
+    }), basisRelease !== 751)
+  })
+
+  it.each(['shell', 'source', 'activation'])('does not fall back after a CLAS %s dispatch 404', async stage => {
+    const client = clientFor(cases[0])
+    const adapter = new SourceObjectCreationAdapter('ABAP_CLASS', client, policy)
+    const prepared = await adapter.prepare(request(cases[0]), context751)
+    const error = new AdtErrorException(404, {}, '', 'Resource not found')
+    if (stage === 'shell') client.createControlledSourceObjectShell.mockRejectedValue(error)
+    if (stage === 'source') client.setObjectSource.mockRejectedValue(error)
+    if (stage === 'activation') client.activate.mockRejectedValue(error)
+    client.runQuery = jest.fn()
+    await expect(adapter.execute(plan(prepared), jest.fn())).rejects.toBeInstanceOf(RepositoryCreationOutcomeUnknownError)
+    expect(client.createControlledSourceObjectShell).toHaveBeenCalledTimes(1)
+    expect(client.readControlledPackage).toHaveBeenCalledTimes(1)
+    expect(client.runQuery).not.toHaveBeenCalled()
+    expect(client.deleteObject).not.toHaveBeenCalled()
+    expect(client.setObjectSource).toHaveBeenCalledTimes(stage === 'shell' ? 0 : 1)
+    expect(client.activate).toHaveBeenCalledTimes(stage === 'activation' ? 1 : 0)
+  })
+
   it.each(cases)('prepares without writes and executes the complete $kind lifecycle', async testCase => {
     const client = clientFor(testCase)
     const adapter = new SourceObjectCreationAdapter(testCase.kind, client, policy)
