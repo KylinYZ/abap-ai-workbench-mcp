@@ -238,7 +238,7 @@ if (!systemWorker && !multiSystemFile) {
   }
 }
 
-const SERVER_VERSION = '0.13.4';
+const SERVER_VERSION = '0.13.5';
 
 function describeCdsDiscovery(
   discovery: unknown,

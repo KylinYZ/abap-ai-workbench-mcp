@@ -3,6 +3,14 @@
 
 ## [Unreleased]
 
+## [0.13.5] - 2026-12-10
+
+- Remove the server's `SAP_MCP_REAL_DEV_VALIDATION_TRANSPORT` setting. Controlled creation continues to validate the submitted request. Repository cleanup preview now requires `transportRequest` and verifies the exact object and current-user request or task ownership before freezing the plan and again before deletion.
+- Verify cleanup request and object registration through bounded E070 and E071 reads when ADT returns the ED1 workbench tree.
+- Validate active TADIR entries and exact CTS registration for ZIP import updates on newer BASIS releases. Reject incomplete evidence and verify the selected task after writing.
+- Bound spool queries across BASIS versions, preserve full timestamp ordering and the global limit, and report incomplete job preselection explicitly.
+- See the [ED1 field acceptance checklist](docs/ED1-0.13.5-验证清单.md) for deployment and verification steps.
+
 ## [0.13.4] - 2026-12-10
 
 - Reuse the bounded BASIS 751 package-identity fallback for controlled ABAP class creation and record its route in the compatibility report. Preserve stage-specific preview diagnostics and freeze the class activation mode from the workflow release context.
