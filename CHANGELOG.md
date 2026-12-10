@@ -3,6 +3,13 @@
 
 ## [Unreleased]
 
+## [0.13.3] - 2026-12-10
+
+- Add SAP release compatibility diagnostics to the focused workspace and read-only system inspection. Show release evidence and distinguish unavailable routes, media negotiation failures, authorization failures, and unverified capabilities.
+- Improve ADT text-element reads, DDIC creation preflights, CDS package validation, and CTS readback. CTS creation issues one write and uses bounded read-only verification. Debug listener failures are isolated from primary-session recovery.
+- Keep BASIS 751 spool filters and ordering on SAP within the SQL length limit. Fetch details by selected keys when the full projection does not fit, and report incomplete selection explicitly.
+- Automated verification passed 226 test files and 3,732 tests. Earlier field checks on BASIS 816 SP1 covered program text elements and the data element, database table, and structure creation lifecycles. CDS source saving and field acceptance of this release on BASIS 751 remain pending.
+
 ## [0.13.2] - 2026-12-10
 
 - Correct BASIS 751 CLAS activation semantics and preserve structured activation messages. Exclude generated class-pool entries from targeted activation and report consistent terminal plan status.
