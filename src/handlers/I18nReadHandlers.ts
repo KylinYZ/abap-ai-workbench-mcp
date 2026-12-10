@@ -5,6 +5,7 @@ import type {
   I18nObjectKind
 } from '../adt/I18nReadApi.js';
 import { serializeJsonText } from '../lib/jsonResponse';
+import { isSessionExpiredError, textElementsReadErrorDetail } from '../adt/index.js';
 
 /**
  * ============================================================================
@@ -183,6 +184,11 @@ export class I18nReadHandlers {
       }
     } catch (error) {
       if (error instanceof McpError) throw error;
+      if (toolName === 'getTextPoolInLanguage') {
+        if (isSessionExpiredError(error)) throw error;
+        const detail = textElementsReadErrorDetail(error);
+        if (detail) throw new McpError(ErrorCode.InternalError, `${toolName} failed. ${detail}`);
+      }
       throw new McpError(ErrorCode.InternalError, `${toolName} failed.`);
     }
   }

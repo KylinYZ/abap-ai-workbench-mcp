@@ -25,11 +25,19 @@ import {
   requiredString
 } from './creationAdapterTools.js'
 import { readCreationPackageIdentity } from './creationPackageIdentity.js'
+import type { CompatibilityObservation } from '../../config/SapCompatibilityObservation.js'
 
 type DdicPrimitiveKind = 'DDIC_DOMAIN' | 'DATA_ELEMENT'
 type DdicPrimitiveAdtType = 'DOMA/DD' | 'DTEL/DE'
 type PrimitiveProperties = DomainProperties | DataElementProperties
 type PrimitiveMetaData = DomainMetaData | DataElementMetaData
+
+interface DataElementCreationCompatibility {
+  readonly route: 'adt-data-element-751' | 'adt-data-element-default'
+  readonly ruleVersion: 1
+  readonly putContentType: 'application/vnd.sap.adt.dataelements.v1+xml' | 'application/*'
+  readonly activationMode: 'typed-object-reference' | 'name-and-uri'
+}
 
 interface DdicPrimitivePayload {
   kind: DdicPrimitiveKind
@@ -44,6 +52,7 @@ interface DdicPrimitivePayload {
   properties: PrimitiveProperties
   metadata: PrimitiveMetaData
   basisRelease?: number
+  compatibility?: DataElementCreationCompatibility
 }
 
 export class DdicPrimitiveCreationAdapter implements RepositoryObjectCreationAdapter {
@@ -52,7 +61,9 @@ export class DdicPrimitiveCreationAdapter implements RepositoryObjectCreationAda
   constructor(
     private readonly kind: DdicPrimitiveKind,
     private readonly client: ControlledCreationAdtClient,
-    private readonly policy: SafetyPolicy
+    private readonly policy: SafetyPolicy,
+    private readonly observeCompatibility?: (observation: CompatibilityObservation) => void,
+    private readonly currentBasisRelease?: () => number | undefined
   ) {
     this.objectKind = kind
   }
@@ -76,7 +87,9 @@ export class DdicPrimitiveCreationAdapter implements RepositoryObjectCreationAda
       && item['adtcore:type'].toUpperCase() === 'DEVC/K')
     if (!packageObject) throw new Error(`Package ${packageName} was not found.`)
 
-    const packageMetadata = await readCreationPackageIdentity(this.client, packageName, this.policy.sapUser, context?.basisRelease)
+    const packageMetadata = await readCreationPackageIdentity(
+      this.client, packageName, this.policy.sapUser, context?.basisRelease, this.observeCompatibility
+    )
     if (this.kind === 'DATA_ELEMENT' && (properties as DataElementProperties).typeName) {
       await assertDomainReference(this.client, (properties as DataElementProperties).typeName)
     }
@@ -90,6 +103,14 @@ export class DdicPrimitiveCreationAdapter implements RepositoryObjectCreationAda
     ])
     assertTransportAvailable(transportInfo, transportDetails, transportRequest)
 
+    const compatibility = this.kind === 'DATA_ELEMENT'
+      ? selectDataElementCompatibility(context?.basisRelease)
+      : undefined
+    if (compatibility) {
+      this.recordCompatibility(compatibility, 'configured-rule',
+        context?.basisRelease === undefined ? 'unknown' : 'ok',
+        context?.basisRelease === undefined ? 'data_element_basis_unknown_default' : 'data_element_configured_rule_selected')
+    }
     return {
       target: { objectKind: this.objectKind, objectName: name, adtType: definition.adtType, parentName: packageName },
       transportRequest,
@@ -106,7 +127,7 @@ export class DdicPrimitiveCreationAdapter implements RepositoryObjectCreationAda
         contentType: 'application/*',
         properties,
         metadata,
-        ...(this.kind === 'DATA_ELEMENT' && context?.basisRelease === 751 ? { basisRelease: 751 } : {})
+        ...(compatibility ? { basisRelease: context?.basisRelease, compatibility } : {})
       } satisfies DdicPrimitivePayload,
       review: {
         objectKind: this.objectKind,
@@ -115,7 +136,8 @@ export class DdicPrimitiveCreationAdapter implements RepositoryObjectCreationAda
         packageName,
         transportRequest,
         properties,
-        shellContract: { adtType: definition.adtType, objectUrl: definition.objectUrl(name), contentType: 'application/*' }
+        shellContract: { adtType: definition.adtType, objectUrl: definition.objectUrl(name), contentType: 'application/*' },
+        ...(compatibility ? { compatibility } : {})
       },
       compensationLimits: [
         'Only the newly created DDIC object proven to belong to this plan may be deleted.',
@@ -129,6 +151,7 @@ export class DdicPrimitiveCreationAdapter implements RepositoryObjectCreationAda
     recordStage: (stage: string, success: boolean, message?: string) => void
   ): Promise<RepositoryCreationExecutionResult> {
     const payload = primitivePayload(plan, this.kind)
+    this.revalidateCompatibility(payload)
     const definition = definitionFor(this.kind)
     assertTargetAbsent(await this.client.searchObject(payload.name, payload.adtType, 10), payload.name, payload.adtType)
     recordStage('REVALIDATE_ABSENCE', true)
@@ -144,6 +167,7 @@ export class DdicPrimitiveCreationAdapter implements RepositoryObjectCreationAda
     assertTransportAvailable(transportInfo, transportDetails, payload.transportRequest)
     recordStage('VALIDATE_TRANSPORT', true)
 
+    this.revalidateCompatibility(payload)
     try {
       if (!this.client.createObject) throw new Error('Controlled DDIC primitive creation is unavailable in this ADT client.')
       await this.client.createObject({
@@ -190,7 +214,7 @@ export class DdicPrimitiveCreationAdapter implements RepositoryObjectCreationAda
 
     let activation
     try {
-      activation = payload.basisRelease === 751
+      activation = payload.compatibility?.activationMode === 'typed-object-reference'
         ? await this.client.activate({
             'adtcore:uri': payload.objectUrl, 'adtcore:type': payload.adtType,
             'adtcore:name': payload.name, 'adtcore:parentUri': ''
@@ -213,6 +237,9 @@ export class DdicPrimitiveCreationAdapter implements RepositoryObjectCreationAda
     }
     recordStage('VERIFY_ACTIVE_OBJECT', true)
     recordStage('VERIFY_PROPERTIES', true)
+    if (payload.compatibility) {
+      this.recordCompatibility(payload.compatibility, 'read-observed', 'ok', 'data_element_readback_verified')
+    }
     return {
       resultSummary: `Created, activated, and verified ${definition.label} ${payload.name}.`,
       actualResources: [{ type: payload.adtType, name: payload.name }]
@@ -236,17 +263,75 @@ export class DdicPrimitiveCreationAdapter implements RepositoryObjectCreationAda
     recordStage('COMPENSATE_CREATED_OBJECT', true)
     return true
   }
+
+  private revalidateCompatibility(payload: DdicPrimitivePayload): void {
+    if (payload.kind !== 'DATA_ELEMENT') return
+    try {
+      assertDataElementCompatibility(payload.compatibility, this.currentBasisRelease?.())
+    } catch (error) {
+      this.recordCompatibility(payload.compatibility, 'configured-rule', 'error',
+        error instanceof Error && error.message.startsWith('DATA_ELEMENT_COMPATIBILITY_DRIFT:')
+          ? 'data_element_compatibility_drift' : 'data_element_compatibility_plan_invalid')
+      throw error
+    }
+  }
+
+  private recordCompatibility(
+    decision: DataElementCreationCompatibility | undefined,
+    evidence: CompatibilityObservation['evidence'],
+    status: CompatibilityObservation['status'],
+    reason: 'data_element_basis_unknown_default' | 'data_element_configured_rule_selected'
+      | 'data_element_compatibility_drift' | 'data_element_compatibility_plan_invalid' | 'data_element_readback_verified'
+  ): void {
+    try {
+      this.observeCompatibility?.({ operationId: 'repository.data-element.create', ruleVersion: 1,
+        route: decision?.route ?? null, status, evidence, reason })
+    } catch {
+      // An observation sink failure must not change the creation outcome.
+    }
+  }
 }
 
 export class DomainCreationAdapter extends DdicPrimitiveCreationAdapter {
-  constructor(client: ControlledCreationAdtClient, policy: SafetyPolicy) {
-    super('DDIC_DOMAIN', client, policy)
+  constructor(client: ControlledCreationAdtClient, policy: SafetyPolicy, observe?: (observation: CompatibilityObservation) => void) {
+    super('DDIC_DOMAIN', client, policy, observe)
   }
 }
 
 export class DataElementCreationAdapter extends DdicPrimitiveCreationAdapter {
-  constructor(client: ControlledCreationAdtClient, policy: SafetyPolicy) {
-    super('DATA_ELEMENT', client, policy)
+  constructor(
+    client: ControlledCreationAdtClient,
+    policy: SafetyPolicy,
+    observe?: (observation: CompatibilityObservation) => void,
+    currentBasisRelease?: () => number | undefined
+  ) {
+    super('DATA_ELEMENT', client, policy, observe, currentBasisRelease)
+  }
+}
+
+function selectDataElementCompatibility(basisRelease: number | undefined): DataElementCreationCompatibility {
+  return basisRelease === 751
+    ? Object.freeze({ route: 'adt-data-element-751', ruleVersion: 1,
+        putContentType: 'application/vnd.sap.adt.dataelements.v1+xml', activationMode: 'typed-object-reference' })
+    : Object.freeze({ route: 'adt-data-element-default', ruleVersion: 1,
+        putContentType: 'application/*', activationMode: 'name-and-uri' })
+}
+
+function assertDataElementCompatibility(
+  decision: DataElementCreationCompatibility | undefined,
+  currentBasisRelease?: number
+): asserts decision is DataElementCreationCompatibility {
+  if (!decision || !['adt-data-element-751', 'adt-data-element-default'].includes(decision.route)) {
+    throw new Error('DATA_ELEMENT_COMPATIBILITY_PLAN_INVALID')
+  }
+  const expected = selectDataElementCompatibility(decision.route === 'adt-data-element-751' ? 751 : undefined)
+  const fields = ['route', 'ruleVersion', 'putContentType', 'activationMode'] as const
+  if (fields.some(field => decision[field] !== expected[field])) {
+    throw new Error('DATA_ELEMENT_COMPATIBILITY_PLAN_INVALID')
+  }
+  // Unknown current BASIS preserves the protocol approved in preview.
+  if (currentBasisRelease !== undefined && selectDataElementCompatibility(currentBasisRelease).route !== decision.route) {
+    throw new Error('DATA_ELEMENT_COMPATIBILITY_DRIFT: The current SAP BASIS requires a different data element creation protocol. Create a new preview.')
   }
 }
 
@@ -373,7 +458,10 @@ async function writeProperties(client: ControlledCreationAdtClient, payload: Ddi
     await client.setDomainProperties(payload.objectUrl, payload.properties as DomainProperties, payload.metadata as DomainMetaData, lockHandle, payload.transportRequest)
   } else {
     if (!client.setDataElementProperties) throw new Error('Controlled DDIC data element property writing is unavailable in this ADT client.')
-    const release = payload.basisRelease === 751 ? [payload.basisRelease] as const : [] as const
+    // The existing client accepts a release hint for its two MIME formats.
+    // Derive that hint from the confirmed PUT contract, never from live BASIS.
+    const release = payload.compatibility?.putContentType === 'application/vnd.sap.adt.dataelements.v1+xml'
+      ? [751] as const : [] as const
     await client.setDataElementProperties(payload.objectUrl, payload.properties as DataElementProperties, payload.metadata as DataElementMetaData, lockHandle, payload.transportRequest, ...release)
   }
 }

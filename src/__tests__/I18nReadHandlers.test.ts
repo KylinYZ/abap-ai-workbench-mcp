@@ -1,6 +1,8 @@
 import { I18nReadHandlers } from '../handlers/I18nReadHandlers.js';
 import type { I18nReadClient } from '../adt/I18nReadApi.js';
 import { ErrorCode, McpError } from '../lib/McpErrorCompat.js';
+import { AdtErrorException } from '../adt/AdtException.js';
+import { TextElementsResourceUnavailableError } from '../adt/api/textelements.js';
 
 /**
  * I18nReadHandlers 目录与分派契约测试（mock 客户端，零 SAP 往返）。
@@ -92,6 +94,18 @@ describe('I18nReadHandlers dispatch and validation', () => {
       code: ErrorCode.InternalError,
       message: expect.stringContaining('compareObjectLanguages failed.')
     });
+  });
+
+  it.each([
+    [new TextElementsResourceUnavailableError('ZPROG', ['symbols'], new Error('secret ADT body')), 'TEXT_ELEMENTS_RESOURCE_UNAVAILABLE'],
+    [AdtErrorException.create(404, {}, '', 'secret ADT body'), 'HTTP 404'],
+    [AdtErrorException.create(403, {}, '', 'secret ADT body'), 'HTTP 403']
+  ])('exposes bounded diagnostics from text pool reads', async (error, diagnostic) => {
+    const client = clientMock();
+    (client.getTextPoolInLanguage as jest.Mock).mockRejectedValueOnce(error);
+    const result = new I18nReadHandlers(client).handle('getTextPoolInLanguage', { program: 'ZPROG', language: 'EN' });
+    await expect(result).rejects.toThrow(diagnostic);
+    await expect(result).rejects.not.toThrow('secret ADT body');
   });
 
   it('rejects unknown tool names with MethodNotFound', async () => {

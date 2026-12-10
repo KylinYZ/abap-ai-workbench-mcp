@@ -14,7 +14,7 @@
  * - 安全规则（与 ObjectActivation/QualityCheck 同构）：
  *   - 仅接受 server 生成 plan 的 id；plan 之外不接受任何 ADT URL/XML/JSON；
  *   - 创建异常或返回请求号不可读回时，plan 置 UNKNOWN_OUTCOME 并停止，
- *     绝不自动重试、绝不自动删除（请求可能已创建，删除只能人工完成）。
+ *     仅允许有界只读复查，创建始终只发一次，未知结果不自动删除。
  */
 import type { TransportRequest } from '../adt/index.js';
 import type { ToolProfile } from './types.js';
@@ -23,7 +23,7 @@ import type { ToolProfile } from './types.js';
  * 创建 plan 的生命周期状态。语义与激活链一致：
  * - PREVIEWED：preview 已冻结创建载荷，等待原生确认与 apply。
  * - RUNNING：已确认，创建请求正在执行（同一 plan 不允许重复 apply）。
- * - SUCCEEDED：创建成功且请求号经 transportDetails 读回验证一致。
+ * - SUCCEEDED：创建成功且号码、属主、描述及可修改状态经 transportDetails 核验。
  * - UNKNOWN_OUTCOME：创建调用异常、返回号为空或读回不一致——请求可能已
  *   创建，本地无法判定真实状态，plan 终结且禁止重试。
  * - FAILED：本地前置步骤（审计写入等）失败，远端从未被调用。
@@ -65,6 +65,7 @@ export interface TransportCreationPayload {
   requestText: string;      // REQUEST_TEXT
   devClass: string;         // DEVCLASS
   transportLayer?: string;  // 可选 transportLayer 查询参数
+  compatibilityTransportLayer?: string; // 751 TDEVC 兼容预检的包层基线，仅供写前复查
 }
 
 /** 单个执行阶段记录（时间戳由 store 写入）。 */
@@ -80,6 +81,7 @@ export interface TransportCreationError {
   code: string;    // SafeErrorCode
   stage: string;   // 失败阶段
   message: string; // 已脱敏的错误描述
+  transportNumber?: string; // 创建响应中已知的号码，未知结果时供独立只读核验
 }
 
 /**
@@ -131,6 +133,11 @@ export interface TransportCreationPreviewResult {
   status: 'preview';
   plan: TransportCreationPlanView;
   confirmationRequired: true;
+  compatibilityPreflight?: {
+    channel: 'TDEVC';
+    transportLayer: string;
+    sapRouteCheck: 'DEFERRED_TO_CREATE';
+  };
 }
 
 /**

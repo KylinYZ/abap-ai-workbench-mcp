@@ -1,7 +1,7 @@
 import { McpError, ErrorCode } from "../lib/McpErrorCompat.js";
 import { BaseHandler } from './BaseHandler.js';
 import type { ToolDefinition } from '../types/tools.js';
-import { ADTClient, PackageValueHelpType } from '../adt/index.js';
+import { ADTClient, PackageValueHelpType, textElementsReadErrorDetail } from '../adt/index.js';
 import { mutatingRawTool, readOnlyRawTool } from './rawToolMetadata.js';
 import { serializeJsonText } from '../lib/jsonResponse';
 
@@ -118,7 +118,8 @@ export class DdicHandlers extends BaseHandler {
                     args.dataElementUrl, args.properties, args.metaData, args.lockHandle, args.transport
                 ));
             case 'getTextElements':
-                return this.executeClientCall('Text element read', () => this.readDomain.getTextElements(args.url, args.category));
+                return this.executeClientCall('Text element read',
+                    () => this.readDomain.getTextElements(args.url, args.category, { strict: true }), textElementsReadErrorDetail);
             case 'setTextElements':
                 return this.executeClientCall('Text element write', () => this.adtclient.setTextElements(
                     args.url, args.category, args.elements, args.lockHandle, args.transport

@@ -90,6 +90,194 @@ describe('tool catalog integrity and raw advanced role policy', () => {
     }
   });
 
+  it('reports Discovery evidence through sapDoctor and keeps healthcheck local', async () => {
+    const previousEnvironment = { ...process.env };
+    const server = configureServer('DEV', 'focused', {
+      SAP_MCP_BASIS_RELEASE: '751', SAP_MCP_STATELESS_READS: 'true'
+    });
+    const adt = server['adtClient'];
+    const discovery = jest.spyOn(adt.statelessClone, 'adtDiscovery').mockResolvedValue([{
+      title: 'Dictionary',
+      collection: [{ href: '/sap/bc/adt/ddic/ddl/sources', templateLinks: [],
+        acceptedContentTypes: ['application/vnd.sap.adt.ddlsource+xml'] }]
+    }]);
+    jest.spyOn(adt.statelessClone, 'feeds').mockResolvedValue([]);
+    jest.spyOn(adt.statelessClone, 'objectTypes').mockResolvedValue([]);
+    const writeDiscovery = jest.spyOn(adt, 'adtDiscovery').mockRejectedValue(new Error('Unexpected stateful read'));
+    try {
+      expect(await server['dispatchTool']('healthcheck', {})).toMatchObject({
+        sapCompatibility: { lastObservedAt: null, writeWorkflowLiveVerified: false }
+      });
+      expect(discovery).not.toHaveBeenCalled();
+      const result = await server.executeToolRequest({ name: 'sapDoctor', arguments: {} });
+      expect(readInternalResult(result)).toMatchObject({ result: { compatibility: {
+        target: { basisRelease: 751, basisReleaseSource: 'configured-env' },
+        operations: expect.arrayContaining([expect.objectContaining({
+          operationId: 'repository.cds.create', observations: expect.arrayContaining([
+            expect.objectContaining({ route: 'adt-cds-751', evidence: 'discovery-declared', status: 'ok' }),
+            expect.objectContaining({ evidence: 'read-observed', status: 'skipped' })
+          ])
+        })]), writeWorkflowLiveVerified: false
+      } } });
+      expect(await server['dispatchTool']('healthcheck', {})).toMatchObject({
+        sapCompatibility: { lastObservedAt: expect.any(String) }
+      });
+      expect(discovery).toHaveBeenCalledTimes(1);
+      expect(writeDiscovery).not.toHaveBeenCalled();
+    } finally {
+      await server.close();
+      process.env = previousEnvironment;
+    }
+  });
+
+  it('records the 751 data element creation preview in sapDoctor without promoting it to live evidence', async () => {
+    const previousEnvironment = { ...process.env };
+    const server = configureServer('DEV', 'development-workbench', {
+      SAP_MCP_BASIS_RELEASE: '751', SAP_MCP_STATELESS_READS: 'true', SAP_MCP_AUDIT_PATH: 'test-audit'
+    });
+    const client = server['adtClient'];
+    const transport = 'DEVK900001';
+    jest.spyOn(client, 'searchObject').mockImplementation(async (_, type) => type === 'DEVC/K'
+      ? [{ 'adtcore:name': 'ZPKG', 'adtcore:type': 'DEVC/K', 'adtcore:uri': '/sap/bc/adt/packages/zpkg' }]
+      : []);
+    jest.spyOn(client, 'readControlledPackage').mockResolvedValue({ name: 'ZPKG', language: 'EN',
+      masterLanguage: 'EN', masterSystem: 'DEV', responsible: 'TEST_USER' });
+    jest.spyOn(client, 'validateNewObject').mockResolvedValue({ success: true } as never);
+    jest.spyOn(client, 'transportInfo').mockResolvedValue({ TRANSPORTS: [{ TRKORR: transport }] } as never);
+    jest.spyOn(client, 'transportDetails').mockResolvedValue({ 'tm:status': 'D' } as never);
+    jest.spyOn(client.statelessClone, 'adtDiscovery').mockResolvedValue([]);
+    jest.spyOn(client.statelessClone, 'feeds').mockResolvedValue([]);
+    jest.spyOn(client.statelessClone, 'objectTypes').mockResolvedValue([]);
+    const create = jest.spyOn(client, 'createObject').mockRejectedValue(new Error('Unexpected create in preview'));
+    try {
+      const result = await server.executeToolRequest({ name: 'previewRepositoryObjectCreation', arguments: {
+        objectKind: 'DATA_ELEMENT', name: 'ZTEST_ELEMENT', description: 'Preview fixture', packageName: 'ZPKG',
+        transportRequest: transport, properties: {
+          typeName: '', dataType: 'CHAR', dataTypeLength: 10, dataTypeDecimals: 0,
+          fieldLabels: { shortFieldLabel: 'Short', mediumFieldLabel: 'Medium', longFieldLabel: 'Long', headingFieldLabel: 'Heading' }
+        }
+      } });
+      const text = Array.isArray(result.content) ? result.content[0]?.text : undefined;
+      if (typeof text !== 'string') throw new Error('Expected a text result from the preview tool');
+      expect(result.isError, text).not.toBe(true);
+      expect(JSON.parse(text)).toMatchObject({ status: 'preview', review: { compatibility: {
+        route: 'adt-data-element-751', putContentType: 'application/vnd.sap.adt.dataelements.v1+xml',
+        activationMode: 'typed-object-reference'
+      } } });
+      expect(create).not.toHaveBeenCalled();
+
+      const doctor = await server.executeToolRequest({ name: 'sapDoctor', arguments: {} });
+      expect(readInternalResult(doctor)).toMatchObject({ result: { compatibility: {
+        operations: expect.arrayContaining([expect.objectContaining({
+          operationId: 'repository.data-element.create', observations: expect.arrayContaining([
+            expect.objectContaining({ route: 'adt-data-element-751', evidence: 'configured-rule', status: 'ok' }),
+            expect.objectContaining({ evidence: 'read-observed', status: 'skipped' })
+          ])
+        })]), writeWorkflowLiveVerified: false
+      } } });
+    } finally {
+      await server.close();
+      process.env = previousEnvironment;
+    }
+  });
+
+  it.each(['751', '816'])('reports DDIC shell Discovery evidence independently of BASIS %s', async basis => {
+    const previousEnvironment = { ...process.env };
+    const server = configureServer('DEV', 'focused', { SAP_MCP_BASIS_RELEASE: basis, SAP_MCP_STATELESS_READS: 'true' });
+    const readClient = server['adtClient'].statelessClone;
+    const tables = '/sap/bc/adt/ddic/tables';
+    const structures = '/sap/bc/adt/ddic/structures';
+    const discovery = jest.spyOn(readClient, 'adtDiscovery')
+      .mockResolvedValueOnce([{ title: 'DDIC', collection: [
+        { href: `${tables}/validation`, acceptedContentTypes: ['application/vnd.sap.adt.tables.v2+xml'], templateLinks: [] },
+        { href: structures, acceptedContentTypes: ['text/html'], templateLinks: [{
+          rel: 'create', template: structures, type: 'application/vnd.sap.adt.structures.v2+xml'
+        }] }
+      ] }])
+      .mockResolvedValueOnce([{ title: 'DDIC', collection: [
+        { href: tables, acceptedContentTypes: ['application/vnd.sap.adt.tables.v1+xml'], templateLinks: [] },
+        { href: structures, acceptedContentTypes: ['application/vnd.sap.adt.structures.v2+xml'], templateLinks: [] }
+      ] }])
+      .mockResolvedValueOnce([{ title: 'DDIC', collection: [
+        { href: tables, acceptedContentTypes: ['application/vnd.sap.adt.tables.v2+xml'], templateLinks: [] },
+        { href: structures, acceptedContentTypes: ['text/html'], templateLinks: [] }
+      ] }]);
+    jest.spyOn(readClient, 'feeds').mockResolvedValue([]);
+    jest.spyOn(readClient, 'objectTypes').mockResolvedValue([]);
+    async function expectShellEvidence(tableStatus: string, tableReason: string, structureStatus: string, structureReason: string) {
+      const response = await server.executeToolRequest({ name: 'sapDoctor', arguments: {} });
+      expect(readInternalResult(response)).toMatchObject({ result: { compatibility: {
+        target: { basisRelease: Number(basis) }, writeWorkflowLiveVerified: false,
+        operations: expect.arrayContaining([
+          { operationId: 'repository.database-table.create', observations: [expect.objectContaining({
+            evidence: 'discovery-declared', route: 'adt-table-shell', status: tableStatus, reason: tableReason
+          })] },
+          { operationId: 'repository.ddic-structure.create', observations: [expect.objectContaining({
+            evidence: 'discovery-declared', route: 'adt-structure-shell', status: structureStatus, reason: structureReason
+          })] }
+        ])
+      } } });
+    }
+    try {
+      await expectShellEvidence('unknown', 'shell_collection_not_advertised', 'ok', 'shell_template_type_advertised');
+      await expectShellEvidence('unknown', 'shell_content_type_not_confirmed', 'ok', 'shell_content_type_advertised');
+      await expectShellEvidence('ok', 'shell_content_type_advertised', 'unknown', 'shell_content_type_not_advertised');
+      for (const [httpStatus, status, reason] of [
+        [401, 'unauthorized', 'shell_discovery_unauthorized'],
+        [403, 'forbidden', 'shell_discovery_forbidden'],
+        [404, 'error', 'shell_discovery_error'],
+        [406, 'not-acceptable', 'shell_discovery_not_acceptable'],
+        [415, 'not-acceptable', 'shell_discovery_not_acceptable'],
+        [504, 'error', 'shell_discovery_timeout']
+      ] as const) {
+        discovery.mockRejectedValueOnce(AdtErrorException.create(httpStatus, {}, '', 'Backend failure'));
+        await expectShellEvidence(status, reason, status, reason);
+      }
+      expect(discovery).toHaveBeenCalledTimes(9);
+    } finally {
+      await server.close();
+      process.env = previousEnvironment;
+    }
+  });
+
+  it('recovers the next 751 creation preview after a stateful request reports expiry', async () => {
+    const previousEnvironment = { ...process.env };
+    const server = configureServer('DEV', 'development', {
+      SAP_MCP_BASIS_RELEASE: '751', SAP_MCP_SESSION_RECOVERY: 'true'
+    });
+    const client = server['adtClient'];
+    const http = client.httpClient;
+    const backend = http as unknown as { httpclient: { request: (options: HttpClientOptions) => Promise<unknown> } };
+    const request = jest.spyOn(backend.httpclient, 'request').mockImplementation(async options => {
+      if (options.url.endsWith('/discovery')) {
+        return { status: 200, headers: { 'x-csrf-token': 'fixture' }, statusText: 'OK', body: '' };
+      }
+      return { status: 400, headers: { 'content-type': 'text/html' }, statusText: 'Bad Request',
+        body: '<html><body>Session timed out - please log in again</body></html>' };
+    });
+    const reconnect = jest.spyOn(client, 'reconnect');
+    try {
+      await expect(http.request('/sap/bc/adt/debugger/listeners', { method: 'POST' })).rejects.toThrow();
+      expect(server['sessionSupervisor']?.snapshot()).toMatchObject({ generation: 0, writeRecoveryPending: false });
+      await expect(http.request('/sap/bc/adt/programs/programs/zfixture/source/main', { method: 'PUT' })).rejects.toThrow();
+      expect(server['sessionSupervisor']?.snapshot()).toMatchObject({ generation: 0, writeRecoveryPending: true });
+      expect(reconnect).not.toHaveBeenCalled();
+
+      const dispatch = jest.spyOn(server as any, 'dispatchTool').mockImplementation(async () => {
+        expect(server['sessionSupervisor']?.snapshot()).toMatchObject({ generation: 1, writeRecoveryPending: false });
+        return { status: 'preview' };
+      });
+      const result = await server.executeToolRequest({ name: 'previewRepositoryObjectCreation', arguments: {} });
+      expect(result.isError).not.toBe(true);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(reconnect).toHaveBeenCalledTimes(1);
+      expect(request.mock.calls.filter(([options]) => options.method === 'PUT')).toHaveLength(1);
+    } finally {
+      await server.close();
+      process.env = previousEnvironment;
+    }
+  });
+
   it.each([751, 753, 757])('reaches the full BASIS %i workbench through focused', async basis => {
     const server = configureServer('DEV', 'focused') as any;
     jest.spyOn(server, 'resolveBasisRelease').mockResolvedValue(basis);

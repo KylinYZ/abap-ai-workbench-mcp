@@ -1,4 +1,5 @@
 import { AdtErrorException } from '../adt/index.js';
+import { DebugListenerRequestError } from '../adt/index.js';
 import { SessionSupervisor } from '../lib/SessionSupervisor.js';
 import { SafeAbapError } from '../safe/errors.js';
 import type { ADTClient } from '../adt/index.js';
@@ -65,6 +66,56 @@ describe('SessionSupervisor', () => {
 
     expect(attempts).toBe(1);
     expect(reconnect).not.toHaveBeenCalled();
+  });
+
+  test('does not consume a read-only SafeAbapError wrapping a listener-request failure', async () => {
+    const reconnect = jest.fn().mockResolvedValue(undefined);
+    const supervisor = new SessionSupervisor(fakeClient(reconnect));
+    const wrapped = new SafeAbapError('VALIDATION_FAILED', 'CTS_PREFLIGHT', 'preview failed');
+    Object.defineProperty(wrapped, 'cause', {
+      value: new DebugListenerRequestError('DEBUG_LISTENER_REQUEST', expired(400))
+    });
+    const operation = jest.fn(async () => { throw wrapped; });
+    await expect(supervisor.execute('searchObject', operation)).rejects.toBe(wrapped);
+    expect(operation).toHaveBeenCalledTimes(1);
+    expect(reconnect).not.toHaveBeenCalled();
+    expect(supervisor.snapshot().state).toBe('disconnected');
+  });
+
+  test('keeps an isolated sapDebug listener timeout outside stateful recovery', async () => {
+    const reconnect = jest.fn().mockResolvedValue(undefined);
+    const supervisor = new SessionSupervisor(fakeClient(reconnect), {
+      writeSessionRecovery: { canRecover: () => true }
+    });
+    const listenerError = new DebugListenerRequestError('DEBUG_LISTENER_REQUEST', expired(400));
+    const operation = jest.fn(async () => { throw listenerError; });
+    await expect(supervisor.execute('sapDebug', operation)).rejects.toBe(listenerError);
+    expect(operation).toHaveBeenCalledTimes(1);
+    expect(reconnect).not.toHaveBeenCalled();
+    expect(supervisor.snapshot().state).toBe('disconnected');
+  });
+
+  test('does not queue write recovery for an isolated listener request timeout', () => {
+    const supervisor = new SessionSupervisor(fakeClient(jest.fn()), {
+      writeSessionRecovery: { canRecover: () => true }
+    });
+    expect(supervisor.recordNonReplayableFailure(
+      new DebugListenerRequestError('DEBUG_LISTENER_REQUEST', expired(400))
+    )).toBe(false);
+    expect(supervisor.snapshot().writeRecoveryPending).toBe(false);
+  });
+
+  test('passes all sapDebug failures to delegated tool supervision', async () => {
+    const reconnect = jest.fn().mockResolvedValue(undefined);
+    const supervisor = new SessionSupervisor(fakeClient(reconnect), {
+      writeSessionRecovery: { canRecover: () => true }
+    });
+    let attempts = 0;
+    const operation = jest.fn(async () => { throw expired(400); });
+    await expect(supervisor.execute('sapDebug', operation)).rejects.toThrow('Session timed out');
+    expect(operation).toHaveBeenCalledTimes(1);
+    expect(reconnect).not.toHaveBeenCalled();
+    expect(supervisor.snapshot().state).toBe('disconnected');
   });
 
   test('explicit logout blocks automatic recovery', async () => {

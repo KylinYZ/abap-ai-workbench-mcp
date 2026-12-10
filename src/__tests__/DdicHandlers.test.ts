@@ -1,4 +1,5 @@
-import type { ADTClient } from '../adt/index.js';
+import { AdtErrorException, type ADTClient } from '../adt/index.js';
+import { TextElementsResourceUnavailableError } from '../adt/api/textelements.js';
 import { DdicHandlers } from '../handlers/DdicHandlers';
 
 describe('DdicHandlers raw ADT additions', () => {
@@ -41,9 +42,21 @@ describe('DdicHandlers raw ADT additions', () => {
     expect(client.setDomainProperties).toHaveBeenCalledWith('/domain', properties, metaData, 'lock-1', 'DEVK900001');
     expect(client.getDataElementProperties).toHaveBeenCalledWith('/data-element', 'inactive');
     expect(client.setDataElementProperties).toHaveBeenCalledWith('/data-element', properties, metaData, 'lock-2', 'DEVK900002');
-    expect(client.getTextElements).toHaveBeenCalledWith('/texts', 'symbols');
+    expect(client.getTextElements).toHaveBeenCalledWith('/texts', 'symbols', { strict: true });
     expect(client.setTextElements).toHaveBeenCalledWith('/texts', 'symbols', elements, 'lock-3', 'DEVK900003');
     for (const call of Object.values(client)) expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [new TextElementsResourceUnavailableError('ZPROG', ['symbols'], new Error('secret ADT body')), 'TEXT_ELEMENTS_RESOURCE_UNAVAILABLE'],
+    [AdtErrorException.create(404, {}, '', 'secret ADT body'), 'HTTP 404'],
+    [AdtErrorException.create(403, {}, '', 'secret ADT body'), 'HTTP 403']
+  ])('exposes bounded diagnostics from the read domain', async (error, diagnostic) => {
+    const readDomain = { getTextElements: jest.fn().mockRejectedValue(error) };
+    const handlers = new DdicHandlers({} as ADTClient, readDomain as unknown as ADTClient);
+    const result = handlers.handle('getTextElements', { url: '/texts' });
+    await expect(result).rejects.toThrow(diagnostic);
+    await expect(result).rejects.not.toThrow('secret ADT body');
   });
 
   it('sanitizes raw ADT errors instead of exposing headers or credentials', async () => {

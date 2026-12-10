@@ -6,6 +6,7 @@ import type { ControlledCreationAdtClient } from './controlledCreationTools.js'
 import { assertTargetAbsent, assertTransportAvailable, assertValidation, repositoryName, requiredString } from './creationAdapterTools.js'
 import { creationPreviewRead } from './creationPreviewDiagnostic.js'
 import { readCreationPackageIdentity } from './creationPackageIdentity.js'
+import type { CompatibilityObservation } from '../../config/SapCompatibilityObservation.js'
 
 interface MessageInput { number: string; text: string }
 interface MessageClassPayload {
@@ -16,7 +17,11 @@ interface MessageClassPayload {
 export class MessageClassCreationAdapter implements RepositoryObjectCreationAdapter {
   readonly objectKind = 'MESSAGE_CLASS' as const
 
-  constructor(private readonly client: ControlledCreationAdtClient, private readonly policy: SafetyPolicy) {}
+  constructor(
+    private readonly client: ControlledCreationAdtClient,
+    private readonly policy: SafetyPolicy,
+    private readonly observeCompatibility?: (observation: CompatibilityObservation) => void
+  ) {}
 
   async prepare(request: Record<string, unknown>, context?: RepositoryCreationContext): Promise<PreparedRepositoryCreation> {
     const name = repositoryName(request, 'name', 20)
@@ -33,7 +38,9 @@ export class MessageClassCreationAdapter implements RepositoryObjectCreationAdap
     assertTargetAbsent(targetMatches, name, 'MSAG/N')
     const packageObject = packageMatches.find(item => item['adtcore:name'].toUpperCase() === packageName && item['adtcore:type'].toUpperCase() === 'DEVC/K')
     if (!packageObject) throw new Error(`Package ${packageName} was not found.`)
-    const packageMetadata = await readCreationPackageIdentity(this.client, packageName, this.policy.sapUser, context?.basisRelease)
+    const packageMetadata = await readCreationPackageIdentity(
+      this.client, packageName, this.policy.sapUser, context?.basisRelease, this.observeCompatibility
+    )
     const language = packageMetadata.language || packageMetadata.masterLanguage
     const masterLanguage = packageMetadata.masterLanguage || language
     const responsible = packageMetadata.responsible || this.policy.sapUser

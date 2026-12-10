@@ -4,9 +4,19 @@ import { encodeEntity, fullParse, xmlArray } from '../utilities'
 import { activate, type ActivationResult } from './activate'
 import type { ValidationResult } from './objectcreator'
 import { requireCanonicalCreationLocation } from './creationLocation'
+import type { AdtDiscoveryResult } from './discovery'
 
 export const STRUCTURE_COLLECTION_PATH = '/sap/bc/adt/ddic/structures'
 export const STRUCTURE_VALIDATION_PATH = '/sap/bc/adt/ddic/structures/validation'
+
+export function selectControlledStructureContentType(collection?: AdtDiscoveryResult['collection'][number]): string | undefined {
+  const accepted = collection?.acceptedContentTypes || []
+  const acceptedContentType = accepted.find(type => !/^text\/html(?:\s*;|$)/i.test(type))
+  if (acceptedContentType) return acceptedContentType
+  const links = collection?.templateLinks || []
+  const exact = links.find(link => link.type && String(link.template || '').toLowerCase().includes('/ddic/structures'))
+  return exact?.type || links.find(link => link.type)?.type
+}
 
 export interface ControlledStructureShellInput {
   name: string

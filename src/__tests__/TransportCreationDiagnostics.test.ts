@@ -2,7 +2,7 @@ import { SafetyPolicy } from '../safe/SafetyPolicy';
 import { TransportCreationPlanStore } from '../safe/TransportCreationPlanStore';
 import { TransportCreationWorkflow } from '../safe/TransportCreationWorkflow';
 
-function harness() {
+function harness(basisRelease?: number) {
   const policy = new SafetyPolicy({
     sapUrl: 'https://dev.example.test', sapClient: '100', sapUser: 'DEVUSER', systemRole: 'DEV',
     allowedHosts: 'dev.example.test', allowedClients: '100', allowedNamespaces: 'Z',
@@ -10,12 +10,15 @@ function harness() {
   });
   const client = {
     transportInfo: jest.fn().mockResolvedValue({}),
+    runQuery: jest.fn().mockResolvedValue({ values: [{ DEVCLASS: 'ZPKG', PDEVCLASS: 'ZDEV' }] }),
     createTransport: jest.fn().mockResolvedValue('DEVK900001'),
-    transportDetails: jest.fn().mockResolvedValue({ 'tm:number': 'DEVK900001' })
+    transportDetails: jest.fn().mockResolvedValue({
+      'tm:number': 'DEVK900001', 'tm:owner': 'DEVUSER', 'tm:desc': 'Test request', 'tm:status': 'D', tasks: []
+    })
   };
   const audit = { append: jest.fn().mockResolvedValue(undefined) };
   const plans = new TransportCreationPlanStore(60_000, () => 1000, () => 'tc-1');
-  const workflow = new TransportCreationWorkflow(client as never, policy, plans, audit);
+  const workflow = new TransportCreationWorkflow(client as never, policy, plans, audit, async () => basisRelease);
   return { workflow, client, audit };
 }
 
@@ -48,11 +51,128 @@ describe('TransportCreation diagnostics', () => {
     await test.workflow.preview({ requestText: 'Test request', devClass: 'ZPKG' });
     const error = await test.workflow.apply('tc-1').catch(value => value);
     expect(error).toMatchObject({ code: 'UNKNOWN_OUTCOME', stage: 'EXECUTE', details: {
-      diagnostic: { category: 'TIMEOUT', endpoint: '/sap/bc/adt/cts/transportrequests' }
+      diagnostic: { category: 'TIMEOUT', endpoint: '/sap/bc/adt/cts/transports' }
     } });
     expect(test.workflow.status('tc-1').status).toBe('UNKNOWN_OUTCOME');
     expect(test.client.createTransport).toHaveBeenCalledTimes(1);
     const serialized = JSON.stringify(error.toResponse());
     for (const excluded of ['SECRET', 'TOKEN', 'private', 'RAW_SOURCE']) expect(serialized).not.toContain(excluded);
+  });
+
+  it('succeeds high-release creation with one complete read-back', async () => {
+    const test = harness();
+    await test.workflow.preview({ requestText: 'Test request', devClass: 'ZPKG' });
+    await expect(test.workflow.apply('tc-1')).resolves.toMatchObject({ plan: {
+      status: 'SUCCEEDED', result: {
+        transportNumber: 'DEVK900001', owner: 'DEVUSER', description: 'Test request', status: 'D'
+      }
+    } });
+    expect(test.client.createTransport).toHaveBeenCalledTimes(1);
+    expect(test.client.transportDetails).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    Object.assign(new Error('No URI-Mapping defined for URI /sap/bc/adt/cts/transportchecks'), { status: 400 })
+  ])('uses verified package and layer only for an unavailable 751 preflight %#', async error => {
+    const test = harness(751);
+    test.client.transportInfo.mockRejectedValueOnce(error);
+    const result = await test.workflow.preview({ requestText: 'Test request', devClass: 'ZPKG', transportLayer: 'ZDEV' });
+    expect(result.compatibilityPreflight).toEqual({ channel: 'TDEVC', transportLayer: 'ZDEV', sapRouteCheck: 'DEFERRED_TO_CREATE' });
+    expect(test.client.runQuery).toHaveBeenCalledWith("SELECT devclass, pdevclass FROM tdevc WHERE devclass = 'ZPKG'", 2, false);
+    expect(test.client.createTransport).not.toHaveBeenCalled();
+    await expect(test.workflow.apply('tc-1')).resolves.toMatchObject({ plan: { status: 'SUCCEEDED' } });
+    expect(test.client.createTransport).toHaveBeenCalledTimes(1);
+    expect(test.client.transportDetails).toHaveBeenCalledWith('DEVK900001');
+  });
+
+  it('rechecks the frozen TDEVC layer before apply and refuses drift', async () => {
+    const test = harness(751);
+    test.client.transportInfo.mockRejectedValueOnce(new Error('No URI-Mapping defined for URI /sap/bc/adt/cts/transportchecks'));
+    const result = await test.workflow.preview({ requestText: 'Test request', devClass: 'ZPKG', transportLayer: 'ZDEV' });
+    expect(result.compatibilityPreflight).toEqual({ channel: 'TDEVC', transportLayer: 'ZDEV', sapRouteCheck: 'DEFERRED_TO_CREATE' });
+    test.client.runQuery.mockResolvedValueOnce({ values: [{ DEVCLASS: 'ZPKG', PDEVCLASS: 'ZOTHER' }] });
+    await expect(test.workflow.apply('tc-1')).rejects.toMatchObject({
+      code: 'STATE_DRIFT', stage: 'CTS_PREFLIGHT'
+    });
+    expect(test.client.createTransport).not.toHaveBeenCalled();
+    expect(test.workflow.status('tc-1').status).toBe('FAILED');
+  });
+
+  it('freezes the observed layer without caller input and rechecks it before apply', async () => {
+    const test = harness(751);
+    test.client.transportInfo.mockRejectedValueOnce(new Error('No URI-Mapping defined for URI /sap/bc/adt/cts/transportchecks'));
+    const result = await test.workflow.preview({ requestText: 'Test request', devClass: 'ZPKG' });
+    expect(result.compatibilityPreflight).toEqual({ channel: 'TDEVC', transportLayer: 'ZDEV', sapRouteCheck: 'DEFERRED_TO_CREATE' });
+    expect(test.client.runQuery).toHaveBeenCalledTimes(1);
+    test.client.runQuery.mockClear();
+    await expect(test.workflow.apply('tc-1')).resolves.toMatchObject({ plan: { status: 'SUCCEEDED' } });
+    expect(test.client.runQuery).toHaveBeenCalledTimes(1);
+    expect(test.client.createTransport).toHaveBeenCalledWith(
+      '/sap/bc/adt/packages/zpkg', 'Test request', 'ZPKG', undefined
+    );
+  });
+
+  it('rejects apply when the observed layer drifts from the fallback baseline', async () => {
+    const test = harness(751);
+    test.client.transportInfo.mockRejectedValueOnce(new Error('No URI-Mapping defined for URI /sap/bc/adt/cts/transportchecks'));
+    await test.workflow.preview({ requestText: 'Test request', devClass: 'ZPKG' });
+    test.client.runQuery.mockResolvedValueOnce({ values: [{ DEVCLASS: 'ZPKG', PDEVCLASS: 'ZOTHER' }] });
+    await expect(test.workflow.apply('tc-1')).rejects.toMatchObject({
+      code: 'STATE_DRIFT', stage: 'CTS_PREFLIGHT'
+    });
+    expect(test.client.createTransport).not.toHaveBeenCalled();
+    expect(test.workflow.status('tc-1').status).toBe('FAILED');
+    await expect(test.workflow.apply('tc-1')).rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
+    expect(test.client.createTransport).not.toHaveBeenCalled();
+  });
+
+  it('keeps a normal ADT explicit layer out of TDEVC compatibility checks', async () => {
+    const test = harness(751);
+    await test.workflow.preview({ requestText: 'Test request', devClass: 'ZPKG', transportLayer: 'ZDEV' });
+    expect(test.client.runQuery).not.toHaveBeenCalled();
+    await expect(test.workflow.apply('tc-1')).resolves.toMatchObject({ plan: { status: 'SUCCEEDED' } });
+    expect(test.client.runQuery).not.toHaveBeenCalled();
+    expect(test.client.createTransport).toHaveBeenCalledWith(
+      '/sap/bc/adt/packages/zpkg', 'Test request', 'ZPKG', 'ZDEV'
+    );
+  });
+
+  it.each([
+    Object.assign(new Error('Not found'), { status: 404 }),
+    Object.assign(new Error('Not found'), { status: 400 })
+  ])('hard-rejects ordinary 404 or HTTP errors without URI mapping evidence %#', async error => {
+    const test = harness(751);
+    test.client.transportInfo.mockRejectedValueOnce(error);
+    await expect(test.workflow.preview({ requestText: 'Test request', devClass: 'ZPKG' }))
+      .rejects.toMatchObject({ stage: 'CTS_PREFLIGHT', details: { diagnostic: {
+        category: 'HTTP_ERROR', httpStatus: error.status, compatibilityFallback: 'UNPROVEN_FOR_THIS_WORKFLOW'
+      } } });
+    expect(test.client.runQuery).not.toHaveBeenCalled();
+    expect(test.client.createTransport).not.toHaveBeenCalled();
+    expect(() => test.workflow.status('tc-1')).toThrow();
+  });
+
+  it.each([[751, 401], [751, 403], [751, 400], [816, 404]])('does not fall back for BASIS %s and HTTP %s', async (basisRelease, status) => {
+    const test = harness(basisRelease);
+    test.client.transportInfo.mockRejectedValueOnce(Object.assign(new Error('CTS request rejected'), { status }));
+    await expect(test.workflow.preview({ requestText: 'Test request', devClass: 'ZPKG' }))
+      .rejects.toMatchObject({ stage: 'CTS_PREFLIGHT' });
+    expect(test.client.runQuery).not.toHaveBeenCalled();
+    expect(test.client.createTransport).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [],
+    [{ DEVCLASS: 'ZOTHER', PDEVCLASS: 'ZDEV' }],
+    [{ DEVCLASS: 'ZPKG', PDEVCLASS: '' }],
+    [{ DEVCLASS: 'ZPKG', PDEVCLASS: 'ZOTHER' }],
+    [{ DEVCLASS: 'ZPKG', PDEVCLASS: 'ZDEV' }, { DEVCLASS: 'ZPKG', PDEVCLASS: 'ZDEV' }]
+  ].map(rows => [rows]))('requires one exact package with the requested transport layer %#', async rows => {
+    const test = harness(751);
+    test.client.transportInfo.mockRejectedValueOnce(new Error('No URI-Mapping defined for URI /sap/bc/adt/cts/transportchecks'));
+    test.client.runQuery.mockResolvedValueOnce({ values: rows });
+    await expect(test.workflow.preview({ requestText: 'Test request', devClass: 'ZPKG', transportLayer: 'ZDEV' }))
+      .rejects.toMatchObject({ details: { diagnostic: { category: 'PACKAGE_TRANSPORT_LAYER_UNPROVEN' } } });
+    expect(test.client.createTransport).not.toHaveBeenCalled();
+    expect(() => test.workflow.status('tc-1')).toThrow();
   });
 });

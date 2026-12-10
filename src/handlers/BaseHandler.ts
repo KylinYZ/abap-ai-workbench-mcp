@@ -54,7 +54,9 @@ export abstract class BaseHandler {
     };
   }
 
-  protected async executeClientCall(action: string, operation: () => Promise<unknown>): Promise<Record<string, unknown>> {
+  protected async executeClientCall(
+    action: string, operation: () => Promise<unknown>, safeDetail?: (error: unknown) => string | undefined
+  ): Promise<Record<string, unknown>> {
     const startTime = performance.now();
     try {
       const result = await operation();
@@ -69,7 +71,8 @@ export abstract class BaseHandler {
       this.trackRequest(startTime, false);
       if (isSessionExpiredError(error)) throw error;
       // Raw ADT errors can contain headers or target details; expose neither.
-      throw new McpError(ErrorCode.InternalError, `${action} failed.`);
+      const detail = safeDetail?.(error);
+      throw new McpError(ErrorCode.InternalError, detail ? `${action} failed. ${detail}` : `${action} failed.`);
     }
   }
 

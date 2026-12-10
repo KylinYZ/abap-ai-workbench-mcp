@@ -42,6 +42,106 @@ function plan(prepared: PreparedRepositoryCreation): RepositoryCreationPlan {
 }
 
 describe('controlled repository creation adapters', () => {
+  it('keeps table shell collection 404 separated from validation-only preview', async () => {
+    const client = tableClient()
+    client.validateControlledTableShell.mockRejectedValue(
+      Object.assign(new Error('validation request failed'), { response: { status: 404 } })
+    )
+    const adapter = new DatabaseTableCreationAdapter(client, policy)
+    await expect(adapter.prepare({
+      name: 'ZZIF_MCP_TEST', description: 'Test table', packageName: 'Z001', transportRequest: 'S4HK900009',
+      fields: [{ name: 'CLIENT', key: true, type: 'CLNT' }]
+    })).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+      stage: 'OBJECT_VALIDATION',
+      details: { diagnostic: {
+        stage: 'OBJECT_VALIDATION',
+        endpoint: '/sap/bc/adt/ddic/tables/validation',
+        category: 'HTTP_ERROR',
+        httpStatus: 404
+      } }
+    })
+    expect(client.createControlledTableShell).not.toHaveBeenCalled()
+    expect(client.validateControlledTableShell).toHaveBeenCalledWith(
+      expect.not.objectContaining({ transportRequest: expect.anything(), packageName: expect.anything() })
+    )
+    expect(JSON.stringify(client.validateControlledTableShell.mock.calls[0]?.[0])).not.toContain('/sap/bc/adt/ddic/tables/')
+  })
+
+  it.each([406, 415])('reports table validation HTTP %s as a fixed preview diagnostic', async status => {
+    const client = tableClient()
+    client.validateControlledTableShell.mockRejectedValue(
+      Object.assign(new Error(`validation request failed with status ${status}`), { response: { status } })
+    )
+    const adapter = new DatabaseTableCreationAdapter(client, policy)
+    const error = await adapter.prepare({
+      name: 'ZZIF_MCP_TEST', description: 'Test table', packageName: 'Z001', transportRequest: 'S4HK900009',
+      fields: [{ name: 'CLIENT', key: true, type: 'CLNT' }]
+    }).catch(failure => failure)
+    expect(error).toMatchObject({
+      code: 'VALIDATION_FAILED',
+      stage: 'OBJECT_VALIDATION',
+      details: { diagnostic: {
+        stage: 'OBJECT_VALIDATION',
+        endpoint: '/sap/bc/adt/ddic/tables/validation',
+        category: 'HTTP_ERROR',
+        httpStatus: status
+      } }
+    })
+    expect(JSON.stringify(error.toResponse())).not.toContain('/sap/bc/adt/ddic/tables/validation failed')
+    expect(client.createControlledTableShell).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [401, 'AUTHORIZATION_DENIED'],
+    [403, 'AUTHORIZATION_DENIED'],
+    [404, 'HTTP_ERROR'],
+    [406, 'HTTP_ERROR'],
+    [415, 'HTTP_ERROR']
+  ])('reports table package metadata HTTP %s with category %s', async (status, category) => {
+    const client = tableClient()
+    client.readControlledPackage.mockRejectedValue(
+      Object.assign(new Error('package metadata request failed'), { response: { status } })
+    )
+    const adapter = new DatabaseTableCreationAdapter(client, policy)
+    const error = await adapter.prepare({
+      name: 'ZZIF_MCP_TEST', description: 'Test table', packageName: 'Z001', transportRequest: 'S4HK900009',
+      fields: [{ name: 'CLIENT', key: true, type: 'CLNT' }]
+    }).catch(failure => failure)
+    expect(error).toMatchObject({
+      code: 'VALIDATION_FAILED',
+      stage: 'PACKAGE_METADATA',
+      details: { diagnostic: {
+        stage: 'PACKAGE_METADATA',
+        endpoint: '/sap/bc/adt/packages/z001',
+        category,
+        httpStatus: status
+      } }
+    })
+    expect(client.createControlledTableShell).not.toHaveBeenCalled()
+  })
+
+  it('reports a table validation timeout as TIMEOUT without a write or retry', async () => {
+    const client = tableClient()
+    const timeout = Object.assign(new Error('request aborted'), { code: 'ETIMEDOUT' })
+    client.validateControlledTableShell.mockRejectedValue(timeout)
+    const adapter = new DatabaseTableCreationAdapter(client, policy)
+    await expect(adapter.prepare({
+      name: 'ZZIF_MCP_TEST', description: 'Test table', packageName: 'Z001', transportRequest: 'S4HK900009',
+      fields: [{ name: 'CLIENT', key: true, type: 'CLNT' }]
+    })).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+      stage: 'OBJECT_VALIDATION',
+      details: { diagnostic: {
+        stage: 'OBJECT_VALIDATION',
+        endpoint: '/sap/bc/adt/ddic/tables/validation',
+        category: 'TIMEOUT'
+      } }
+    })
+    expect(client.createControlledTableShell).toHaveBeenCalledTimes(0)
+    expect(client.validateControlledTableShell).toHaveBeenCalledTimes(1)
+  })
+
   it.each([
     ['OBJECT_SEARCH', 'searchObject', '/sap/bc/adt/repository/informationsystem/search'],
     ['PACKAGE_METADATA', 'readControlledPackage', '/sap/bc/adt/packages/z001'],

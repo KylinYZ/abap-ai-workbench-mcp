@@ -1,3 +1,5 @@
+import { backendDiagnostic } from '../safe/PreviewDiagnostics.js';
+
 type CapabilityStatus = 'CONFIRMED' | 'UNAVAILABLE' | 'FAILED';
 
 interface SystemInspectionClient {
@@ -48,7 +50,8 @@ export class SystemInspector {
   constructor(
     private readonly client: SystemInspectionClient,
     private readonly configuredTarget: ConfiguredTargetIdentity,
-    private readonly parallelReads = false
+    private readonly parallelReads = false,
+    private readonly onDiscovery?: (capability: CapabilityCapture) => void
   ) {}
 
   async inspect(): Promise<SystemInspectionResult> {
@@ -74,6 +77,7 @@ export class SystemInspector {
     );
     const [discovery, [feeds, objectTypes]] = await readPair(readDiscovery,
       () => readPair(readFeeds, readObjectTypes, this.parallelReads), this.parallelReads);
+    this.onDiscovery?.(discovery);
 
     const capabilities = {
       adtDiscovery: discovery.result,
@@ -105,21 +109,19 @@ async function captureCapability(
 
 function boundedFailure(error: unknown): CapabilityFailure {
   const record = recordValue(error);
-  const response = recordValue(record?.response);
-  const statusValue = response?.status;
-  const httpStatus = typeof statusValue === 'number' && Number.isInteger(statusValue) ? statusValue : undefined;
+  const { category, httpStatus } = backendDiagnostic(error);
   const code = String(record?.code || '').toUpperCase();
 
-  if (httpStatus === 404 || httpStatus === 405 || httpStatus === 501) {
-    return { status: 'UNAVAILABLE', reasonCategory: 'NOT_SUPPORTED', summary: 'SAP did not expose this capability.', httpStatus };
-  }
   if (httpStatus === 401) {
     return { status: 'FAILED', reasonCategory: 'AUTHENTICATION', summary: 'SAP rejected authentication.', httpStatus };
   }
-  if (httpStatus === 403) {
+  if (category === 'AUTHORIZATION_DENIED') {
     return { status: 'FAILED', reasonCategory: 'AUTHORIZATION', summary: 'SAP rejected authorization.', httpStatus };
   }
-  if (code.includes('TIMEOUT') || code === 'ETIMEDOUT' || code === 'ECONNABORTED') {
+  if (httpStatus === 404 || httpStatus === 405 || httpStatus === 501) {
+    return { status: 'UNAVAILABLE', reasonCategory: 'NOT_SUPPORTED', summary: 'SAP did not expose this capability.', httpStatus };
+  }
+  if (category === 'TIMEOUT' || code.includes('TIMEOUT')) {
     return { status: 'FAILED', reasonCategory: 'TIMEOUT', summary: 'The SAP capability probe timed out.' };
   }
   if (code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EAI_AGAIN') {

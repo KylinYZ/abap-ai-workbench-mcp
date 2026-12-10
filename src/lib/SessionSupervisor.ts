@@ -1,5 +1,6 @@
 import type { ADTClient, SessionEvent } from '../adt/index.js';
 import { isSessionExpiredError } from '../adt/index.js';
+import { DebugListenerRequestError } from '../adt/index.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { toolOperationClass } from '../config/ToolOperationPolicy.js';
 import { SafeAbapError } from '../safe/errors.js';
@@ -55,6 +56,9 @@ export class SessionSupervisor {
   private pendingWriteRecoveryGeneration?: number;
   private readonly writeSessionRecovery?: SessionSupervisorOptions['writeSessionRecovery'];
 
+  /** Focused delegation wrappers whose SAP traffic is owned by inner supervised tools. */
+  private static readonly SESSION_DELEGATION_TOOLS = new Set(['sapDebug']);
+
   constructor(
     private readonly client: ADTClient,
     options: SessionSupervisorOptions = {}
@@ -84,10 +88,11 @@ export class SessionSupervisor {
       }
     }
 
-    if (operationClass && operationClass !== 'local') this.assertLoginAllowed();
+    const isSessionIsolatedTool = SessionSupervisor.SESSION_DELEGATION_TOOLS.has(toolName);
+    if (operationClass && operationClass !== 'local' && !isSessionIsolatedTool) this.assertLoginAllowed();
 
     // A new SAP operation must not enter a session while recovery is replacing it.
-    if (operationClass !== 'local' && this.writeRecoveryPromise) {
+    if (operationClass !== 'local' && !isSessionIsolatedTool && this.writeRecoveryPromise) {
       await this.writeRecoveryPromise;
       this.assertLoginAllowed();
     }
@@ -95,13 +100,16 @@ export class SessionSupervisor {
     const observedGeneration = this.generation;
     try {
       const result = await this.runOperation(toolName, operation);
-      if (operationClass && operationClass !== 'local' && this.client.loggedin) this.markConnected();
+      if (operationClass && operationClass !== 'local' && !isSessionIsolatedTool && this.client.loggedin) this.markConnected();
       return result;
     } catch (error) {
-      if (!isSessionExpiredError(error)) throw error;
-      this.markSessionFailure(error);
+      const isWrappedSafeError = operationClass === 'read-only' && error instanceof SafeAbapError;
+      const sessionError = isWrappedSafeError ? error.cause : error;
+      if (!this.ownsSessionFailure(toolName, sessionError) || !isSessionExpiredError(sessionError)) throw error;
+      this.markSessionFailure(sessionError);
 
-      if (operationClass === 'read-only' && this.enabled && !this.explicitlyLoggedOut) {
+      if (operationClass === 'read-only' && this.enabled && !this.explicitlyLoggedOut
+        && (this.writeSessionRecovery?.canRecover() ?? true)) {
         await this.reconnectIfNeeded(observedGeneration);
         this.assertLoginAllowed();
         const result = await this.runOperation(toolName, operation);
@@ -120,13 +128,27 @@ export class SessionSupervisor {
     }
   }
 
+  /** The focused sapDebug entry delegates SAP traffic to supervised inner tools.
+   * Listener request failures are endpoint-specific and must never classify the
+   * stateful session as expired.
+   */
+  private ownsSessionFailure(toolName: string, error: unknown): boolean {
+    if (SessionSupervisor.SESSION_DELEGATION_TOOLS.has(toolName)) return false;
+    return !SessionSupervisor.isListenerRequestFailure(error);
+  }
+
+  private static isListenerRequestFailure(error: unknown): boolean {
+    return error instanceof DebugListenerRequestError && error.stage === 'DEBUG_LISTENER_REQUEST';
+  }
+
   /** Record the original ADT failure before a workflow sanitizes or wraps it.
    * Only the existing ADT authentication/CSRF/explicit timeout classifier is trusted.
    * Ordinary 400s and workflow error messages cannot establish session expiry.
    * This method retains only a generation number and a fixed diagnostic code.
    */
   recordNonReplayableFailure(error: unknown): boolean {
-    if (!this.enabled || !this.writeRecoveryApplies() || this.explicitlyLoggedOut || !isSessionExpiredError(error)) return false;
+    if (!this.enabled || !this.writeRecoveryApplies() || this.explicitlyLoggedOut ||
+        SessionSupervisor.isListenerRequestFailure(error) || !isSessionExpiredError(error)) return false;
     this.pendingWriteRecoveryGeneration = this.generation;
     this.markSessionFailure(error);
     return true;

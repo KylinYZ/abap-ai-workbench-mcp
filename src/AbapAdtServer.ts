@@ -1,5 +1,5 @@
 import { config } from 'dotenv';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { AsyncLocalStorage } from 'async_hooks';
 // 0.9.0：协议栈迁移到官方 v2 双栈包（2026-07-28 modern + 2025 legacy）；0.9.1：能力收编批次；0.9.2：analysis.lint 与 rfc.helper-bridge 晋级 64/71 + 受控导入三件套；0.10.0：S/4 低版本适配（BASIS 7.50/7.51 版本能力协商 + RFC 读表 72 字符兼容，见 CHANGELOG）；0.10.1：工具响应 JSON 格式化开关 SAP_MCP_JSON_PRETTY + tableContents/runQuery rowNumber 客户端裁剪（datapreview 服务端 +1 口径）。
 // 低层 Server 保留自管工具目录模式；stdio 传输生命周期由 serveStdio 拥有。
@@ -7,7 +7,11 @@ import { Server, inputRequired } from "@modelcontextprotocol/server";
 import { McpError, ErrorCode } from "./lib/McpErrorCompat.js";
 import { attachInternalResult, isEmitStructuredContentEnabled, readInternalResult, serializeJsonText } from "./lib/jsonResponse.js";
 import { createMrtrElicitPort, ConfirmationRequiredError } from "./lib/MrtrElicitation.js";
-import { ADTClient, createImportObjectShell, createReportJobClient, runUnitTest, session_types } from "./adt/index.js";
+import { ADTClient, createImportObjectShell, createReportJobClient, runUnitTest, selectCdsCreationCompatibility,
+  selectControlledStructureContentType, session_types, STRUCTURE_COLLECTION_PATH, TABLE_V2_MEDIA_TYPE,
+  type AdtDiscoveryResult } from "./adt/index.js";
+import type { CompatibilityObservation } from './config/SapCompatibilityObservation.js';
+import { SapCompatibilityReportStore } from './config/SapCompatibilityReport.js';
 import path from 'path';
 import { AuthHandlers, LogoutError } from './handlers/AuthHandlers.js';
 import { TransportHandlers } from './handlers/TransportHandlers.js';
@@ -234,6 +238,76 @@ if (!systemWorker && !multiSystemFile) {
   }
 }
 
+const SERVER_VERSION = '0.13.0';
+
+function describeCdsDiscovery(
+  discovery: unknown,
+  failure: { reasonCategory?: string; httpStatus?: number } | undefined,
+  basisRelease: number | undefined
+): CompatibilityObservation {
+  const protocol = selectCdsCreationCompatibility(basisRelease, '');
+  const evidence = { operationId: 'repository.cds.create', ruleVersion: protocol.ruleVersion,
+    evidence: 'discovery-declared', route: protocol.route } as const;
+  if (failure) {
+    const status = failure.reasonCategory === 'AUTHENTICATION' ? 'unauthorized'
+      : failure.reasonCategory === 'AUTHORIZATION' ? 'forbidden'
+      : failure.httpStatus === 406 ? 'not-acceptable' : 'error';
+    return { ...evidence, status, reason: `cds_discovery_${status.replace('-', '_')}` };
+  }
+  const collection = Array.isArray(discovery)
+    ? (discovery as AdtDiscoveryResult[]).flatMap(workspace => workspace.collection ?? [])
+      .find(item => item.href === '/sap/bc/adt/ddic/ddl/sources')
+    : undefined;
+  if (!collection) return { ...evidence, status: 'unknown', reason: 'cds_collection_not_advertised' };
+  if (!collection.acceptedContentTypes?.length) {
+    return { ...evidence, status: 'unknown', reason: 'cds_content_type_not_advertised' };
+  }
+  const advertised = collection.acceptedContentTypes.some(type =>
+    type.trim().toLowerCase() === protocol.postContentType);
+  return advertised
+    ? { ...evidence, status: 'ok', reason: 'cds_content_type_advertised' }
+    : { ...evidence, status: 'unknown', reason: 'cds_content_type_not_confirmed' };
+}
+
+const DDIC_SHELL_COLLECTIONS = [
+  { operationId: 'repository.database-table.create', route: 'adt-table-shell', path: '/sap/bc/adt/ddic/tables' },
+  { operationId: 'repository.ddic-structure.create', route: 'adt-structure-shell', path: STRUCTURE_COLLECTION_PATH }
+] as const;
+
+function describeDdicShellDiscovery(
+  discovery: unknown,
+  failure?: { reasonCategory?: string; httpStatus?: number }
+): CompatibilityObservation[] {
+  const collections = Array.isArray(discovery)
+    ? (discovery as AdtDiscoveryResult[]).flatMap(workspace => workspace.collection ?? []) : [];
+  return DDIC_SHELL_COLLECTIONS.map(({ operationId, route, path }) => {
+    const evidence = { operationId, route, ruleVersion: 1, evidence: 'discovery-declared' } as const;
+    if (failure) {
+      if (failure.reasonCategory === 'AUTHENTICATION')
+        return { ...evidence, status: 'unauthorized', reason: 'shell_discovery_unauthorized' };
+      if (failure.reasonCategory === 'AUTHORIZATION')
+        return { ...evidence, status: 'forbidden', reason: 'shell_discovery_forbidden' };
+      if (failure.httpStatus === 406 || failure.httpStatus === 415)
+        return { ...evidence, status: 'not-acceptable', reason: 'shell_discovery_not_acceptable' };
+      return { ...evidence, status: 'error', reason: failure.reasonCategory === 'TIMEOUT'
+        ? 'shell_discovery_timeout' : 'shell_discovery_error' };
+    }
+    const collection = collections.find(item => item.href === path);
+    if (!collection) return { ...evidence, status: 'unknown', reason: 'shell_collection_not_advertised' };
+    if (route === 'adt-table-shell') {
+      const accepted = collection.acceptedContentTypes ?? [];
+      if (!accepted.length) return { ...evidence, status: 'unknown', reason: 'shell_content_type_not_advertised' };
+      return accepted.some(type => type.trim().toLowerCase() === TABLE_V2_MEDIA_TYPE)
+        ? { ...evidence, status: 'ok', reason: 'shell_content_type_advertised' }
+        : { ...evidence, status: 'unknown', reason: 'shell_content_type_not_confirmed' };
+    }
+    const selected = selectControlledStructureContentType(collection);
+    if (!selected) return { ...evidence, status: 'unknown', reason: 'shell_content_type_not_advertised' };
+    return { ...evidence, status: 'ok', reason: collection.acceptedContentTypes?.includes(selected)
+      ? 'shell_content_type_advertised' : 'shell_template_type_advertised' };
+  });
+}
+
 function lazy<T>(create: () => T): () => T {
   let value: T | undefined;
   return () => value ??= create();
@@ -245,6 +319,8 @@ export class AbapAdtServer extends Server {
   private readSessionSupervisor?: SessionSupervisor;
   private readonly readCalls = new Singleflight();
   private readonly cacheIdentity: string;
+  private readonly compatibilityFingerprint: string;
+  private readonly compatibilityObservations = new SapCompatibilityReportStore();
   private readonly closeResources: Array<() => void | Promise<void>> = [];
   private safetyPolicy: SafetyPolicy;
   private readonly guardrails: RuntimeGuardrailValues;
@@ -346,7 +422,7 @@ export class AbapAdtServer extends Server {
     super(
       {
         name: "abap-ai-workbench-mcp",
-        version: "0.13.0",
+        version: SERVER_VERSION,
       },
       {
         capabilities: {
@@ -387,6 +463,7 @@ export class AbapAdtServer extends Server {
     if (!/^\d{3}$/.test(sapClient)) throw new Error('SAP_CLIENT must be a three-digit SAP client.');
     const sapLanguage = process.env.SAP_LANGUAGE?.trim() || 'ZH';
     this.cacheIdentity = JSON.stringify([sapUrl, sapClient, sapUser, sapLanguage]);
+    this.compatibilityFingerprint = createHash('sha256').update(this.cacheIdentity).digest('hex');
     this.basisReleaseCache = new BasisReleaseCache({ url: sapUrl, client: sapClient, user: sapUser });
     if (resolveConfiguredBasisRelease(process.env.SAP_MCP_BASIS_RELEASE) === undefined) {
       const cached = this.basisReleaseCache.read();
@@ -404,8 +481,12 @@ export class AbapAdtServer extends Server {
         statelessLimiter: this.sessionResilience.statelessReads
           ? new StatelessConcurrencyLimiter(this.guardrails.maxReadConcurrentTools) : undefined,
         restrictToConfiguredTarget: systemWorker,
+        statefulRequestFailure: error => { this.sessionSupervisor?.recordNonReplayableFailure(error); },
         sessionEventCallback: event => {
           if (event.type === 'drop-session' || event.type === 'logout') this.objectLockHandlers?.clearOutstandingLocks();
+          if (event.type === 'drop-session' || event.type === 'logout' || event.type === 'reconnect') {
+            this.compatibilityObservations.clear();
+          }
           this.sessionSupervisor?.handleEvent(event);
         }
       }
@@ -478,7 +559,11 @@ export class AbapAdtServer extends Server {
         client: this.safetyPolicy.client,
         toolProfile: this.safetyPolicy.toolProfile,
         systemRole: this.safetyPolicy.systemRole
-      }, this.sessionResilience.statelessReads),
+      }, this.sessionResilience.statelessReads, ({ result, raw }) => {
+        const failure = result.status === 'CONFIRMED' ? undefined : result;
+        this.observeCompatibility(describeCdsDiscovery(raw, failure, this.effectiveBasisRelease()));
+        for (const observation of describeDdicShellDiscovery(raw, failure)) this.observeCompatibility(observation);
+      }),
       new AbapMemberSourceReader(readClient, readObjectResolver),
       new CompoundSourceReader(readClient, readObjectResolver, this.safetyPolicy, this.sessionResilience.statelessReads)
     );
@@ -779,7 +864,7 @@ export class AbapAdtServer extends Server {
     this.deferHandler('safeAdvancedHandlers', () => this.createSafeAdvancedHandlers(objectResolver, auditLogger));
     this.deferHandler('safeQualityHandlers', () => this.createSafeQualityHandlers(objectResolver, readClient, readObjectResolver, auditLogger));
     this.deferHandler('safeActivationHandlers', () => this.createSafeActivationHandlers(auditLogger));
-    this.deferHandler('safeTransportCreationHandlers', () => this.createSafeTransportHandlers(readClient, auditLogger));
+    this.deferHandler('safeTransportCreationHandlers', () => this.createSafeTransportHandlers(readClient, auditLogger, knownBasisRelease));
 
     this.focusedTaskHandlers = new FocusedTaskHandlers(
       // sap 委托链按"被委托工具"的操作分类选槽与域：委托只读工具（如
@@ -787,7 +872,8 @@ export class AbapAdtServer extends Server {
       // sap 自身外层豁免门（usesSapExecutionGate=false），不双重占槽。
       (toolName, argumentsValue) => this.dispatchDelegatedTool(toolName, argumentsValue),
       () => this.healthcheckResult(),
-      this.compactCatalog && this.safetyPolicy.systemRole === 'DEV'
+      this.compactCatalog && this.safetyPolicy.systemRole === 'DEV',
+      () => this.compatibilityReport()
     );
     this.registerAnalyticReadHandlers();
     this.toolCatalog = buildConfiguredToolCatalog({
@@ -927,13 +1013,17 @@ export class AbapAdtServer extends Server {
         new SapObjectTypeCreationAdapter(this.adtClient, this.safetyPolicy),
         new SapObjectNodeTypeCreationAdapter(this.adtClient, this.safetyPolicy),
         new ChangeDocumentObjectCreationAdapter(this.adtClient, this.safetyPolicy),
-        new DomainCreationAdapter(this.adtClient, this.safetyPolicy),
-        new DataElementCreationAdapter(this.adtClient, this.safetyPolicy),
-        new MessageClassCreationAdapter(this.adtClient, this.safetyPolicy),
+        new DomainCreationAdapter(this.adtClient, this.safetyPolicy, this.observeCompatibility),
+        new DataElementCreationAdapter(this.adtClient, this.safetyPolicy, this.observeCompatibility,
+          () => this.effectiveBasisRelease()),
+        new MessageClassCreationAdapter(this.adtClient, this.safetyPolicy, this.observeCompatibility),
         new SourceObjectCreationAdapter('ABAP_CLASS', this.adtClient, this.safetyPolicy),
         new SourceObjectCreationAdapter('ABAP_INTERFACE', this.adtClient, this.safetyPolicy),
         new SourceObjectCreationAdapter('PROGRAM_INCLUDE', this.adtClient, this.safetyPolicy),
-        new SourceObjectCreationAdapter('CDS_DATA_DEFINITION', this.adtClient, this.safetyPolicy),
+        new SourceObjectCreationAdapter('CDS_DATA_DEFINITION', this.adtClient, this.safetyPolicy, {
+          observe: this.observeCompatibility,
+          currentBasisRelease: () => this.effectiveBasisRelease()
+        }),
         new SourceObjectCreationAdapter('CDS_ACCESS_CONTROL', this.adtClient, this.safetyPolicy),
         new SourceObjectCreationAdapter('CDS_METADATA_EXTENSION', this.adtClient, this.safetyPolicy),
         new SourceObjectCreationAdapter('CDS_ANNOTATION_DEFINITION', this.adtClient, this.safetyPolicy),
@@ -1212,7 +1302,9 @@ export class AbapAdtServer extends Server {
 
   }
 
-  private createSafeTransportHandlers(readClient: ADTClient, auditLogger: AuditLogger): SafeTransportCreationHandlers {
+  private createSafeTransportHandlers(
+    readClient: ADTClient, auditLogger: AuditLogger, knownBasisRelease: () => Promise<number | undefined>
+  ): SafeTransportCreationHandlers {
     // 受控传输请求创建工作流（cts.create-request 专属动作，仅创建）：
     // preview 只读 CTS 预检并冻结 plan；apply 经原生确认后在执行门内单次创建
     // 并读回验证；释放/删除/改属主不在本链路面。
@@ -1226,7 +1318,8 @@ export class AbapAdtServer extends Server {
       this.adtClient,
       this.safetyPolicy,
       transportCreationPlans,
-      auditLogger
+      auditLogger,
+      knownBasisRelease
     );
     // 受控传输请求清理工作流（空请求边界：未释放+零对象+本人属主才可删）：
     // preview 只读核验三条红线并冻结 plan；apply 经原生确认后在执行门内单次
@@ -1954,6 +2047,7 @@ export class AbapAdtServer extends Server {
       codeChangeConfirmationMode: this.safetyPolicy.codeChangeConfirmationMode,
       codeChangeConfirmationSource: this.safetyPolicy.codeChangeConfirmationSource,
       sapRelease: this.sapReleaseReport(),
+      sapCompatibility: this.compatibilityObservations.summary(),
       timestamp: new Date().toISOString()
     };
   }
@@ -1962,6 +2056,35 @@ export class AbapAdtServer extends Server {
   private cachedBasisRelease() {
     const entry = this.basisReleaseProbeResult;
     return entry && entry.expiresAt > Date.now() ? entry : undefined;
+  }
+
+  private effectiveBasisRelease(): number | undefined {
+    return resolveConfiguredBasisRelease(process.env.SAP_MCP_BASIS_RELEASE) ?? this.cachedBasisRelease()?.value;
+  }
+
+  private readonly observeCompatibility = (observation: CompatibilityObservation): void => {
+    this.compatibilityObservations.record(observation);
+  };
+
+  private compatibilityReport() {
+    const { basisRelease, source } = this.effectiveBasisReleaseInfo();
+    return this.compatibilityObservations.report({
+      fingerprint: this.compatibilityFingerprint,
+      basisRelease,
+      basisReleaseSource: source,
+      buildVersion: SERVER_VERSION
+    });
+  }
+
+  private effectiveBasisReleaseInfo() {
+    const configured = resolveConfiguredBasisRelease(process.env.SAP_MCP_BASIS_RELEASE);
+    const cached = this.cachedBasisRelease();
+    return {
+      configured,
+      cached,
+      basisRelease: configured ?? cached?.value,
+      source: configured !== undefined ? 'configured-env' : cached?.source ?? 'unresolved'
+    };
   }
 
   private resolveBasisRelease(): Promise<number | undefined> {
@@ -2010,16 +2133,14 @@ export class AbapAdtServer extends Server {
   }
 
   private sapReleaseReport(): Record<string, unknown> {
-    const configured = resolveConfiguredBasisRelease(process.env.SAP_MCP_BASIS_RELEASE);
-    const cached = this.cachedBasisRelease();
-    const basisRelease = configured ?? cached?.value;
+    const { configured, cached, basisRelease, source } = this.effectiveBasisReleaseInfo();
     const catalogNames = this.toolCatalog.map(tool => tool.name);
     const unavailableTools = unavailableToolsForBasisRelease(catalogNames, basisRelease);
     return {
       basisRelease: basisRelease ?? null,
       configured: configured ?? null,
       probe: cached?.source === 'rfc-probe' ? cached.value : 'unresolved',
-      source: configured !== undefined ? 'configured-env' : cached?.source ?? 'unresolved',
+      source,
       timestamp: new Date().toISOString(),
       // 口径声明（0.10.0 ED1 实测口径差反馈）：unavailableTools/unavailableCreationKinds
       // 基于**当前 profile 目录**（this.toolCatalog 已按 profile 选定）计算——不在当前

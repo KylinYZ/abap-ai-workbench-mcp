@@ -8,7 +8,7 @@
  *   preview 阶段绝不调用 createTransport。
  * - apply：原生确认后精确调用创建一次并读回验证（create/readback 双步）；
  *   重复 apply、未知 plan、过期 plan、跨上下文 plan 拒绝；创建异常/空请求号/
- *   读回失败/请求号不一致一律置 UNKNOWN_OUTCOME 并停止，绝不重试。
+ *   读回失败/请求号不一致置 UNKNOWN_OUTCOME，暂未可见时有界只读复查。
  * - 处理器：三工具注解、apply 仅走 MCP form elicitation 原生确认
  *   （cancel/错误 decision 都不执行）、无确认能力直接拒绝。
  * - profile/role 门控（configureServer 模式，本地构造）：仅 DEV +
@@ -227,6 +227,7 @@ describe('TransportCreationWorkflow', () => {
       '/sap/bc/adt/packages/zpkg', 'AI 创建的请求', 'ZPKG', undefined
     );
     expect(test.client.transportDetails).toHaveBeenCalledWith('S4HK900111');
+    expect(test.client.transportDetails).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({
       status: 'success',
       plan: expect.objectContaining({
@@ -251,7 +252,7 @@ describe('TransportCreationWorkflow', () => {
     ['create returns empty', { createTransport: jest.fn().mockResolvedValue('') }],
     ['read-back throws', { transportDetails: jest.fn().mockRejectedValue(new Error('timeout')) }],
     ['read-back number mismatches', { transportDetails: jest.fn().mockResolvedValue(readbackRequest('S4HK999999')) }]
-  ])('stops with UNKNOWN_OUTCOME and never retries when %s', async (_label, overrides) => {
+  ])('stops with UNKNOWN_OUTCOME and never replays creation when %s', async (_label, overrides) => {
     const test = setup(overrides as Record<string, unknown>);
     await expectPreview(test.workflow);
     await expect(test.workflow.apply('tc-1')).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME' });
@@ -262,6 +263,84 @@ describe('TransportCreationWorkflow', () => {
     // 未知结果绝不重放：plan 已终结，再次 apply 直接拒绝且不再触碰创建端点
     await expect(test.workflow.apply('tc-1')).rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
     expect(test.client.createTransport).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-reads a temporarily empty transport number without replaying creation', async () => {
+    jest.useFakeTimers();
+    try {
+      const test = setup({
+        transportDetails: jest.fn()
+          .mockResolvedValueOnce({ ...readbackRequest('') })
+          .mockResolvedValueOnce(readbackRequest())
+      });
+      await expectPreview(test.workflow);
+      const apply = test.workflow.apply('tc-1');
+      await jest.advanceTimersByTimeAsync(1000);
+      const result = await apply;
+      expect(result).toMatchObject({ status: 'success', plan: { status: 'SUCCEEDED' } });
+      expect(test.client.createTransport).toHaveBeenCalledTimes(1);
+      expect(test.client.transportDetails).toHaveBeenCalledTimes(2);
+      expect(test.workflow.status('tc-1').result).toMatchObject({ transportNumber: 'S4HK900111' });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('stops immediately on an authorization failure and retains the known number', async () => {
+    const test = setup({
+      transportDetails: jest.fn().mockRejectedValue(Object.assign(new Error('not authorized'), { status: 403 }))
+    });
+    await expectPreview(test.workflow);
+    await expect(test.workflow.apply('tc-1')).rejects.toMatchObject({
+      code: 'UNKNOWN_OUTCOME', stage: 'READBACK', details: { transportNumber: 'S4HK900111' }
+    });
+    expect(test.client.createTransport).toHaveBeenCalledTimes(1);
+    expect(test.client.transportDetails).toHaveBeenCalledTimes(1);
+    expect(test.workflow.status('tc-1')).toMatchObject({
+      status: 'UNKNOWN_OUTCOME', primaryError: { transportNumber: 'S4HK900111' }
+    });
+  });
+
+  it('does not re-read a deterministic transport-details failure', async () => {
+    const test = setup({
+      transportDetails: jest.fn().mockRejectedValue(Object.assign(new Error('not found'), { status: 404 }))
+    });
+    await expectPreview(test.workflow);
+    await expect(test.workflow.apply('tc-1')).rejects.toMatchObject({ stage: 'READBACK' });
+    expect(test.client.createTransport).toHaveBeenCalledTimes(1);
+    expect(test.client.transportDetails).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-reads only after a temporary server failure', async () => {
+    jest.useFakeTimers();
+    try {
+      const test = setup({
+        transportDetails: jest.fn()
+          .mockRejectedValueOnce(Object.assign(new Error('service unavailable'), { status: 503 }))
+          .mockResolvedValueOnce(readbackRequest())
+      });
+      await expectPreview(test.workflow);
+      const apply = test.workflow.apply('tc-1');
+      await jest.advanceTimersByTimeAsync(1000);
+      await expect(apply).resolves.toMatchObject({ status: 'success' });
+      expect(test.client.createTransport).toHaveBeenCalledTimes(1);
+      expect(test.client.transportDetails).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('keeps a field conflict unknown with the created number', async () => {
+    const test = setup({
+      transportDetails: jest.fn().mockResolvedValue(readbackRequest('S4HK900999'))
+    });
+    await expectPreview(test.workflow);
+    await expect(test.workflow.apply('tc-1')).rejects.toThrow(/S4HK900111/);
+    expect(test.client.createTransport).toHaveBeenCalledTimes(1);
+    expect(test.client.transportDetails).toHaveBeenCalledTimes(1);
+    expect(test.workflow.status('tc-1')).toMatchObject({
+      status: 'UNKNOWN_OUTCOME', primaryError: { transportNumber: 'S4HK900111' }
+    });
   });
 
   it('rejects apply for unknown, expired, and cross-context plans', async () => {

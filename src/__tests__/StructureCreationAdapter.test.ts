@@ -77,7 +77,43 @@ describe('StructureCreationAdapter', () => {
   it('does not proceed when discovery has no accepted content type', async () => {
     const value = configured()
     ;(value.findCollectionByUrl as jest.Mock).mockResolvedValue(undefined)
-    await expect(new StructureCreationAdapter(value, policy).prepare(request())).rejects.toThrow('accepted content type')
+    await expect(new StructureCreationAdapter(value, policy).prepare(request())).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+      stage: 'TARGET_ADT_DISCOVERY',
+      details: { diagnostic: { stage: 'TARGET_ADT_DISCOVERY', endpoint: '/sap/bc/adt/ddic/structures', category: 'COLLECTION_NOT_ADVERTISED' } }
+    })
+  })
+
+  it('distinguishes an advertised collection without an accepted content type', async () => {
+    const value = configured()
+    ;(value.findCollectionByUrl as jest.Mock).mockResolvedValue({
+      collection: { href: '/sap/bc/adt/ddic/structures', acceptedContentTypes: ['text/html'], templateLinks: [] }
+    })
+    await expect(new StructureCreationAdapter(value, policy).prepare(request())).rejects.toMatchObject({
+      details: { diagnostic: { stage: 'TARGET_ADT_DISCOVERY', endpoint: '/sap/bc/adt/ddic/structures', category: 'CONTENT_TYPE_NOT_ADVERTISED' } }
+    })
+    expect(value.createControlledStructureShell).not.toHaveBeenCalled()
+  })
+
+  it('returns bounded diagnostics when preview validation, discovery, or CTS reads fail', async () => {
+    const backendError = Object.assign(new Error('not found'), { status: 404 })
+    const cases: Array<[string, string, keyof ControlledCreationAdtClient]> = [
+      ['OBJECT_VALIDATION', '/sap/bc/adt/ddic/structures/validation', 'validateControlledStructureShell'],
+      ['TARGET_ADT_DISCOVERY', '/sap/bc/adt/discovery', 'findCollectionByUrl'],
+      ['CTS_PREFLIGHT', '/sap/bc/adt/cts/transportchecks', 'transportInfo'],
+      ['CTS_DETAILS', '/sap/bc/adt/cts/transportrequests/S4HK900009', 'transportDetails']
+    ]
+    for (const [stage, endpoint, key] of cases) {
+      const value = configured()
+      const target = value[key as keyof ControlledCreationAdtClient] as jest.Mock
+      target.mockRejectedValueOnce(backendError)
+      await expect(new StructureCreationAdapter(value, policy).prepare(request())).rejects.toMatchObject({
+        code: 'VALIDATION_FAILED',
+        stage,
+        details: { diagnostic: { stage, endpoint, category: 'HTTP_ERROR', httpStatus: 404 } }
+      })
+      expect(target).toHaveBeenCalledTimes(1)
+    }
   })
 
   it('returns only bounded mismatch diagnostics when active source differs', async () => {

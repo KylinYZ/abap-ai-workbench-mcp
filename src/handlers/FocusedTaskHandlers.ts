@@ -12,7 +12,8 @@ export class FocusedTaskHandlers {
   constructor(
     private readonly callTool: ToolCall,
     private readonly healthcheck: Healthcheck,
-    private readonly compact = false
+    private readonly compact = false,
+    private readonly compatibilityReport?: () => unknown
   ) {}
 
   supports(toolName: string): boolean {
@@ -144,10 +145,10 @@ export class FocusedTaskHandlers {
         const status = isRecord(value) ? String(value.status || '') : '';
         checks.push({ name, status: status === 'CONFIRMED' ? 'PASS' : 'WARN', detail: isRecord(value) ? value.reasonCategory || value.summary : undefined });
       }
-      return render({ status: localReady && statuses.length > 0 && statuses.every(status => status === 'CONFIRMED') ? 'READY' : 'CHECK_REQUIRED', checks, nextSteps: doctorNextSteps(checks) });
+      return render({ status: localReady && statuses.length > 0 && statuses.every(status => status === 'CONFIRMED') ? 'READY' : 'CHECK_REQUIRED', checks, compatibility: this.compatibilityReport?.(), nextSteps: doctorNextSteps(checks) });
     } catch (error) {
       checks.push({ name: 'sap-adt', status: 'FAIL', detail: 'SAP capability probe failed.' });
-      return render({ status: 'CHECK_REQUIRED', checks, nextSteps: ['Verify SAP_URL, SAP_USER, SAP_CLIENT, and SAP_MCP_SYSTEM_ROLE.', 'Retry sapDoctor after confirming ADT login and authorization.'] });
+      return render({ status: 'CHECK_REQUIRED', checks, compatibility: this.compatibilityReport?.(), nextSteps: ['Verify SAP_URL, SAP_USER, SAP_CLIENT, and SAP_MCP_SYSTEM_ROLE.', 'Retry sapDoctor after confirming ADT login and authorization.'] });
     }
   }
 }

@@ -13,6 +13,9 @@ export {
 export { AxiosHttpClient } from "./AxiosHttpClient"
 export * from "./AdtClient"
 export * from "./AdtException"
+export { textElementsReadErrorDetail } from "./api/textelements"
+export { TABLE_V2_MEDIA_TYPE } from "./api/tableCreation"
+export { selectControlledStructureContentType, STRUCTURE_COLLECTION_PATH } from "./api/structureCreation"
 export { LogCallback, LogData } from "./requestLogger"
 export {
   AbapClassStructure,
@@ -269,6 +272,7 @@ export {
 } from "./api/tracetypes"
 export * from "./api/packageCreation"
 export * from "./api/sourceObjectCreation"
+export { assertCdsCreationCompatibility, selectCdsCreationCompatibility, type CdsCreationCompatibility } from "./api/cdsCreationCompatibility"
 export * from "./api/tableCreation"
 export * from "./api/serviceBindingCreation"
 export * from "./api/structureCreation"

@@ -3,6 +3,7 @@ import type { AdtHTTP } from '../AdtHTTP'
 import { encodeEntity, fullParse, xmlArray } from '../utilities'
 import type { ValidationResult } from './objectcreator'
 import { requireCanonicalCreationLocation } from './creationLocation'
+import { selectCdsCreationCompatibility, type CdsCreationCompatibility } from './cdsCreationCompatibility'
 
 export type ControlledSourceObjectKind =
   | 'ABAP_CLASS'
@@ -39,6 +40,7 @@ export interface ControlledSourceObjectInput {
   packageName: string
   transportRequest: string
   basisRelease?: number
+  cdsCreationCompatibility?: CdsCreationCompatibility
   language: string
   masterLanguage: string
   masterSystem: string
@@ -201,11 +203,8 @@ export async function createControlledSourceObjectShell(
   input: ControlledSourceObjectInput
 ): Promise<ControlledSourceObjectCreationResult> {
   const contract = contractFor(input)
-  // ED1 on Basis 7.51 rejects the generic create MIME for CDS definitions with
-  // HTTP 415. The tested 7.51 collection requires the unversioned DDL source
-  // representation; newer releases retain the existing generic contract.
-  const contentType = input.objectKind === 'CDS_DATA_DEFINITION' && input.basisRelease === 751
-    ? 'application/vnd.sap.adt.ddlsource+xml'
+  const contentType = input.objectKind === 'CDS_DATA_DEFINITION'
+    ? (input.cdsCreationCompatibility ?? selectCdsCreationCompatibility(input.basisRelease, '')).postContentType
     : contract.contentType
   const response = await h.request(contract.collectionPath, {
     method: 'POST',

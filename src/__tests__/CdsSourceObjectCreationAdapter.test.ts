@@ -1,10 +1,11 @@
 import { AdtErrorException } from '../adt/AdtException'
-import type { AbapObjectStructure, ControlledSourceObjectKind, SearchResult } from '../adt/index.js'
+import type { AbapObjectStructure, ControlledSourceObjectInput, ControlledSourceObjectKind, SearchResult } from '../adt/index.js'
 import { SourceObjectCreationAdapter } from '../safe/adapters/SourceObjectCreationAdapter'
 import type { ControlledCreationAdtClient } from '../safe/adapters/controlledCreationTools'
 import { RepositoryCreationOutcomeUnknownError } from '../safe/RepositoryObjectCreationWorkflow'
 import type { PreparedRepositoryCreation, RepositoryCreationPlan } from '../safe/repositoryCreationTypes'
 import { SafetyPolicy } from '../safe/SafetyPolicy'
+import { selectCdsCreationCompatibility } from '../adt/api/cdsCreationCompatibility'
 
 const policy = new SafetyPolicy({
   sapUrl: 'https://dev.example.test', sapClient: '300', sapUser: '068157', systemRole: 'DEV',
@@ -288,4 +289,153 @@ describe('CDS SourceObjectCreationAdapter', () => {
     expect(client.objectStructure).toHaveBeenCalledWith('/sap/bc/adt/ddic/ddl/sources/zi_mcp_test', 'active')
     expect((prepared.payload as any).reference.uri).toBe(fragmentUri)
   })
+})
+
+
+describe('CDS frozen compatibility decisions', () => {
+  const context = { systemRole: 'DEV', toolProfile: 'development' as const }
+  const packageUrl = '/sap/bc/adt/packages/z001'
+
+  it.each([751, 752, 757, undefined])('freezes the complete protocol for BASIS %s and adds no discovery requests', async basisRelease => {
+    const client = clientFor(cases[0])
+    client.findCollectionByUrl = jest.fn()
+    const observe = jest.fn()
+    const adapter = new SourceObjectCreationAdapter(cases[0].kind, client, policy, { observe })
+    const prepared = await adapter.prepare(request(cases[0]), { ...context, basisRelease })
+    const decision = selectCdsCreationCompatibility(basisRelease, packageUrl)
+    expect(prepared.review.compatibility).toEqual(decision)
+    expect((prepared.payload as { input: ControlledSourceObjectInput }).input.cdsCreationCompatibility).toEqual(decision)
+    expect(observe).toHaveBeenCalledWith({
+      operationId: 'repository.cds.create', ruleVersion: 1, route: decision.route,
+      evidence: 'configured-rule', status: basisRelease === undefined ? 'unknown' : 'ok',
+      reason: basisRelease === undefined ? 'cds_basis_unknown_default' : 'cds_configured_rule_selected'
+    })
+    await adapter.execute(plan(prepared), jest.fn())
+    expect(client.activate).toHaveBeenCalledWith(expect.objectContaining({
+      'adtcore:parentUri': decision.activationParentUri
+    }), true)
+    expect(client.getObjectSource).toHaveBeenLastCalledWith(`${cases[0].objectUrl}/source/main`, {
+      version: decision.readbackVersion
+    })
+    expect(observe).toHaveBeenLastCalledWith({
+      operationId: 'repository.cds.create', ruleVersion: 1, route: decision.route,
+      evidence: 'read-observed', status: 'ok', reason: 'cds_readback_verified'
+    })
+    expect(client.findCollectionByUrl).not.toHaveBeenCalled()
+    expect(client.searchObject).toHaveBeenCalledTimes(3)
+    expect(client.readControlledPackage).toHaveBeenCalledTimes(1)
+    expect(client.validateControlledSourceObject).toHaveBeenCalledTimes(2)
+    expect(client.objectStructure).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([[751, 757], [757, 751], [undefined, 751]])('rejects meaningful route drift from %s to %s before writes', async (previewRelease, currentRelease) => {
+    const client = clientFor(cases[0])
+    const observe = jest.fn()
+    const adapter = new SourceObjectCreationAdapter(cases[0].kind, client, policy, {
+      observe, currentBasisRelease: () => currentRelease
+    })
+    const prepared = await adapter.prepare(request(cases[0]), { ...context, basisRelease: previewRelease })
+    await expect(adapter.execute(plan(prepared), jest.fn())).rejects.toThrow('CDS_COMPATIBILITY_DRIFT')
+    for (const write of [client.createControlledSourceObjectShell, client.lock, client.setObjectSource,
+      client.activate, client.unLock, client.deleteObject]) expect(write).not.toHaveBeenCalled()
+    expect(client.searchObject).toHaveBeenCalledTimes(2)
+    expect(observe).toHaveBeenLastCalledWith(expect.objectContaining({
+      status: 'error', reason: 'cds_compatibility_drift', evidence: 'configured-rule'
+    }))
+  })
+
+  it.each([[751, undefined], [752, 757], [undefined, 757]])('uses the frozen route from %s when current BASIS is %s', async (previewRelease, currentRelease) => {
+    const client = clientFor(cases[0])
+    const adapter = new SourceObjectCreationAdapter(cases[0].kind, client, policy, {
+      currentBasisRelease: () => currentRelease
+    })
+    const prepared = await adapter.prepare(request(cases[0]), { ...context, basisRelease: previewRelease })
+    // The optional release hint must never override the frozen wire decisions.
+    const input = (prepared.payload as { input: ControlledSourceObjectInput }).input
+    input.basisRelease = previewRelease === 751 ? 757 : 751
+    await expect(adapter.execute(plan(prepared), jest.fn())).resolves.toBeDefined()
+    expect(client.activate).toHaveBeenCalledWith(expect.objectContaining({
+      'adtcore:parentUri': previewRelease === 751 ? '' : packageUrl
+    }), true)
+    expect(client.getObjectSource).toHaveBeenLastCalledWith(`${cases[0].objectUrl}/source/main`, {
+      version: previewRelease === 751 ? 'active' : 'workingArea'
+    })
+  })
+
+  it.each(['postContentType', 'sourceRule', 'activationParentUri', 'readbackVersion', 'route', 'ruleVersion'])('rejects a changed frozen %s before writes', async field => {
+    const client = clientFor(cases[0])
+    const adapter = new SourceObjectCreationAdapter(cases[0].kind, client, policy)
+    const prepared = await adapter.prepare(request(cases[0]), { ...context, basisRelease: 751 })
+    const serializedPlan = JSON.parse(JSON.stringify(plan(prepared))) as RepositoryCreationPlan
+    const input = (serializedPlan.payload as { input: ControlledSourceObjectInput }).input
+    input.cdsCreationCompatibility = { ...input.cdsCreationCompatibility!, [field]: 'changed' }
+    await expect(adapter.execute(serializedPlan, jest.fn())).rejects.toThrow('CDS_COMPATIBILITY_PLAN_INVALID')
+    expect(client.createControlledSourceObjectShell).not.toHaveBeenCalled()
+    expect(client.lock).not.toHaveBeenCalled()
+    expect(client.setObjectSource).not.toHaveBeenCalled()
+  })
+
+  it('keeps shell timeouts unknown with one create attempt and no invented read observations', async () => {
+    const client = clientFor(cases[0])
+    const observe = jest.fn()
+    const adapter = new SourceObjectCreationAdapter(cases[0].kind, client, policy, { observe })
+    const prepared = await adapter.prepare(request(cases[0]), { ...context, basisRelease: 751 })
+    client.createControlledSourceObjectShell.mockRejectedValue(new Error('timeout private-response-secret'))
+    await expect(adapter.execute(plan(prepared), jest.fn())).rejects.toBeInstanceOf(RepositoryCreationOutcomeUnknownError)
+    expect(client.createControlledSourceObjectShell).toHaveBeenCalledTimes(1)
+    expect(client.lock).not.toHaveBeenCalled()
+    expect(client.setObjectSource).not.toHaveBeenCalled()
+    expect(client.activate).not.toHaveBeenCalled()
+    expect(client.deleteObject).not.toHaveBeenCalled()
+    expect(observe.mock.calls.filter(([entry]) => entry.operationId === 'repository.cds.create'
+      && entry.evidence === 'read-observed')).toEqual([])
+    expect(JSON.stringify(observe.mock.calls)).not.toContain('private-response-secret')
+  })
+
+  it('forwards package observations and isolates observation sink failures from writes', async () => {
+    const client = clientFor(cases[0])
+    const observe = jest.fn(() => { throw new Error('sink failure') })
+    const adapter = new SourceObjectCreationAdapter(cases[0].kind, client, policy, { observe })
+    const prepared = await adapter.prepare(request(cases[0]), context)
+    await expect(adapter.execute(plan(prepared), jest.fn())).resolves.toBeDefined()
+    expect(observe).toHaveBeenCalledWith(expect.objectContaining({ operationId: 'repository.package.identity' }))
+    expect(client.createControlledSourceObjectShell).toHaveBeenCalledTimes(1)
+  })
+})
+
+
+it('stops on protocol drift learned during preflight before the first write', async () => {
+  const client = clientFor(cases[0])
+  let release = 751
+  const adapter = new SourceObjectCreationAdapter(cases[0].kind, client, policy, {
+    currentBasisRelease: () => release
+  })
+  const prepared = await adapter.prepare(request(cases[0]), {
+    systemRole: 'DEV', toolProfile: 'development', basisRelease: 751
+  })
+  client.validateControlledSourceObject.mockImplementation(async () => {
+    release = 757
+    return { success: true }
+  })
+  await expect(adapter.execute(plan(prepared), jest.fn())).rejects.toThrow('CDS_COMPATIBILITY_DRIFT')
+  expect(client.createControlledSourceObjectShell).not.toHaveBeenCalled()
+  expect(client.lock).not.toHaveBeenCalled()
+  expect(client.setObjectSource).not.toHaveBeenCalled()
+  expect(client.activate).not.toHaveBeenCalled()
+})
+
+it.each(['preflight', 'source-write', 'activation', 'readback'])('does not describe a %s failure as observed read evidence', async stage => {
+  const client = clientFor(cases[0])
+  const observe = jest.fn()
+  const adapter = new SourceObjectCreationAdapter(cases[0].kind, client, policy, { observe })
+  const prepared = await adapter.prepare(request(cases[0]))
+  const failure = new Error('private-response-secret')
+  if (stage === 'preflight') client.validateControlledSourceObject.mockRejectedValue(failure)
+  if (stage === 'source-write') client.setObjectSource.mockRejectedValue(failure)
+  if (stage === 'activation') client.activate.mockRejectedValue(failure)
+  if (stage === 'readback') client.getObjectSource.mockRejectedValue(failure)
+  await expect(adapter.execute(plan(prepared), jest.fn())).rejects.toThrow()
+  expect(observe.mock.calls.filter(([entry]) => entry.operationId === 'repository.cds.create'
+    && entry.evidence === 'read-observed')).toEqual([])
+  expect(JSON.stringify(observe.mock.calls)).not.toContain('private-response-secret')
 })

@@ -1,6 +1,8 @@
 import {
   controlledStructureSourceUrl,
   controlledStructureUrl,
+  selectControlledStructureContentType,
+  STRUCTURE_COLLECTION_PATH,
   type ControlledStructureShellInput
 } from '../../adt/index.js'
 import { RepositoryCreationOutcomeUnknownError } from '../RepositoryObjectCreationWorkflow.js'
@@ -25,6 +27,7 @@ import {
 } from './creationAdapterTools.js'
 import { SafeAbapError } from '../errors.js'
 import { compareDdicStructureSources, safeSourceMismatchSummary } from '../sourceTools.js'
+import { creationPreviewRead } from './creationPreviewDiagnostic.js'
 
 interface StructureCreationPayload {
   input: ControlledStructureShellInput
@@ -53,19 +56,19 @@ export class StructureCreationAdapter implements RepositoryObjectCreationAdapter
     this.policy.assertMutationAllowed(name)
     this.policy.assertTransportablePackage(packageName)
     const [targetMatches, packageMatches] = await Promise.all([
-      this.client.searchObject(name, 'TABL/DS', 10),
-      this.client.searchObject(packageName, 'DEVC/K', 10)
+      creationPreviewRead('OBJECT_SEARCH', '/sap/bc/adt/repository/informationsystem/search', () => this.client.searchObject(name, 'TABL/DS', 10)),
+      creationPreviewRead('PACKAGE_SEARCH', '/sap/bc/adt/repository/informationsystem/search', () => this.client.searchObject(packageName, 'DEVC/K', 10))
     ])
     assertTargetAbsent(targetMatches, name, 'TABL/DS')
     const packageObject = packageMatches.find(item => item['adtcore:name'].toUpperCase() === packageName && item['adtcore:type'].toUpperCase() === 'DEVC/K')
     if (!packageObject) throw new Error(`Package ${packageName} was not found.`)
-    const packageMetadata = await this.client.readControlledPackage(packageName)
+    const packageMetadata = await creationPreviewRead('PACKAGE_METADATA', `/sap/bc/adt/packages/${encodeURIComponent(packageName.toLowerCase())}`, () => this.client.readControlledPackage(packageName))
     const input = identityInput(this.policy, packageMetadata, { name, description, packageName, transportRequest })
-    assertValidation(await validateStructure(this.client, input), name)
+    assertValidation(await creationPreviewRead('OBJECT_VALIDATION', '/sap/bc/adt/ddic/structures/validation', () => validateStructure(this.client, input)), name)
     const contentType = await resolveStructureContentType(this.client)
     const [transportInfo, transportDetails] = await Promise.all([
-      this.client.transportInfo(packageObject['adtcore:uri'], packageName, 'I'),
-      this.client.transportDetails(transportRequest)
+      creationPreviewRead('CTS_PREFLIGHT', '/sap/bc/adt/cts/transportchecks', () => this.client.transportInfo(packageObject['adtcore:uri'], packageName, 'I')),
+      creationPreviewRead('CTS_DETAILS', `/sap/bc/adt/cts/transportrequests/${transportRequest}`, () => this.client.transportDetails(transportRequest))
     ])
     assertTransportAvailable(transportInfo, transportDetails, transportRequest)
     const objectUrl = controlledStructureUrl(name)
@@ -188,14 +191,15 @@ export class StructureCreationAdapter implements RepositoryObjectCreationAdapter
 }
 
 async function resolveStructureContentType(client: ControlledCreationAdtClient): Promise<string> {
-  const result = await client.findCollectionByUrl?.('/sap/bc/adt/ddic/structures')
-  const accepted = result?.collection.acceptedContentTypes || []
-  const acceptedContentType = accepted.find(type => !/^text\/html(?:\s*;|$)/i.test(type))
-  if (acceptedContentType) return acceptedContentType
-  const links = result?.collection.templateLinks || []
-  const exact = links.find(link => link.type && String(link.template || '').toLowerCase().includes('/ddic/structures'))
-  const contentType = exact?.type || links.find(link => link.type)?.type
-  if (!contentType) throw new Error('ADT discovery did not expose an accepted content type for DDIC structure creation.')
+  const result = await creationPreviewRead('TARGET_ADT_DISCOVERY', '/sap/bc/adt/discovery',
+    async () => client.findCollectionByUrl?.(STRUCTURE_COLLECTION_PATH))
+  const contentType = selectControlledStructureContentType(result?.collection)
+  if (!contentType) {
+    const category = result ? 'CONTENT_TYPE_NOT_ADVERTISED' : 'COLLECTION_NOT_ADVERTISED'
+    throw new SafeAbapError('VALIDATION_FAILED', 'TARGET_ADT_DISCOVERY',
+      'Repository creation preview failed during TARGET_ADT_DISCOVERY. ADT discovery did not expose an accepted content type for DDIC structure creation.',
+      { diagnostic: { stage: 'TARGET_ADT_DISCOVERY', endpoint: STRUCTURE_COLLECTION_PATH, category } })
+  }
   return contentType
 }
 

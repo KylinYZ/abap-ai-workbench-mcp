@@ -53,6 +53,34 @@ function sqlAt(runner: SpoolJobQueryRunner & { calls: Array<{ sql: string; limit
  * ========================================================================== */
 
 describe('listSpoolRequests (VSP spool.go SpoolRequests port)', () => {
+  it.each([751, 816])('enriches every spool across the SQL size boundary on BASIS %s', async basisRelease => {
+    const requests = Array.from({ length: 20 }, (_, index) => ({
+      RQIDENT: String(index + 1),
+      RQO1NAME: `SPOOL_TEMSE_OBJECT_${index + 1}`
+    }));
+    const statements: string[] = [];
+    const runner: SpoolJobQueryRunner = async (sql, limit) => {
+      statements.push(sql);
+      if (basisRelease === 751) expect(sql.length).toBeLessThanOrEqual(250);
+      if (sql.includes('FROM tsp01')) return requests;
+      const values = [...sql.matchAll(/'([^']+)'/g)].map(match => match[1]);
+      expect(limit).toBe(values.length * 2);
+      if (sql.includes('FROM tst01')) return values.map(name => ({ DNAME: name, DSTOTYP: 'D' }));
+      return values.map(id => ({ LISTIDENT: id, JOBNAME: `JOB_${Number(id)}` }));
+    };
+    const client = createSpoolJobClient(runner, async () => basisRelease);
+    const result = await client.listSpoolRequests({ limit: 20 });
+    expect(result.count).toBe(20);
+    for (const request of result.requests) {
+      expect(request).toMatchObject({ storage: 'D', job: { name: `JOB_${request.number}` } });
+    }
+    for (const table of ['tst01', 'tbtcp']) {
+      const queries = statements.filter(sql => sql.includes(`FROM ${table}`));
+      if (basisRelease === 751) expect(queries.length).toBeGreaterThan(1);
+      else expect(queries).toHaveLength(1);
+    }
+  });
+
   it('queries TSP01 ordered by creation and enriches from TST01 + TBTCP', async () => {
     const runner = runnerRouter({
       tsp01: [{
@@ -125,6 +153,249 @@ describe('listSpoolRequests (VSP spool.go SpoolRequests port)', () => {
     expect(sql).toContain("rqcretime >= '20260901000000'");
     // to 边界补齐到 23595999（亚秒段，VSP spool.go L95）
     expect(sql).toContain("rqcretime <= '2026091723595999'");
+  });
+
+  it('splits the job-filtered main query by transmitted SQL length and merges all batches', async () => {
+    const refs = Array.from({ length: 12 }, (_, index) => ({
+      JOBNAME: `JOB_${index}`, JOBCOUNT: String(index).padStart(8, '0'), LISTIDENT: String(index + 1).padStart(10, '0')
+    }));
+    const statements: string[] = [];
+    const runner: SpoolJobQueryRunner = async (sql, limit) => {
+      statements.push(sql);
+      expect(sql.length).toBeLessThanOrEqual(250);
+      expect(sql).not.toMatch(/[\r\n]/);
+      if (sql.startsWith('SELECT jobname, jobcount')) return refs;
+      if (sql.includes('FROM tst01')) {
+        return [...sql.matchAll(/'TEMSE_(\d+)'/g)].map(([, id]) => ({ DNAME: `TEMSE_${id}`, DSTOTYP: 'D' }));
+      }
+      const ids = [...sql.matchAll(/rqident IN \( ([^)]+) \)/g)].flatMap(match => match[1].split(', '));
+      return ids.map(id => ({
+        RQIDENT: String(Number(id)), RQO1NAME: `TEMSE_${Number(id)}`,
+        RQCRETIME: `202609170${Number(id) % 10}00000000`
+      })).sort((a, b) => b.RQCRETIME.localeCompare(a.RQCRETIME)).slice(0, limit);
+    };
+    const result = await listSpoolRequests(runner, { job: 'NIGHTJOB', owner: 'DEVUSER', limit: 2 }, 751);
+    expect(result.count).toBe(2);
+    expect(result.requests.map(request => request.number)).toEqual([9, 8]);
+    expect(result.requests.map(request => request.job?.name)).toEqual(['JOB_8', 'JOB_7']);
+    expect(result.requests.every(request => request.storage === 'D')).toBe(true);
+    const mainQueries = statements.filter(sql => sql.includes('FROM tsp01'));
+    expect(mainQueries.length).toBeGreaterThan(1);
+    expect(mainQueries.every(sql => sql.includes("rqowner = 'DEVUSER'") && sql.includes('ORDER BY rqcretime DESCENDING'))).toBe(true);
+    const queriedIds = mainQueries.flatMap(sql => sql.match(/rqident IN \( ([^)]+) \)/)![1].split(', ').map(Number));
+    expect(queriedIds.sort((a, b) => a - b)).toEqual(Array.from({ length: 12 }, (_, index) => index + 1));
+  });
+
+  it.each(['USER007', 'DDIC'])('keeps owner %s and the complete time window on SAP before selecting keys', async owner => {
+    const stamp = '2026' + '1210' + '01595900';
+    const rows = [12, 11].map(id => ({
+      RQIDENT: String(id), RQCRETIME: stamp, RQOWNER: owner, RQCLIENT: '200',
+      RQTITLE: 'Night output', RQ0NAME: 'LIST', RQ1NAME: 'LOCL', RQ2NAME: 'ZPROG',
+      RQDOCTYPE: 'LIST', RQDEST: 'LOCL', RQCOPIES: '2', RQPJREQ: '3', RQO1NAME: 'TEMSE_' + id
+    }));
+    const runner = jest.fn(async (sql: string, limit: number) => {
+      expect(sql.length).toBeLessThanOrEqual(250);
+      expect(sql).not.toMatch(/[\r\n]/);
+      if (sql.startsWith('SELECT rqident, rqcretime')) return rows.map(({ RQIDENT, RQCRETIME }) => ({ RQIDENT, RQCRETIME }));
+      if (sql.includes('FROM tsp01')) return [...rows].reverse();
+      if (sql.includes('FROM tst01')) return rows.map(row => ({ DNAME: row.RQO1NAME, DSTOTYP: 'D', DCHARCOD: '4103', DROWS: '10', DSIZE: '120' }));
+      return rows.map(row => ({ LISTIDENT: row.RQIDENT.padStart(10, '0'), JOBNAME: 'NIGHTJOB', JOBCOUNT: '00000001', STEPCOUNT: '1' }));
+    });
+    const result = await listSpoolRequests(runner, { owner, from: '2026-12-09', to: '2026-12-10', limit: 2 }, 751);
+    const selection = runner.mock.calls[0][0];
+    expect(selection).toBe("SELECT rqident, rqcretime FROM tsp01 WHERE rqowner = '" + owner
+      + "' AND rqcretime >= '20261209000000' AND rqcretime <= '" + ('2026' + '1210' + '23595999')
+      + "' ORDER BY rqcretime DESCENDING, rqident DESCENDING");
+    expect(selection).toHaveLength(owner.length === 7 ? 182 : 179);
+    expect(runner.mock.calls[0][1]).toBe(2);
+    expect(runner.mock.calls[1][0]).toContain('rqident IN ( 12, 11 )');
+    expect(runner.mock.calls[1][0]).toHaveLength(167);
+    const fullProjection = runner.mock.calls[1][0].split(' WHERE ')[0];
+    const originalSql = selection.replace('SELECT rqident, rqcretime FROM tsp01', fullProjection)
+      .replace(', rqident DESCENDING', '');
+    expect(originalSql).toHaveLength(owner.length === 7 ? 265 : 262);
+    expect(result.requests.map(request => request.number)).toEqual([12, 11]);
+    expect(result.requests[0]).toMatchObject({ owner, client: '200', title: 'Night output', suffixes: ['LIST', 'LOCL', 'ZPROG'],
+      docType: 'LIST', device: 'LOCL', copies: 2, pages: 3, temse: 'TEMSE_12', storage: 'D', codepage: '4103', lines: 10, bytes: 120,
+      job: { name: 'NIGHTJOB', count: '00000001', step: 1 } });
+    expect(result.count).toBe(2);
+  });
+
+  it('rejects a legacy filtered selection that cannot fit even the key projection', async () => {
+    const runner = runnerRouter({ tsp01: [] });
+    await expect(listSpoolRequests(runner, {
+      owner: 'HANDQSJ', title: 'X'.repeat(60), from: '2026-12-09', to: '2026-12-10', limit: 20
+    }, 751)).rejects.toMatchObject({
+      diagnostic: { stage: 'spool-main', category: 'SQL_LENGTH_LIMIT', sqlLength: expect.any(Number), sqlLimit: 250 }
+    });
+    expect(runner.calls).toHaveLength(0);
+  });
+
+  it('finds matching rows beyond an unrelated prefix and retains every predicate in the key selection', async () => {
+    const rows = Array.from({ length: 1020 }, (_, index) => ({
+      RQIDENT: String(index + 1), RQOWNER: index < 1000 ? 'OTHER' : 'USER007',
+      RQCRETIME: '2026' + '1210' + String(100000 + index).padStart(6, '0') + '00',
+      RQTITLE: "O'Brien output", RQ2NAME: 'ZPROG'
+    }));
+    const runner = jest.fn(async (sql: string, limit: number) => {
+      expect(sql.length).toBeLessThanOrEqual(250);
+      if (!sql.includes('FROM tsp01')) return [];
+      if (sql.includes('rqident IN')) {
+        const ids = sql.match(/rqident IN \( ([^)]+) \)/)![1].split(', ').map(Number);
+        return rows.filter(row => ids.includes(Number(row.RQIDENT)));
+      }
+      expect(sql).toContain("rqowner = 'USER007'");
+      expect(sql).toContain("rqtitle LIKE 'O''Brien%'");
+      expect(sql).toContain("rq2name = 'ZPROG'");
+      expect(sql).toContain("rqcretime >= '20261209000000'");
+      expect(sql).toContain("rqcretime <= '" + ('2026' + '1210' + '23595999') + "'");
+      expect(sql).toMatch(/ORDER BY rqcretime DESCENDING, rqident DESCENDING$/);
+      return rows.filter(row => row.RQOWNER === 'USER007').reverse().slice(0, limit);
+    });
+    const result = await listSpoolRequests(runner, {
+      owner: 'USER007', title: "O'Brien*", program: 'ZPROG', from: '2026-12-09', to: '2026-12-10', limit: 5
+    }, 751);
+    expect(result.requests.map(row => row.number)).toEqual([1020, 1019, 1018, 1017, 1016]);
+  });
+
+  it.each([20, 50, 500])('reads all %s selected spools with bounded detail and enrichment SQL', async limit => {
+    const rows = Array.from({ length: limit }, (_, index) => ({
+      RQIDENT: String(31000 + index), RQCRETIME: '2026' + '1210' + '01000000',
+      RQO1NAME: 'SPOOL' + String(31000 + index).padStart(10, '0')
+    })).reverse();
+    const runner = jest.fn(async (sql: string, rowLimit: number) => {
+      expect(sql.length).toBeLessThanOrEqual(250);
+      expect(sql).not.toMatch(/[\r\n]/);
+      if (sql.startsWith('SELECT rqident, rqcretime')) return rows.slice(0, rowLimit);
+      if (sql.includes('FROM tsp01')) {
+        const ids = sql.match(/rqident IN \( ([^)]+) \)/)![1].split(', ').map(Number);
+        return rows.filter(row => ids.includes(Number(row.RQIDENT)));
+      }
+      if (sql.includes('FROM tst01')) {
+        const names = [...sql.matchAll(/'(SPOOL\d+)'/g)].map(match => match[1]);
+        return names.map(DNAME => ({ DNAME, DSTOTYP: 'D', DCHARCOD: '4103', DROWS: '2', DSIZE: '100' }));
+      }
+      return [...sql.matchAll(/'(\d{10})'/g)].map(([, LISTIDENT]) => ({ LISTIDENT, JOBNAME: 'NIGHTJOB' }));
+    });
+    const result = await listSpoolRequests(runner, { owner: 'USER007', from: '2026-12-09', to: '2026-12-10', limit }, 751);
+    expect(result.requests.map(row => row.number)).toEqual(rows.map(row => Number(row.RQIDENT)));
+    expect(new Set(result.requests.map(row => row.number)).size).toBe(limit);
+    expect(result.requests.every(row => row.storage === 'D' && row.codepage === '4103' && row.lines === 2
+      && row.bytes === 100 && row.job?.name === 'NIGHTJOB')).toBe(true);
+    expect(result.count).toBe(limit);
+  });
+
+  it('merges every job-filtered key batch before global limiting and keeps subsecond ordering', async () => {
+    const rows = Array.from({ length: 100 }, (_, index) => ({
+      RQIDENT: String(index + 1), RQOWNER: 'USER007',
+      RQCRETIME: '2026' + '1210' + '010000' + String(99 - index).padStart(2, '0')
+    }));
+    const runner = jest.fn(async (sql: string, limit: number) => {
+      expect(sql.length).toBeLessThanOrEqual(250);
+      expect(sql).not.toMatch(/[\r\n]/);
+      if (sql.includes('FROM tbtcp')) return rows.map(row => ({ LISTIDENT: row.RQIDENT, JOBNAME: 'J' }));
+      if (!sql.includes('FROM tsp01')) return [];
+      const ids = sql.match(/rqident IN \( ([^)]+) \)/)![1].split(', ').map(Number);
+      const selected = rows.filter(row => ids.includes(Number(row.RQIDENT)));
+      if (!sql.startsWith('SELECT rqident, rqcretime')) return selected;
+      expect(sql).toContain("rqowner = 'USER007'");
+      expect(sql).toContain("rqcretime >= '20261209000000'");
+      expect(sql).toContain("rqcretime <= '" + ('2026' + '1210' + '23595999') + "'");
+      expect(sql).toMatch(/ORDER BY rqcretime DESCENDING, rqident DESCENDING$/);
+      return selected.sort((a, b) => b.RQCRETIME.localeCompare(a.RQCRETIME)).slice(0, limit);
+    });
+    const result = await listSpoolRequests(runner, { job: 'J', owner: 'USER007', from: '2026-12-09', to: '2026-12-10', limit: 3 }, 751);
+    const queries = runner.mock.calls.map(([sql]) => sql).filter(sql => sql.startsWith('SELECT rqident, rqcretime'));
+    expect(queries.length).toBeGreaterThan(1);
+    const queriedIds = queries.flatMap(sql => sql.match(/rqident IN \( ([^)]+) \)/)![1].split(', ').map(Number));
+    expect(queriedIds.sort((a, b) => a - b)).toEqual(rows.map(row => Number(row.RQIDENT)));
+    expect(result.requests.map(row => row.number)).toEqual([1, 2, 3]);
+    expect(result.requests.every(row => row.job?.name === 'J')).toBe(true);
+  });
+
+  it.each([undefined, 752, 758])('preserves the full-projection modern query for release %s', async release => {
+    const runner = runnerRouter({ tsp01: [] });
+    await listSpoolRequests(runner, { owner: 'USER007', from: '2026-12-09', to: '2026-12-10' }, release);
+    expect(runner.calls[0].sql).toHaveLength(265);
+    expect(runner.calls[0].sql).toMatch(/^SELECT rqident, rqclient/);
+    expect(runner.calls[0].sql).toMatch(/ORDER BY rqcretime DESCENDING$/);
+    expect(runner.calls).toHaveLength(1);
+  });
+
+  it.each(['missing', 'changed'])('rejects %s detail rows after key selection', async state => {
+    const stamp = '2026' + '1210' + '01000000';
+    const runner = jest.fn().mockResolvedValueOnce([{ RQIDENT: '1', RQCRETIME: stamp }])
+      .mockResolvedValueOnce(state === 'missing' ? [] : [{ RQIDENT: '1', RQCRETIME: stamp + '01' }]);
+    await expect(listSpoolRequests(runner, { owner: 'USER007', from: '2026-12-09', to: '2026-12-10' }, 751))
+      .rejects.toMatchObject({ diagnostic: { stage: 'spool-main-details', category: 'ROWS_CHANGED' } });
+    expect(runner).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    Object.assign(new Error('Bad Request'), { status: 400 }),
+    Object.assign(new Error('No authorization'), { status: 403 }),
+    Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' })
+  ])('preserves main query failures without an unordered retry %#', async failure => {
+    const runner = jest.fn().mockRejectedValue(failure);
+    await expect(listSpoolRequests(runner, { owner: 'USER007', from: '2026-12-09', to: '2026-12-10' }, 751))
+      .rejects.toMatchObject({ diagnostic: { stage: 'spool-main', category: 'QUERY_FAILED' } });
+    expect(runner).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates a later detail batch failure without returning a partial listing', async () => {
+    const rows = Array.from({ length: 20 }, (_, index) => ({ RQIDENT: String(100000 + index), RQCRETIME: '2026' + '1210' + '01000000' }));
+    const runner = jest.fn().mockResolvedValueOnce(rows).mockResolvedValueOnce(rows.slice(0, 10))
+      .mockRejectedValueOnce(Object.assign(new Error('Forbidden'), { status: 403 }));
+    await expect(listSpoolRequests(runner, { owner: 'USER007', from: '2026-12-09', to: '2026-12-10', limit: 20 }, 751))
+      .rejects.toMatchObject({ diagnostic: { stage: 'spool-main-details', httpStatus: 403 } });
+    expect(runner).toHaveBeenCalledTimes(3);
+  });
+
+  it('rejects ordering failure instead of accepting an unbounded unordered prefix', async () => {
+    const runner = runnerRouter({ tsp01: [] });
+    (runner as any).mockImplementationOnce(async () => {
+      throw new Error('"DESCENDING" is not allowed here. "." is expected.');
+    });
+    await expect(listSpoolRequests(runner, { owner: 'HANDQSJ', from: '2026-12-09', to: '2026-12-10', limit: 20 }, 751))
+      .rejects.toMatchObject({ diagnostic: { stage: 'spool-main', category: 'ORDERING_UNSUPPORTED' } });
+    expect(runner).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an oversized job-filtered query without dropping its filters or IDs', async () => {
+    const runner = runnerRouter({ tbtcp: [{ JOBNAME: 'J', LISTIDENT: '1' }] });
+    await expect(listSpoolRequests(runner, { job: 'J', title: 'X'.repeat(200) }, 751)).rejects.toThrow(/250-character/);
+    expect(runner.calls).toHaveLength(1);
+  });
+
+  it('reports saturated enrichment budgets instead of silently claiming complete enrichment', async () => {
+    const runner = runnerRouter({
+      tsp01: [{ RQIDENT: '1' }],
+      tbtcp: [{ LISTIDENT: '0000000001', JOBNAME: 'A' }, { LISTIDENT: '0000000001', JOBNAME: 'B' }]
+    });
+    const result = await listSpoolRequests(runner, {}, 751);
+    expect(result.requests[0].job?.name).toBe('B');
+    expect(result.notes.join(' ')).toContain('spool-job-references reached its per-batch row budget');
+  });
+
+  it('fails explicitly when legacy job preselection saturates its row budget', async () => {
+    const runner = runnerRouter({
+      tbtcp: Array.from({ length: 5000 }, () => ({ LISTIDENT: '1', JOBNAME: 'J' })),
+      tsp01: []
+    });
+    await expect(listSpoolRequests(runner, { job: 'J' }, 751)).rejects.toMatchObject({
+      diagnostic: { stage: 'spool-job-references', category: 'INCOMPLETE_SELECTION' }
+    });
+    expect(runner.calls).toHaveLength(1);
+  });
+
+  it('retains stage diagnostics and fails rather than returning partially enriched spools', async () => {
+    const runner = jest.fn(async (sql: string) => {
+      if (sql.includes('FROM tsp01')) return [{ RQIDENT: '1', RQO1NAME: 'A'.repeat(100) }, { RQIDENT: '2', RQO1NAME: 'B'.repeat(100) }];
+      if (sql.includes("'" + 'B'.repeat(100) + "'")) return [{ DNAME: 'B'.repeat(100) }];
+      throw Object.assign(new Error('No authorization'), { status: 403 });
+    });
+    await expect(listSpoolRequests(runner, {}, 751)).rejects.toMatchObject({ diagnostic: { stage: 'temse-headers', httpStatus: 403 } });
+    expect(runner).toHaveBeenCalledTimes(3);
   });
 
   it('rejects control characters before any query', async () => {
@@ -503,7 +774,7 @@ describe('binding and guards', () => {
     expect(spools.requests).toEqual([]);
   });
 
-  it('createSpoolJobClient resolves basis release lazily for listJobs only', async () => {
+  it('createSpoolJobClient resolves basis release lazily for job and spool listings', async () => {
     const resolveBasisRelease = jest.fn(async () => 751);
     const runner = runnerRouter({ tbtco: [TBCO_ROW], tbtcp: [], tsp01: [] });
     const client = createSpoolJobClient(runner, resolveBasisRelease);
@@ -511,7 +782,7 @@ describe('binding and guards', () => {
     expect(resolveBasisRelease).toHaveBeenCalledTimes(1);
     expect(sqlAt(runner, 0)).not.toMatch(/[\r\n]/);
     await client.listSpoolRequests({ owner: 'DEVUSER', limit: 1 });
-    expect(resolveBasisRelease).toHaveBeenCalledTimes(1);
+    expect(resolveBasisRelease).toHaveBeenCalledTimes(2);
   });
 
   it('keeps the repository-name guard in place for name inputs', () => {

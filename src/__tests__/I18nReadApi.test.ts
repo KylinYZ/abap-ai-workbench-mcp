@@ -1,5 +1,6 @@
 import { createI18nReadClient, getTextPoolInLanguage } from '../adt/I18nReadApi.js';
 import type { I18nAdtCapability } from '../adt/I18nReadApi.js';
+import { AdtErrorException } from '../adt/AdtException.js';
 
 /**
  * I18nReadApi 只读契约测试（mock 请求通道，绝不连接真实 SAP）。
@@ -95,6 +96,50 @@ describe('getTextPoolInLanguage (VSP GetTextPoolInLanguage port)', () => {
     expect(result.missing).toEqual(['selections', 'headings']);
     // symbols 仍正常解析（TXT_HELLO/TXT_EMPTY 两条 I 类条目）
     expect(result.entries.map(e => e.id)).toEqual(['I', 'I']);
+    expect(http.calls).toHaveLength(3);
+  });
+
+  it('keeps a successful empty resource distinct from three missing resources', async () => {
+    const http = httpMock({ notFoundSubs: ['symbols', 'selections'] });
+    await expect(getTextPoolInLanguage(http as any, { program: 'ZPROG' })).resolves.toMatchObject({
+      entries: [], missing: ['symbols', 'selections']
+    });
+    expect(http.calls).toHaveLength(3);
+  });
+
+  it('does one metadata GET when all text resources return numeric 404', async () => {
+    const notFound = AdtErrorException.create(404, {}, 'TEXT_RESOURCE', 'Resource not found');
+    const request = jest.fn().mockRejectedValueOnce(notFound).mockRejectedValueOnce(notFound)
+      .mockRejectedValueOnce(notFound).mockResolvedValueOnce({
+        body: '<program adtcore:name="ZPROG" adtcore:type="PROG/P"/>'
+      });
+    await expect(getTextPoolInLanguage({ request } as any, { program: 'ZPROG' })).rejects.toMatchObject({
+      code: 'TEXT_ELEMENTS_RESOURCE_UNAVAILABLE', programName: 'ZPROG',
+      categories: ['symbols', 'selections', 'headings'], cause: notFound
+    });
+    expect(request).toHaveBeenCalledTimes(4);
+    expect(request.mock.calls[3][0]).toBe('/sap/bc/adt/programs/programs/zprog');
+    expect(request.mock.calls[3][1].method ?? 'GET').toBe('GET');
+  });
+
+  it.each([404, 401, 403])('preserves the host HTTP %i failure after three resource 404s', async status => {
+    const hostFailure = AdtErrorException.create(status, {}, 'PROGRAM', 'Host request failed');
+    const notFound = AdtErrorException.create(404, {}, 'TEXT_RESOURCE', 'Resource not found');
+    const request = jest.fn().mockRejectedValueOnce(notFound).mockRejectedValueOnce(notFound)
+      .mockRejectedValueOnce(notFound).mockRejectedValueOnce(hostFailure);
+    await expect(getTextPoolInLanguage({ request } as any, { program: 'ZPROG' })).rejects.toBe(hostFailure);
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([
+    new Error('Backend failure mentioning 404'),
+    AdtErrorException.create(401, {}, '', 'Backend failure mentioning 404'),
+    AdtErrorException.create(403, {}, '', 'Backend failure mentioning 404'),
+    { status: 404, response: { status: 403 } }
+  ])('preserves non-404 or ambiguous text resource failures without probing the host', async error => {
+    const request = jest.fn().mockRejectedValue(error);
+    await expect(getTextPoolInLanguage({ request } as any, { program: 'ZPROG' })).rejects.toBe(error);
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
   it('rejects malformed program names and language keys', async () => {

@@ -1,5 +1,6 @@
 import { AdtHTTP } from "../AdtHTTP"
-import { adtException } from "../AdtException"
+import { adtException, adtHttpStatus, isAdtError, isCsrfError } from "../AdtException"
+import { objectStructure } from "./objectstructure"
 
 export interface TextElement {
   id: string
@@ -14,6 +15,90 @@ export interface TextElementsResult {
 }
 
 export type TextElementCategory = "symbols" | "selections" | "headings"
+
+export interface TextElementsReadOptions {
+  /** Public reads can reject ambiguous 404s while write previews retain their default. */
+  strict?: boolean
+  /** In strict mode, verify a canonical program host after a text resource 404. Defaults to true. */
+  probeProgram?: boolean
+}
+
+/** Uses numeric HTTP status only. ADT XML exceptions may carry status solely in err. */
+export function isTextElementsNotFound(error: unknown): boolean {
+  return hasExactTextElementsStatus(error, 404)
+}
+
+function hasExactTextElementsStatus(error: unknown, expected: number): boolean {
+  if (isCsrfError(error)) return false
+  const status = adtHttpStatus(error)
+  if (status !== undefined)
+    return status === expected && (!isAdtError(error) || error.err === expected)
+  if (isAdtError(error)) return error.err === expected
+  if (typeof error !== "object" || error === null) return false
+  const candidate = error as { status?: unknown; response?: { status?: unknown } }
+  // Conflicting adapter fields cannot establish an exact status.
+  const statuses = [candidate.status, candidate.response?.status]
+    .filter(value => value !== undefined)
+  return statuses.length > 0 && statuses.every(value => value === expected)
+}
+
+function normalizeTextElementsProgram(program: string): string {
+  const name = program.trim().toUpperCase()
+  if (name.length > 40 || !/^(?:\/[A-Z0-9_]{1,9}\/)?[A-Z0-9_$]+$/.test(name))
+    throw adtException("Invalid text elements program name")
+  return name
+}
+
+/**
+ * One independent GET of the program metadata resource, with identity validation.
+ * A failed GET retains its original ADT/HTTP exception, including 401/403/404.
+ */
+export async function probeTextElementsProgram(h: AdtHTTP, program: string): Promise<void> {
+  const name = normalizeTextElementsProgram(program)
+  const host = `/sap/bc/adt/programs/programs/${encodeURIComponent(name.toLowerCase())}`
+  const structure = await objectStructure(h, host)
+  if (structure.metaData["adtcore:name"]?.toUpperCase() !== name ||
+      structure.metaData["adtcore:type"] !== "PROG/P")
+    throw adtException("Program host GET did not return the requested PROG/P metadata")
+}
+
+/** An independently verified program has missing ADT text resources. No backend body is included. */
+export class TextElementsResourceUnavailableError extends Error {
+  readonly code = "TEXT_ELEMENTS_RESOURCE_UNAVAILABLE"
+  readonly programName: string
+  readonly categories: readonly TextElementCategory[]
+
+  constructor(program: string, categories: readonly TextElementCategory[], cause: unknown) {
+    const name = normalizeTextElementsProgram(program)
+    const missing = (["symbols", "selections", "headings"] as const)
+      .filter(category => categories.includes(category))
+    super(`Program ${name} exists, but ADT text resources returned HTTP 404 (${missing.join(", ")}). Text pool contents are undetermined.`, { cause })
+    this.name = "TextElementsResourceUnavailableError"
+    this.programName = name
+    this.categories = missing
+  }
+}
+
+/** Only bounded status information may leave the ADT layer in a tool error. */
+export function textElementsReadErrorDetail(error: unknown): string | undefined {
+  if (error instanceof TextElementsResourceUnavailableError) return `${error.code}: ${error.message}`
+  if (isTextElementsNotFound(error)) return 'ADT returned HTTP 404. Verify the program name, resource and read access.'
+  if (hasExactTextElementsStatus(error, 406)) return 'ADT returned HTTP 406 for the requested text media type.'
+  const status = adtHttpStatus(error) ?? (isAdtError(error) ? error.err : undefined)
+  if (status === 401) return 'ADT returned HTTP 401. Verify the SAP connection credentials.'
+  if (status === 403) return 'ADT returned HTTP 403. Verify SAP read authorization.'
+}
+
+/** Derive a host only from the exact program text base URI, never from an arbitrary raw URI. */
+function textElementsProgram(url: string): string | undefined {
+  const match = /^\/sap\/bc\/adt\/textelements\/programs\/([^/?#]+)$/.exec(url)
+  if (!match) return undefined
+  try {
+    return normalizeTextElementsProgram(decodeURIComponent(match[1]))
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * Builds the text elements base URL for an object.
@@ -138,28 +223,29 @@ export function formatTextElements(
 export async function getTextElements(
   h: AdtHTTP,
   url: string,
-  category: TextElementCategory = "symbols"
+  category: TextElementCategory = "symbols",
+  options: TextElementsReadOptions = {}
 ): Promise<TextElementsResult> {
   const programName = url.split("/").pop() || url
-  // 真机实证（2026-09-30，sap-demo）：该端点只认 text/plain（adt.textelements.v1
-  // 会 415 "The message content is not acceptable"）——响应体即文本池源
-  // （@MaxLength + KEY=TEXT 行），parseTextElements 按源形态解析。
-  const accept = 'text/plain'
+  const program = options.strict ? textElementsProgram(url) : undefined
+  const resource = `${url}/source/${category}`
   try {
-    const response = await h.request(`${url}/source/${category}`, {
-      headers: { Accept: accept }
+    // sap-demo accepts text/plain. dev200 (BASIS 816) requires the per-category media type.
+    const response = await h.request(resource, { headers: { Accept: 'text/plain' } }).catch(error => {
+      if (!program || !hasExactTextElementsStatus(error, 406)) throw error
+      return h.request(resource, { headers: { Accept: `application/vnd.sap.adt.textelements.${category}.v1` } })
     })
     return {
       textElements: parseTextElements(response.body),
       programName: decodeURIComponent(programName)
     }
-  } catch (e: any) {
-    if (e?.response?.status === 404 || e?.status === 404)
-      return {
-        textElements: [],
-        programName: decodeURIComponent(programName)
-      }
-    throw e
+  } catch (error) {
+    if (!isTextElementsNotFound(error)) throw error
+    if (!options.strict)
+      return { textElements: [], programName: decodeURIComponent(programName) }
+    if (!program || options.probeProgram === false) throw error
+    await probeTextElementsProgram(h, program)
+    throw new TextElementsResourceUnavailableError(program, [category], error)
   }
 }
 

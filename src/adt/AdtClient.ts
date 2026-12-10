@@ -336,6 +336,7 @@ import {
   setTextElements,
   TextElement,
   TextElementsResult,
+  TextElementsReadOptions,
   textElementsUrl,
   TextElementCategory,
   rapGenValidateInitial,
@@ -1988,15 +1989,17 @@ export class ADTClient {
 
   /**
    * Retrieves text elements (selection texts) for an ABAP object.
-   * Returns an empty array when the object has no text elements (404).
+   * Defaults to empty on 404 for write-preview compatibility.
+   * Public reads can opt into strict diagnostics with an independent program host GET.
    *
    * @param url Text elements base URL — use {@link ADTClient.textElementsUrl} to build it
    */
   public getTextElements(
     url: string,
-    category?: TextElementCategory
+    category?: TextElementCategory,
+    options?: TextElementsReadOptions
   ): Promise<TextElementsResult> {
-    return getTextElements(this.h, url, category)
+    return getTextElements(this.h, url, category, options)
   }
 
   /**

@@ -6,6 +6,12 @@ import type {
   SearchResult
 } from '../../adt/index.js'
 import { ADTClient, controlledSourceObjectUrl, isClassStructure } from '../../adt/index.js'
+import type { CompatibilityObservation } from '../../config/SapCompatibilityObservation.js'
+import {
+  assertCdsCreationCompatibility,
+  selectCdsCreationCompatibility,
+  type CdsCreationCompatibility
+} from '../../adt/index.js'
 import { RepositoryCreationOutcomeUnknownError } from '../RepositoryObjectCreationWorkflow.js'
 import type {
   PreparedRepositoryCreation,
@@ -53,7 +59,11 @@ export class SourceObjectCreationAdapter implements RepositoryObjectCreationAdap
   constructor(
     objectKind: ControlledSourceObjectKind,
     private readonly client: ControlledCreationAdtClient,
-    private readonly policy: SafetyPolicy
+    private readonly policy: SafetyPolicy,
+    private readonly options?: {
+      observe?: (observation: CompatibilityObservation) => void
+      currentBasisRelease?: () => number | undefined
+    }
   ) {
     this.objectKind = objectKind
   }
@@ -94,9 +104,10 @@ export class SourceObjectCreationAdapter implements RepositoryObjectCreationAdap
       throw new Error(`Referenced object ${referencedObjectName} was not found for ${this.objectKind}.`)
     }
     if (reference) await assertActiveReference(this.client, reference, this.objectKind)
-    const legacyDdl = this.objectKind === 'CDS_DATA_DEFINITION' && context?.basisRelease === 751
     const packageMetadata = this.objectKind === 'CDS_DATA_DEFINITION'
-      ? await readCreationPackageIdentity(this.client, packageName, this.policy.sapUser, context?.basisRelease)
+      ? await readCreationPackageIdentity(
+        this.client, packageName, this.policy.sapUser, context?.basisRelease, this.options?.observe
+      )
       : await this.client.readControlledPackage(packageName)
     const language = packageMetadata.language || packageMetadata.masterLanguage
     const masterLanguage = packageMetadata.masterLanguage || language
@@ -105,10 +116,15 @@ export class SourceObjectCreationAdapter implements RepositoryObjectCreationAdap
     if (!language || !masterLanguage || !masterSystem || !responsible) {
       throw new Error(`Package ${packageName} did not expose the identity metadata required for controlled creation.`)
     }
+    const cdsCreationCompatibility = this.objectKind === 'CDS_DATA_DEFINITION'
+      ? selectCdsCreationCompatibility(context?.basisRelease, packageObject['adtcore:uri'])
+      : undefined
     const input: ControlledSourceObjectInput = {
       objectKind: this.objectKind, adtType, name, description, packageName, transportRequest,
       language, masterLanguage, masterSystem, responsible,
-      ...(legacyDdl ? { basisRelease: 751 } : {})
+      ...(cdsCreationCompatibility ? {
+        basisRelease: context?.basisRelease, cdsCreationCompatibility
+      } : {})
     }
     assertValidation(await this.client.validateControlledSourceObject(input), name)
     const [transportInfo, transportDetails] = await Promise.all([
@@ -118,6 +134,11 @@ export class SourceObjectCreationAdapter implements RepositoryObjectCreationAdap
     assertTransportAvailable(transportInfo, transportDetails, transportRequest)
     const objectUrl = controlledSourceObjectUrl(this.objectKind, name)
 
+    if (cdsCreationCompatibility) {
+      this.recordCompatibility(cdsCreationCompatibility, 'configured-rule',
+        context?.basisRelease === undefined ? 'unknown' : 'ok',
+        context?.basisRelease === undefined ? 'cds_basis_unknown_default' : 'cds_configured_rule_selected')
+    }
     return {
       target: { objectKind: this.objectKind, objectName: name, adtType, parentName: packageName },
       transportRequest,
@@ -130,7 +151,8 @@ export class SourceObjectCreationAdapter implements RepositoryObjectCreationAdap
       } satisfies SourceObjectPayload,
       review: {
         objectKind: this.objectKind, name, description, packageName, transportRequest, source,
-        referencedObjectName, sourceHash: sourceHash(source), shellContract: { adtType, objectUrl }
+        referencedObjectName, sourceHash: sourceHash(source), shellContract: { adtType, objectUrl },
+        ...(cdsCreationCompatibility ? { compatibility: cdsCreationCompatibility } : {})
       },
       compensationLimits: [
         'Only the object proven to have been created by the current plan may be deleted.',
@@ -140,6 +162,19 @@ export class SourceObjectCreationAdapter implements RepositoryObjectCreationAdap
   }
 
   async execute(
+    plan: RepositoryCreationPlan,
+    recordStage: (stage: string, success: boolean, message?: string) => void
+  ): Promise<RepositoryCreationExecutionResult> {
+    const payload = sourceObjectPayload(plan)
+    this.revalidateCompatibility(payload)
+    const result = await this.executePrepared(plan, recordStage)
+    if (payload.input.cdsCreationCompatibility) {
+      this.recordCompatibility(payload.input.cdsCreationCompatibility, 'read-observed', 'ok', 'cds_readback_verified')
+    }
+    return result
+  }
+
+  private async executePrepared(
     plan: RepositoryCreationPlan,
     recordStage: (stage: string, success: boolean, message?: string) => void
   ): Promise<RepositoryCreationExecutionResult> {
@@ -168,6 +203,9 @@ export class SourceObjectCreationAdapter implements RepositoryObjectCreationAdap
     const artifactClient = input.objectKind === 'ABAP_CLASS'
       ? this.requireStatelessClassClient()
       : this.client
+    // Recheck cached facts immediately before the first write, including facts
+    // that changed while the asynchronous validation/transport reads ran.
+    this.revalidateCompatibility(payload)
     try {
       creation = await artifactClient.createControlledSourceObjectShell(input)
     } catch (error) {
@@ -188,8 +226,9 @@ export class SourceObjectCreationAdapter implements RepositoryObjectCreationAdap
       assertStructureIdentity(createdStructure, input)
     }
     plan.actualResources = [{ type: input.adtType, name: input.name }]
-    const legacyDdl = input.objectKind === 'CDS_DATA_DEFINITION' && input.basisRelease === 751
-    const sourceUrl = legacyDdl ? `${objectUrl}/source/main` : sourceUrlFromStructure(createdStructure, objectUrl)
+    const decision = input.cdsCreationCompatibility
+    const sourceUrl = decision?.sourceRule === 'canonical-main'
+      ? `${objectUrl}/source/main` : sourceUrlFromStructure(createdStructure, objectUrl)
     recordStage('RESOLVE_CREATED_OBJECT', true, sourceUrl)
 
     const lock = await this.client.lock(objectUrl, 'MODIFY')
@@ -230,17 +269,17 @@ export class SourceObjectCreationAdapter implements RepositoryObjectCreationAdap
         'adtcore:uri': objectUrl,
         'adtcore:type': input.adtType,
         'adtcore:name': input.name,
-        'adtcore:parentUri': legacyDdl ? '' : payload.packageUrl
+        'adtcore:parentUri': decision?.activationParentUri ?? payload.packageUrl
       }, true)
     } catch (error) {
       throw unknownWrite('Source object activation', error)
     }
     assertActivation(activation, 'ACTIVATE_OBJECT')
     recordStage('ACTIVATE_OBJECT', true)
-    const readbackVersion = legacyDdl ? 'active' : 'workingArea'
+    const readbackVersion = decision?.readbackVersion ?? 'workingArea'
     const active = await artifactClient.objectStructure(objectUrl, readbackVersion)
     assertStructureIdentity(active, input)
-    const activeSourceUrl = legacyDdl ? sourceUrl : sourceUrlFromStructure(active, objectUrl)
+    const activeSourceUrl = decision?.sourceRule === 'canonical-main' ? sourceUrl : sourceUrlFromStructure(active, objectUrl)
     const actualSource = await artifactClient.getObjectSource(activeSourceUrl, { version: readbackVersion })
     const comparison = input.objectKind === 'ABAP_CLASS'
       ? compareAbapClassSources(source, actualSource)
@@ -267,6 +306,34 @@ export class SourceObjectCreationAdapter implements RepositoryObjectCreationAdap
     assertTargetAbsent(await this.client.searchObject(input.name, input.adtType, 10), input.name, input.adtType)
     recordStage('COMPENSATE_CREATED_OBJECT', true)
     return true
+  }
+
+  private revalidateCompatibility(payload: SourceObjectPayload): void {
+    if (this.objectKind !== 'CDS_DATA_DEFINITION') return
+    const decision = payload.input.cdsCreationCompatibility
+    try {
+      assertCdsCreationCompatibility(decision, payload.packageUrl, this.options?.currentBasisRelease?.())
+    } catch (error) {
+      this.recordCompatibility(decision, 'configured-rule', 'error',
+        error instanceof Error && error.message.startsWith('CDS_COMPATIBILITY_DRIFT:')
+          ? 'cds_compatibility_drift' : 'cds_compatibility_plan_invalid')
+      throw error
+    }
+  }
+
+  private recordCompatibility(
+    decision: CdsCreationCompatibility | undefined,
+    evidence: CompatibilityObservation['evidence'],
+    status: CompatibilityObservation['status'],
+    reason: 'cds_basis_unknown_default' | 'cds_configured_rule_selected' | 'cds_compatibility_drift'
+      | 'cds_compatibility_plan_invalid' | 'cds_readback_verified'
+  ): void {
+    try {
+      this.options?.observe?.({ operationId: 'repository.cds.create', ruleVersion: 1,
+        route: decision?.route ?? null, status, evidence, reason })
+    } catch {
+      // Reporting must not turn a completed write into a failed operation.
+    }
   }
 
   private requireStatelessClassClient(): ControlledCreationAdtClient {

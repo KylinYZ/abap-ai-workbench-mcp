@@ -2,6 +2,8 @@ import type { AdtHTTP } from './AdtHTTP'
 import { fullParse } from './utilities.js'
 import { resolveObjectSourceUrl, type RevisionSourceKind } from './RevisionSourceApi.js'
 import { normalizeLanguageKey } from './MessageClassReadApi.js'
+import { isTextElementsNotFound, probeTextElementsProgram, TextElementsResourceUnavailableError,
+  type TextElementCategory } from './api/textelements.js'
 
 /**
  * ============================================================================
@@ -25,7 +27,7 @@ import { normalizeLanguageKey } from './MessageClassReadApi.js'
  *   - 文本池：/sap/bc/adt/textelements/programs/<名>/source/{symbols,
  *     selections,headings}，Accept vnd.sap.adt.textelements.<子>.v1，响应为
  *     key=value 行文本（@ 开头为指令）；单子资源 404 不致命（无选屏的程序
- *     没有 S 段，"缺失"本身就是答案，VSP L303-312）
+ *     没有 S 段，VSP L303-312）；三个子资源均为 404 时复核程序元数据。
  *
  * 业务规则：
  *   - 全部只读（GET），无锁无传输无写入；VSP 的写入方向（WriteMessageClassTexts/
@@ -73,7 +75,7 @@ export interface GetTextPoolResult {
   program: string
   language: string
   entries: TextPoolEntry[]
-  /** 各子资源读取情况（404 的子资源列在此处而非报错）。 */
+  /** 至少一个子资源可读时，其余返回 404 的子资源列在此处。 */
   missing: string[]
 }
 
@@ -200,7 +202,7 @@ function normalizeRepositoryNameLike(value: unknown, capability: string, maxLeng
 /**
  * 按语言读取程序文本池（VSP GetTextPoolInLanguage L255-329）：三个子资源
  * （symbols/selections/headings）各自 GET，key=value 行文本；单子资源 404
- * 记入 missing 而不报错；@ 开头指令行跳过。
+ * 记入 missing；全部 404 时复核宿主；@ 开头指令行跳过。
  */
 export async function getTextPoolInLanguage(
   h: AdtHTTP,
@@ -211,12 +213,14 @@ export async function getTextPoolInLanguage(
   const language = normalizeLanguageKey(input?.language ?? 'EN', capability)
 
   const entries: TextPoolEntry[] = []
-  const missing: string[] = []
-  for (const sub of [
+  const missing: TextElementCategory[] = []
+  let notFoundCause: unknown
+  const subResources = [
     { name: 'symbols', id: 'I' as const },
     { name: 'selections', id: 'S' as const },
     { name: 'headings', id: 'H' as const }
-  ]) {
+  ] as const
+  for (const sub of subResources) {
     const path = `/sap/bc/adt/textelements/programs/${encodeURIComponent(program)}/source/${sub.name}`
     let body: string
     try {
@@ -227,15 +231,10 @@ export async function getTextPoolInLanguage(
       })
       body = typeof response.body === 'string' ? response.body : String(response.body ?? '')
     } catch (error) {
-      // 单个子资源 404 不是"没有文本池"：无选屏的程序没有 S 段（VSP L303-312）。
-      // 404 识别兼容 AdtHttpException 的 status getter 与 message 文本两种形态。
-      const status = (error as { status?: unknown })?.status
-      const message = error instanceof Error ? error.message : String(error)
-      if (status === 404 || /\b404\b/.test(message)) {
-        missing.push(sub.name)
-        continue
-      }
-      throw error
+      if (!isTextElementsNotFound(error)) throw error
+      missing.push(sub.name)
+      notFoundCause ??= error
+      continue
     }
     for (const rawLine of body.split('\n')) {
       const line = rawLine.replace(/\r$/, '')
@@ -248,6 +247,10 @@ export async function getTextPoolInLanguage(
       if (key === '') continue
       entries.push({ id: sub.id, key, text: line.slice(eq + 1) })
     }
+  }
+  if (missing.length === subResources.length) {
+    await probeTextElementsProgram(h, program)
+    throw new TextElementsResourceUnavailableError(program, missing, notFoundCause)
   }
   return { program, language, entries, missing }
 }
