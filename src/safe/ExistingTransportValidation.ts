@@ -28,6 +28,10 @@ export interface ExistingTransportTarget {
   importObjectRoot?: boolean;
   /** Import-only: CTS explicitly listed the request for the exact target package. */
   importCreatePackageConfirmed?: boolean;
+  /** Import package-anchor checks need independent proof for every existing update. */
+  importExistingUpdate?: boolean;
+  /** Successful package availability permits a proven, currently unregistered update. */
+  importUpdatePackageConfirmed?: boolean;
 }
 
 export interface ExistingTransportEvidence {
@@ -37,7 +41,7 @@ export interface ExistingTransportEvidence {
   /** 751 preview accepted this exact unclassified task. Readback must prove S. */
   taskType?: 'X';
   registrationKind?: 'LIMU_REPS';
-  reason?: 'NEW_OBJECT_CREATE';
+  reason?: 'NEW_OBJECT_CREATE' | 'UNREGISTERED_OBJECT_UPDATE';
   registrationReadback?: 'CURRENT_USER_TASK_PROVEN';
 }
 
@@ -72,9 +76,10 @@ export async function validateExistingTransport(
   assertPackage?: (packageName?: string) => unknown,
   parallelReads = false
 ): Promise<ExistingTransportEvidence> {
-  const { compatibilityRequired, creationEvidenceRequired } =
+  const { compatibilityRequired, creationEvidenceRequired, packageConfirmed } =
     await validateAvailability(client, target, transportRequest, sapUser, allowedStatuses, assertPackage);
-  if (!compatibilityRequired && !creationEvidenceRequired) return { channel: 'ADT', transportRequest };
+  if (!compatibilityRequired && !creationEvidenceRequired && !target.importExistingUpdate) return { channel: 'ADT', transportRequest };
+  if (target.importExistingUpdate) target = { ...target, importUpdatePackageConfirmed: packageConfirmed && !compatibilityRequired };
   if (creationEvidenceRequired) target = { ...target, importCreatePackageConfirmed: true };
   return readTaskEvidence(client, target, transportRequest, sapUser, parallelReads);
 }
@@ -107,7 +112,9 @@ export async function validateExistingTransportBatch(
   const creationTarget = targets.find(requiresCreationEvidence);
   const { compatibilityRequired, creationEvidenceRequired, packageConfirmed } =
     await validateAvailability(client, creationTarget ?? targets[0], transportRequest, sapUser, ['D'], assertPackage);
-  if (!compatibilityRequired && !creationEvidenceRequired) return targets.map(() => ({ channel: 'ADT', transportRequest }));
+  if (!compatibilityRequired && !creationEvidenceRequired && !targets.some(target => target.importExistingUpdate)) {
+    return targets.map(() => ({ channel: 'ADT', transportRequest }));
+  }
   if (!client.runQuery) throw evidenceMissing('READ_ONLY_SQL_UNAVAILABLE');
   const snapshot = new Map<string, Promise<TransportQueryResult>>();
   const queryClient = {
@@ -118,12 +125,13 @@ export async function validateExistingTransportBatch(
   };
   const result: ExistingTransportEvidence[] = [];
   for (const target of targets) {
-    if (!compatibilityRequired && !requiresCreationEvidence(target)) {
+    if (!compatibilityRequired && !requiresCreationEvidence(target) && !target.importExistingUpdate) {
       result.push({ channel: 'ADT', transportRequest });
       continue;
     }
     result.push(await readTaskEvidence(queryClient, {
-      ...target, importCreatePackageConfirmed: packageConfirmed
+      ...target, importCreatePackageConfirmed: packageConfirmed,
+      importUpdatePackageConfirmed: target.importExistingUpdate && packageConfirmed && !compatibilityRequired
     }, transportRequest, sapUser, parallelReads));
   }
   // A first create classifies X→S and would invalidate later frozen X entries.
@@ -317,6 +325,17 @@ function initialColumn(result: TransportQueryResult, row: Record<string, unknown
   return result.columns?.some(item => item.name.toUpperCase().split(/[.~]/).pop() === name) ? '' : undefined;
 }
 
+/** An empty values array proves absence only with the actual projected schema. */
+function assertExactLookup(result: TransportQueryResult, fields: string[], limit: number): void {
+  if (!result || !Array.isArray(result.columns) || !Array.isArray(result.values)
+    || result.values.length >= limit
+    || !fields.every(field => result.columns!.some(item => item && typeof item.name === 'string'
+      && item.name.toUpperCase().split(/[.~]/).pop() === field))
+    || result.values.some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
+    throw evidenceMissing('COMPLETE_EXACT_LOOKUP_REQUIRED');
+  }
+}
+
 async function readTaskEvidence(
   client: Pick<ExistingTransportClient, 'runQuery'>,
   target: ExistingTransportTarget,
@@ -348,6 +367,8 @@ async function readTaskEvidence(
   const legacyProgram = target.basisRelease === 751 && r3trType === 'PROG'
     && (usesImportObjectRoot(target) ? target.checkUri === importObjectRoot(target)
       : target.checkUri.toLowerCase() === `/sap/bc/adt/programs/programs/${encodeURIComponent(objectName.toLowerCase())}/source/main`);
+  const importUpdate = target.importExistingUpdate === true && target.exists;
+  const globalProgram = legacyProgram || (importUpdate && r3trType === 'PROG');
   if (requireClassifiedTask && !legacyProgram) throw evidenceMissing('EXACT_751_PROGRAM_MAIN_SOURCE_REQUIRED');
   if (legacyProgram && objectName.length > 40) throw evidenceMissing('EXACT_PROGRAM_MAIN_SOURCE_REQUIRED');
   try {
@@ -355,13 +376,14 @@ async function readTaskEvidence(
       `SELECT trkorr, strkorr, trstatus, trfunction, as4user FROM e070 WHERE trkorr = ${request}${legacyProgram ? '' : " AND strkorr = ''"}`, 3, true
     );
     const readDirectory = () => runner(
-      `SELECT pgmid, object, obj_name, devclass FROM tadir WHERE pgmid = 'R3TR' AND object = ${type} AND obj_name = ${name}`, 3, true
+      `SELECT pgmid, object, obj_name, devclass${importUpdate ? ', delflag' : ''} FROM tadir WHERE pgmid = 'R3TR' AND object = ${type} AND obj_name = ${name}${importUpdate ? " AND delflag = ' '" : ''}`, 3, true
     );
     const readTasks = () => runner(
       `SELECT trkorr, strkorr, trstatus, trfunction, as4user FROM e070 WHERE strkorr = ${request} AND as4user = ${quoteSqlToken(user)}`, 101, true
     );
     const wave = parallelReads ? await mapReadOperations([readHeader, readDirectory, readTasks], read => read(), true) : undefined;
     const headerResult = wave ? wave[0] : await readHeader();
+    if (importUpdate) assertExactLookup(headerResult, ['TRKORR', 'STRKORR', 'TRSTATUS', 'TRFUNCTION', 'AS4USER'], 3);
     const headers = headerResult.values;
     const parentRequest = headers?.length === 1 ? column(headers[0], 'STRKORR') : undefined;
     if (legacyProgram && headers?.length === 1 && column(headers[0], 'TRKORR') === transportRequest
@@ -387,7 +409,9 @@ async function readTaskEvidence(
       || column(headers[0], 'TRFUNCTION') !== 'K') {
       throw evidenceMissing('EXACT_MODIFIABLE_WORKBENCH_REQUEST_REQUIRED');
     }
-    const directory = (wave ? wave[1] : await readDirectory()).values;
+    const directoryResult = wave ? wave[1] : await readDirectory();
+    if (importUpdate) assertExactLookup(directoryResult, ['PGMID', 'OBJECT', 'OBJ_NAME', 'DEVCLASS', 'DELFLAG'], 3);
+    const directory = directoryResult.values;
     if ((newImport || requireCreationRegistration) && column(headers[0], 'AS4USER') !== user) {
       throw evidenceMissing('CURRENT_USER_OWNED_REQUEST_REQUIRED');
     }
@@ -397,10 +421,13 @@ async function readTaskEvidence(
       || column(directory[0], 'PGMID') !== 'R3TR'
       || column(directory[0], 'OBJECT') !== r3trType
       || column(directory[0], 'OBJ_NAME') !== objectName
-      || column(directory[0], 'DEVCLASS') !== packageName) {
+      || column(directory[0], 'DEVCLASS') !== packageName
+      || (importUpdate && initialColumn(directoryResult, directory[0], 'DELFLAG') !== '')) {
       throw evidenceMissing('EXACT_OBJECT_PACKAGE_MEMBERSHIP_REQUIRED');
     }
-    const tasks = (wave ? wave[2] : await readTasks()).values;
+    const taskResult = wave ? wave[2] : await readTasks();
+    if (importUpdate) assertExactLookup(taskResult, ['TRKORR', 'STRKORR', 'TRSTATUS', 'TRFUNCTION', 'AS4USER'], 101);
+    const tasks = taskResult.values;
     if (!tasks || tasks.length >= 101) throw evidenceMissing('COMPLETE_CURRENT_USER_TASK_LIST_REQUIRED');
     // ED1 751 evidence proves server-side X→S for program writes. Existing edits
     // still need their exact locked registration below, including for X tasks.
@@ -426,29 +453,44 @@ async function readTaskEvidence(
         ...(unclassifiedTask ? { taskType: 'X' as const } : {}) };
     }
     const entryResults: TransportQueryResult[] = [];
-    if (legacyProgram) {
+    if (globalProgram) {
       entryResults.push(await runner(
-        `SELECT trkorr, pgmid, object, obj_name, objfunc, lockflag FROM e071 WHERE pgmid = 'R3TR' AND object = 'PROG' AND obj_name = ${name} AND objfunc = '' AND lockflag = 'X'`, 101, true
+        `SELECT trkorr, pgmid, object, obj_name, objfunc, lockflag FROM e071 WHERE pgmid = 'R3TR' AND object = 'PROG' AND obj_name = ${name}${legacyProgram ? " AND objfunc = ''" : ''} AND lockflag = 'X'`, 101, true
       ));
       entryResults.push(await runner(
-        `SELECT trkorr, pgmid, object, obj_name, objfunc, lockflag FROM e071 WHERE pgmid = 'LIMU' AND object = 'REPS' AND obj_name = ${name} AND objfunc = '' AND lockflag = 'X'`, 101, true
+        `SELECT trkorr, pgmid, object, obj_name, objfunc, lockflag FROM e071 WHERE pgmid = 'LIMU' AND object = 'REPS' AND obj_name = ${name}${legacyProgram ? " AND objfunc = ''" : ''} AND lockflag = 'X'`, 101, true
+      ));
+    } else if (importUpdate) {
+      entryResults.push(await runner(
+        `SELECT trkorr, pgmid, object, obj_name, objfunc, lockflag FROM e071 WHERE pgmid = 'R3TR' AND object = ${type} AND obj_name = ${name} AND lockflag = 'X'`, 101, true
       ));
     } else {
       entryResults.push(await runner(
         `SELECT trkorr, pgmid, object, obj_name, objfunc, lockflag FROM e071 WHERE trkorr IN (${eligible.map(quoteSqlToken).join(', ')}) AND pgmid = 'R3TR' AND object = ${type} AND obj_name = ${name} AND objfunc = '' AND lockflag = 'X'`, 101, true
       ));
     }
+    if (importUpdate) {
+      for (const result of entryResults) {
+        assertExactLookup(result, ['TRKORR', 'PGMID', 'OBJECT', 'OBJ_NAME', 'OBJFUNC', 'LOCKFLAG'], 101);
+      }
+      if (entryResults.every(result => result.values!.length === 0) && target.importUpdatePackageConfirmed) {
+        if (eligible.length !== 1 || eligibleRows.length !== 1) {
+          throw evidenceMissing('UNIQUE_MODIFIABLE_CURRENT_USER_WORKBENCH_TASK_REQUIRED');
+        }
+        return { channel: 'CURRENT_USER_TASK', transportRequest, task: eligible[0], reason: 'UNREGISTERED_OBJECT_UPDATE' };
+      }
+    }
     if (entryResults.some(result => !result.values || result.values.length >= 101)) {
       throw evidenceMissing('COMPLETE_EXACT_TASK_REGISTRATION_REQUIRED');
     }
-    const entries = entryResults.flatMap((result, index) => result.values!.map(row => ({ row, result, limu: legacyProgram && index === 1 })));
+    const entries = entryResults.flatMap((result, index) => result.values!.map(row => ({ row, result, limu: globalProgram && index === 1 })));
     // Historical neutral rows survive object deletion. Only a live X lock is evidence.
     const registered = entries.filter(({ row, result, limu }) => {
       const objectFunction = initialColumn(result, row, 'OBJFUNC');
       return eligible.includes(column(row, 'TRKORR') ?? '')
         && column(row, 'PGMID') === (limu ? 'LIMU' : 'R3TR') && column(row, 'OBJECT') === (limu ? 'REPS' : r3trType)
         && column(row, 'OBJ_NAME') === objectName && column(row, 'LOCKFLAG') === 'X'
-        && (objectFunction === '' || (limu && objectFunction === undefined));
+        && (objectFunction === '' || (legacyProgram && limu && objectFunction === undefined));
     });
     const taskNumbers = new Set(registered.map(({ row }) => column(row, 'TRKORR')));
     if (registered.length !== entries.length || taskNumbers.size !== 1) {
@@ -472,7 +514,8 @@ export async function revalidateExistingTransportTask(
 ): Promise<void> {
   if (evidence.channel !== 'CURRENT_USER_TASK') return;
   const current = await readTaskEvidence(client, {
-    ...target, importCreatePackageConfirmed: evidence.reason === 'NEW_OBJECT_CREATE'
+    ...target, importCreatePackageConfirmed: evidence.reason === 'NEW_OBJECT_CREATE',
+    importUpdatePackageConfirmed: evidence.reason === 'UNREGISTERED_OBJECT_UPDATE'
   }, evidence.transportRequest, sapUser, parallelReads);
   assertTransportEvidenceUnchanged(evidence, current);
 }
@@ -494,10 +537,11 @@ export async function verifyExistingTransportRegistration(
       assertTransportEvidenceUnchanged({ ...evidence, reason: undefined, taskType: undefined,
         registrationKind: registered.registrationKind }, registered);
     } else {
-      const registered = await readTaskEvidence(client, target, evidence.transportRequest, sapUser, parallelReads, false, evidence.taskType === 'X');
+      const registered = await readTaskEvidence(client, { ...target, importUpdatePackageConfirmed: false }, evidence.transportRequest, sapUser, parallelReads, false, evidence.taskType === 'X');
       // Successful readback consumes the preview's X marker only when the same
       // task is now classified S. A remaining X remains an unknown write outcome.
-      assertTransportEvidenceUnchanged({ ...evidence, taskType: undefined }, registered);
+      assertTransportEvidenceUnchanged({ ...evidence, taskType: undefined,
+        ...(evidence.reason === 'UNREGISTERED_OBJECT_UPDATE' ? { reason: undefined, registrationKind: registered.registrationKind } : {}) }, registered);
     }
   } catch (error) {
     throw new SafeAbapError('TRANSPORT_REGISTRATION_UNKNOWN', 'transport-registration',

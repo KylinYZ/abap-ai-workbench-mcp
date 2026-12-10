@@ -349,6 +349,40 @@ export class RepositoryObjectImportWorkflow {
 
   private get reads() { return this.deps.readClient ?? this.deps.client; }
 
+  /** Validate the TADIR existence lookup shape before treating its rows as evidence. */
+  private validateTadirLookup(
+    columns: Array<{ name: string }> | undefined,
+    values: Record<string, unknown>[] | undefined,
+    maxRows: number
+  ): Set<string> {
+    const fields = ['OBJECT', 'OBJ_NAME', 'DELFLAG'];
+    if (!Array.isArray(columns) || !fields.every(field => columns.some(item => item && typeof item.name === 'string'
+      && item.name.toUpperCase().split(/[.~]/).pop() === field))
+      || !Array.isArray(values) || values.length > maxRows) {
+      throw new Error('Incomplete TADIR lookup');
+    }
+    const present = new Set<string>();
+    for (const row of values) {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error('Invalid TADIR row');
+      const cell = (field: string) => {
+        const key = Object.keys(row).find(key => key.toUpperCase().split(/[.~]/).pop() === field);
+        return key === undefined ? undefined : row[key];
+      };
+      const type = cell('OBJECT');
+      const name = cell('OBJ_NAME');
+      const deleted = cell('DELFLAG');
+      if (typeof type !== 'string' || !EXECUTABLE_TYPES.includes(type as ImportObjectType)
+        || typeof name !== 'string'
+        || (deleted !== undefined && deleted !== null && (typeof deleted !== 'string' || deleted.trim() !== ''))) {
+        throw new Error('Unexpected TADIR identity');
+      }
+      const identity = `${type}:${name}`;
+      if (present.has(identity)) throw new Error('Duplicate TADIR identity');
+      present.add(identity);
+    }
+    return present;
+  }
+
   private async findExisting(entries: ImportObjectInternal[]): Promise<Array<{ url: string } | undefined>> {
     const locate = async (entry: ImportObjectInternal) => {
       const matches = await this.reads.searchObject(entry.objectName, SEARCH_TYPE[entry.objectType], 10).catch(error => {
@@ -365,10 +399,9 @@ export class RepositoryObjectImportWorkflow {
       const batch = entries.slice(start, start + 20);
       const names = [...new Set(batch.map(entry => `'${entry.objectName.replace(/'/g, "''")}'`))];
       try {
-        const sql = splitWhereToOptions(`SELECT object, obj_name FROM tadir WHERE pgmid = 'R3TR' AND object IN ('CLAS', 'INTF', 'PROG') AND obj_name IN (${names.join(', ')})`).join('\n');
-        const { values } = await this.reads.runQuery(sql, names.length * 3 + 1, true);
-        if (!Array.isArray(values) || values.length > names.length * 3) throw new Error('Incomplete TADIR lookup');
-        const present = new Set(values.map(row => `${String(row.OBJECT ?? row.object).trim()}:${String(row.OBJ_NAME ?? row.obj_name).trim()}`));
+        const sql = splitWhereToOptions(`SELECT object, obj_name, delflag FROM tadir WHERE pgmid = 'R3TR' AND delflag = ' ' AND object IN ('CLAS', 'INTF', 'PROG') AND obj_name IN (${names.join(', ')})`).join('\n');
+        const { columns, values } = await this.reads.runQuery(sql, names.length * 3 + 1, true);
+        const present = this.validateTadirLookup(columns, values, names.length * 3);
         result.push(...batch.map(entry => present.has(`${entry.objectType}:${entry.objectName}`) ? { url: entry.objectUrl } : undefined));
       } catch (error) {
         if (isSessionExpiredError(error)) throw error;
@@ -769,6 +802,7 @@ export class RepositoryObjectImportWorkflow {
             objectName: entry.objectName, objectType: entry.objectType, packageName: plan.packageName,
             checkUri: plan.basisRelease === 751 ? entry.objectUrl : plan.packageUrl,
             importObjectRoot: plan.basisRelease === 751,
+            importExistingUpdate: plan.basisRelease !== 751 && entry.action === 'update',
             exists: entry.action === 'update', basisRelease: plan.basisRelease
           }, entry.transportValidation, this.deps.policy.sapUser, this.deps.parallelReads);
         }
@@ -860,7 +894,8 @@ export class RepositoryObjectImportWorkflow {
     return validateExistingTransportBatch(this.reads, entries.map(entry => ({
       objectName: entry.objectName, objectType: entry.objectType, packageName,
       checkUri: basisRelease === 751 ? entry.objectUrl : packageUrl,
-      importObjectRoot: basisRelease === 751, exists: entry.action === 'update', basisRelease
+      importObjectRoot: basisRelease === 751,
+      importExistingUpdate: basisRelease !== 751 && entry.action === 'update', exists: entry.action === 'update', basisRelease
     })), transportRequest, this.deps.policy.sapUser,
     value => this.deps.policy.assertTransportablePackage(value), this.deps.parallelReads);
   }
@@ -1056,7 +1091,8 @@ export class RepositoryObjectImportWorkflow {
         await verifyExistingTransportRegistration(this.reads, {
           objectName: entry.objectName, objectType: entry.objectType, packageName: plan.packageName,
           checkUri: plan.basisRelease === 751 ? entry.objectUrl : plan.packageUrl,
-          importObjectRoot: plan.basisRelease === 751, exists: true, basisRelease: plan.basisRelease
+          importObjectRoot: plan.basisRelease === 751, exists: true, basisRelease: plan.basisRelease,
+          importExistingUpdate: plan.basisRelease !== 751 && entry.action === 'update'
         }, entry.transportValidation, this.deps.policy.sapUser, this.deps.parallelReads);
         entry.transportValidation = { ...entry.transportValidation, registrationReadback: 'CURRENT_USER_TASK_PROVEN' };
       } catch (error) {

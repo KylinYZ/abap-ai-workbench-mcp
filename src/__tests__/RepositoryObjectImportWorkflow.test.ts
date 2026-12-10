@@ -284,6 +284,12 @@ describe('RepositoryObjectImportWorkflow', () => {
     const evidence = transportEvidenceFixture({
       request: 'S4DK900109', task: 'S4DK900110', objectName: 'ZPROG', packageName: 'Z001'
     });
+    const query = evidence.query.getMockImplementation()!;
+    evidence.query.mockImplementation(async sql => {
+      const result = await query(sql);
+      if (/FROM e071 WHERE pgmid = 'LIMU'/.test(sql)) result.values = [];
+      return result;
+    });
     Object.assign(test.client, { runQuery: evidence.query });
     test.client.transportInfo.mockRejectedValue(new Error('No URI-Mapping defined for URI'));
     test.client.transportDetails.mockRejectedValue(new Error('No URI-Mapping defined for URI'));
@@ -301,7 +307,7 @@ describe('RepositoryObjectImportWorkflow', () => {
     const result = await test.workflow.applyConfirmed(preview.plan.importPlanId) as any;
     expect(result.plan.status).toBe('APPLIED');
     expect(result.plan.objects[0].transportValidation.registrationReadback).toBe('CURRENT_USER_TASK_PROVEN');
-    expect(test.evidence.query).toHaveBeenCalledTimes(18);
+    expect(test.evidence.query).toHaveBeenCalledTimes(22);
     expect(test.client.createImportShell).not.toHaveBeenCalled();
   });
 
@@ -316,6 +322,128 @@ describe('RepositoryObjectImportWorkflow', () => {
     expect(error.message).toContain('SE09/SE10');
     expect(test.client.createImportShell).not.toHaveBeenCalled();
     expect(test.client.setObjectSource).not.toHaveBeenCalled();
+  });
+
+  function packageAnchorHarness(basisRelease: number | undefined = 816) {
+    const url = '/sap/bc/adt/programs/programs/zprog';
+    const test = harness({ basisRelease, initial: {
+      [url]: { adtType: 'PROG/P', activated: true, sources: { [`${url}/source/main`]: 'REPORT zprog.' } }
+    } });
+    const evidence = transportEvidenceFixture({ request: 'S4DK900219', task: 'S4DK900220',
+      objectName: 'ZPROG', packageName: 'Z001' });
+    const locks: Record<string, unknown>[][] = [[{ ...evidence.registration }], []];
+    const query = evidence.query.getMockImplementation()!;
+    evidence.query.mockImplementation(async sql => {
+      const result = await query(sql);
+      if (/FROM tadir/.test(sql) && /object IN/.test(sql)) {
+        result.values = Object.entries(test.objects).map(([objectUrl, object]) => ({
+          OBJECT: object.adtType === 'CLAS/OC' ? 'CLAS' : 'PROG',
+          OBJ_NAME: objectUrl.split('/').pop()!.toUpperCase(), DELFLAG: ' '
+        }));
+      }
+      if (/FROM e071/.test(sql)) result.values = locks[sql.includes("pgmid = 'LIMU'") ? 1 : 0].map(row => ({ ...row }));
+      return result;
+    });
+    Object.assign(test.client, { runQuery: evidence.query });
+    test.client.transportInfo.mockResolvedValue({ DEVCLASS: 'Z001', TRANSPORTS: [{ TRKORR: 'S4DK900219' }] } as never);
+    test.client.transportDetails.mockResolvedValue({ 'tm:number': 'S4DK900219', 'tm:status': 'D', 'tm:type': 'K' } as never);
+    const input = { packageName: 'Z001', transportRequest: 'S4DK900219', zipBase64: base64Zip(progOnlyZipEntries()) };
+    return { ...test, evidence, locks, input };
+  }
+
+  it.each([false, true])('rejects the 109 global lock despite 219 package availability (mixed=%s)', async mixed => {
+    const test = packageAnchorHarness();
+    test.locks[0][0].TRKORR = 'S4DK900109';
+    const input = { ...test.input, zipBase64: base64Zip(mixed ? sampleZipEntries() : progOnlyZipEntries()) };
+    await expect(test.workflow.preview(input)).rejects.toMatchObject({ code: 'TRANSPORT_INVALID', details: {
+      compatibilityEvidence: { reason: 'UNIQUE_NONDELETION_LOCKED_OBJECT_IN_CURRENT_USER_TASK_REQUIRED' }
+    } });
+    expect(test.client.transportInfo).toHaveBeenCalledExactlyOnceWith('/sap/bc/adt/packages/z001', 'Z001', 'I');
+    expect(test.client.createImportShell).not.toHaveBeenCalled();
+    expect(test.client.setObjectSource).not.toHaveBeenCalled();
+    expect(test.client.lock).not.toHaveBeenCalled();
+  });
+
+  it.each(['R3TR', 'LIMU'])('accepts exact %s registration through post-write readback', async pgmid => {
+    const test = packageAnchorHarness();
+    if (pgmid === 'LIMU') {
+      test.locks[1].push({ ...test.locks[0][0], PGMID: 'LIMU', OBJECT: 'REPS' });
+      test.locks[0].length = 0;
+    }
+    const preview = await test.workflow.preview(test.input) as any;
+    expect(preview.plan.objects[0].transportValidation).toMatchObject({ channel: 'CURRENT_USER_TASK', task: 'S4DK900220' });
+    const applied = await test.workflow.applyConfirmed(preview.plan.importPlanId) as any;
+    expect(applied.plan.objects[0].transportValidation.registrationReadback).toBe('CURRENT_USER_TASK_PROVEN');
+    expect(test.client.transportInfo).toHaveBeenCalledTimes(2);
+    expect(test.client.transportDetails).toHaveBeenCalledTimes(2);
+    if (pgmid === 'LIMU') expect(applied.plan.objects[0].transportValidation.registrationKind).toBe('LIMU_REPS');
+  });
+
+  it.each(['R3TR', 'LIMU'])('proves an unregistered update then requires %s registration after writing', async pgmid => {
+    const test = packageAnchorHarness();
+    test.locks[0].length = 0;
+    const preview = await test.workflow.preview(test.input) as any;
+    expect(preview.plan.objects[0].transportValidation).toEqual({ channel: 'CURRENT_USER_TASK',
+      transportRequest: 'S4DK900219', task: 'S4DK900220', reason: 'UNREGISTERED_OBJECT_UPDATE' });
+    const write = test.client.setObjectSource.getMockImplementation()!;
+    test.client.setObjectSource.mockImplementation(async (...args) => {
+      await write(...args);
+      test.locks[pgmid === 'LIMU' ? 1 : 0].push({ ...test.evidence.registration,
+        PGMID: pgmid, OBJECT: pgmid === 'LIMU' ? 'REPS' : 'PROG' });
+    });
+    await expect(test.workflow.applyConfirmed(preview.plan.importPlanId)).resolves.toMatchObject({
+      plan: { status: 'APPLIED', objects: [expect.objectContaining({ transportValidation:
+        expect.objectContaining({ registrationReadback: 'CURRENT_USER_TASK_PROVEN' }) })] }
+    });
+  });
+
+  it('marks an unregistered update outcome unknown when no registration follows the write', async () => {
+    const test = packageAnchorHarness();
+    test.locks[0].length = 0;
+    const preview = await test.workflow.preview(test.input) as any;
+    await expect(test.workflow.applyConfirmed(preview.plan.importPlanId)).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME',
+      details: { plan: { status: 'OUTCOME_UNKNOWN', primaryError: { stage: 'transport-registration' } } } });
+    expect(test.client.setObjectSource).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['batch', 'object'])('rejects a lock acquired after preview at the %s recheck', async stage => {
+    const test = packageAnchorHarness();
+    const preview = await test.workflow.preview(test.input) as any;
+    if (stage === 'batch') test.locks[0][0].TRKORR = 'S4DK900109';
+    else {
+      const read = test.client.getObjectSource.getMockImplementation()!;
+      test.client.getObjectSource.mockImplementationOnce(async (...args) => {
+        const source = await read(...args);
+        test.locks[0][0].TRKORR = 'S4DK900109';
+        return source;
+      });
+    }
+    await expect(test.workflow.applyConfirmed(preview.plan.importPlanId)).rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
+    expect(test.client.setObjectSource).not.toHaveBeenCalled();
+    expect(test.client.lock).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, null, {}, { values: [] }, { columns: [], values: [] },
+    { columns: [{ name: 'TRKORR' }], values: [] }, { columns: [{ name: null }], values: [] }])
+    ('rejects malformed empty global lookups %#', async invalid => {
+      const test = packageAnchorHarness();
+      const query = test.evidence.query.getMockImplementation()!;
+      test.evidence.query.mockImplementation(async sql => /FROM e071/.test(sql) ? invalid as any : query(sql));
+      await expect(test.workflow.preview(test.input)).rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
+      expect(test.client.setObjectSource).not.toHaveBeenCalled();
+    });
+
+  it('classifies four deleted historical programs as creates alongside the active update', async () => {
+    const test = packageAnchorHarness();
+    const deletedNames = ['ZOLD1', 'ZOLD2', 'ZOLD3', 'ZOLD4'];
+    const entries = [...progOnlyZipEntries(), ...deletedNames.map(name => ({ path: `${name.toLowerCase()}.prog.abap`, text: `REPORT ${name}.` }))];
+    const preview = await test.workflow.preview({ ...test.input, zipBase64: base64Zip(entries) }) as any;
+    expect(preview.plan.objects.filter((item: any) => item.action === 'create').map((item: any) => item.objectName)).toEqual(deletedNames);
+    expect(preview.plan.objects.find((item: any) => item.objectName === 'ZPROG').action).toBe('update');
+    expect(test.evidence.query.mock.calls.find(([sql]) => /object IN/.test(sql))![0]).toContain("delflag = ' '");
+    test.locks[0][0].TRKORR = 'S4DK900109';
+    await expect(test.workflow.preview({ ...test.input, zipBase64: base64Zip(entries) })).rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
+    expect(test.client.createImportShell).not.toHaveBeenCalled();
   });
 
   it.each([true, false])('checks a new 751 class through activation and frozen task readback (task matches=%s)', async matches => {
@@ -1006,6 +1134,16 @@ describe('RepositoryObjectImportWorkflow', () => {
       } }
     } : {};
     const { workflow, client } = harness({ initial });
+    if (existing && transportable) {
+      const evidence = transportEvidenceFixture({ request: 'S4DK900109', task: 'S4DK900110', objectName: 'ZPROG', packageName: 'Z001' });
+      const query = evidence.query.getMockImplementation()!;
+      evidence.query.mockImplementation(async sql => {
+        const result = await query(sql);
+        if (/FROM e071 WHERE pgmid = 'LIMU'/.test(sql)) result.values = [];
+        return result;
+      });
+      Object.assign(client, { runQuery: evidence.query });
+    }
     const target = transportable ? { packageName: 'Z001', transportRequest: 'S4DK900109' } : { packageName: '$IMPORT' };
     const inline = await workflow.preview({ ...target, zipBase64: zip.toString('base64') }) as any;
     const directory = mkdtempSync(join(tmpdir(), 'mcp-import-test-'));
