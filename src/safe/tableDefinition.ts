@@ -47,6 +47,9 @@ const STRING_TYPE = 'STRING'
 
 export function buildDatabaseTableDdl(input: DatabaseTableDefinitionInput): string {
   const tableName = normalizeIdentifier(input.name, 'table name', 16)
+  if (tableName[1] === '_' || tableName[2] === '_') {
+    throw validation('A database table name cannot have an underscore at position 2 or 3 (SAP DT101).')
+  }
   const description = normalizeDescription(input.description, 'table description')
   if (!Array.isArray(input.fields) || input.fields.length < 1 || input.fields.length > 500) {
     throw validation('Database table fields must contain between one and 500 entries.')

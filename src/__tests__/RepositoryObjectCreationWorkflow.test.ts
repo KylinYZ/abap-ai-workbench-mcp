@@ -62,6 +62,25 @@ function adapter(execute: RepositoryObjectCreationAdapter['execute'], targetName
 }
 
 describe('RepositoryObjectCreationWorkflow', () => {
+  it('returns a blocked review without creating or authorizing a plan', async () => {
+    const execute = jest.fn();
+    const controlledAdapter = adapter(execute);
+    const prepare = controlledAdapter.prepare as jest.Mock;
+    prepare.mockImplementationOnce(async () => ({
+      target: { objectKind: 'PROGRAM', objectName: 'ZTEST', adtType: 'PROG/P' },
+      review: { basisRelease: 751 },
+      previewBlocker: { code: 'LIFECYCLE_UNVERIFIED', message: 'Verify the target lifecycle.' }
+    }));
+    const workflow = new RepositoryObjectCreationWorkflow(
+      registry(), context, new RepositoryObjectCreationPlanStore(60_000, () => 1_000, () => 'plan-1'), [controlledAdapter]
+    );
+    const result = await workflow.preview({ objectKind: 'PROGRAM', name: 'ZTEST' });
+    expect(result).toMatchObject({ status: 'unsupported', confirmationRequired: false, executable: false });
+    expect(result).not.toHaveProperty('plan');
+    expect(() => workflow.status('plan-1')).toThrow('plan was not found');
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it('freezes a plan and executes it exactly once', async () => {
     const execute = jest.fn().mockImplementation(async (_plan, recordStage) => {
       recordStage('CREATE_SHELL', true, 'Created');

@@ -6,6 +6,7 @@ import type {
 import { RepositoryCreationOutcomeUnknownError } from '../RepositoryObjectCreationWorkflow.js'
 import type {
   PreparedRepositoryCreation,
+  RepositoryCreationContext,
   RepositoryCreationExecutionResult,
   RepositoryCreationPlan,
   RepositoryObjectCreationAdapter
@@ -17,6 +18,9 @@ import {
   type DatabaseTableFieldInput
 } from '../tableDefinition.js'
 import { compareSources } from '../sourceTools.js'
+import { SafeAbapError } from '../errors.js'
+import { backendDiagnostic } from '../PreviewDiagnostics.js'
+import { quoteSqlToken } from '../TransportRegistration.js'
 import type { ControlledCreationAdtClient } from './controlledCreationTools.js'
 import { creationPreviewRead } from './creationPreviewDiagnostic.js'
 import {
@@ -48,7 +52,7 @@ export class DatabaseTableCreationAdapter implements RepositoryObjectCreationAda
     private readonly policy: SafetyPolicy
   ) {}
 
-  async prepare(request: Record<string, unknown>): Promise<PreparedRepositoryCreation> {
+  async prepare(request: Record<string, unknown>, context?: RepositoryCreationContext): Promise<PreparedRepositoryCreation> {
     const name = repositoryName(request, 'name', 16)
     const description = requiredString(request, 'description', 120)
     const packageName = repositoryName(request, 'packageName', 30)
@@ -66,6 +70,32 @@ export class DatabaseTableCreationAdapter implements RepositoryObjectCreationAda
     assertTargetAbsent(targetMatches, name, 'TABL/DT')
     const parent = packageMatches.find(item => item['adtcore:name'].toUpperCase() === packageName && item['adtcore:type'].toUpperCase() === 'DEVC/K')
     if (!parent) throw new Error(`Package ${packageName} was not found.`)
+    if (context?.basisRelease === 751) {
+      try {
+        assertValidation(await this.validateShell(name, description), name)
+      } catch (error) {
+        // ED1 evidence covers the ICF prototype, not the lifecycle required for a controlled adapter.
+        const diagnostic = error instanceof SafeAbapError ? error.details?.diagnostic : undefined
+        if ((diagnostic as { httpStatus?: number } | undefined)?.httpStatus !== 404) throw error
+        const blockers = await this.checkLegacyAbsence(name)
+        return {
+          target: { objectKind: 'DATABASE_TABLE', objectName: name, adtType: 'TABL/DT', parentName: packageName },
+          transportRequest,
+          summary: `Review database table ${name} for SAP BASIS 7.51.`,
+          payload: undefined,
+          review: {
+            generatedSource: source, technicalSettings: settings, basisRelease: 751,
+            nativeValidation: diagnostic, absenceEvidence: blockers,
+            transportApplicability: 'NOT_VERIFIED'
+          },
+          compensationLimits: [],
+          previewBlocker: {
+            code: 'TABLE_CREATION_LIFECYCLE_UNVERIFIED',
+            message: 'The native table validation endpoint returned HTTP 404. Review the DDIC definition in SE11; an executable compatibility plan requires verified transport, activation, readback, and cleanup on this system.'
+          }
+        }
+      }
+    }
     const packageMetadata = await creationPreviewRead('PACKAGE_METADATA', `/sap/bc/adt/packages/${encodeURIComponent(packageName.toLowerCase())}`, () => this.client.readControlledPackage(packageName))
     const shellIdentity = {
       language: packageMetadata.language || packageMetadata.masterLanguage,
@@ -76,7 +106,7 @@ export class DatabaseTableCreationAdapter implements RepositoryObjectCreationAda
     if (!shellIdentity.language || !shellIdentity.masterLanguage || !shellIdentity.masterSystem || !shellIdentity.responsible) {
       throw new Error(`Package ${packageName} did not expose the identity metadata required for controlled creation.`)
     }
-    assertValidation(await creationPreviewRead('OBJECT_VALIDATION', '/sap/bc/adt/ddic/tables/validation', () => this.client.validateControlledTableShell({ name, description })), name)
+    if (context?.basisRelease !== 751) assertValidation(await this.validateShell(name, description), name)
     const [transportInfo, transportDetails] = await Promise.all([
       creationPreviewRead('CTS_PREFLIGHT', '/sap/bc/adt/cts/transportchecks', () => this.client.transportInfo(parent['adtcore:uri'], packageName, 'I')),
       creationPreviewRead('CTS_DETAILS', `/sap/bc/adt/cts/transportrequests/${transportRequest}`, () => this.client.transportDetails(transportRequest))
@@ -93,6 +123,30 @@ export class DatabaseTableCreationAdapter implements RepositoryObjectCreationAda
       },
       compensationLimits: ['Unknown create, source-write, settings-write, or activation outcomes forbid automatic retry and deletion.']
     }
+  }
+
+  private validateShell(name: string, description: string) {
+    return creationPreviewRead('OBJECT_VALIDATION', '/sap/bc/adt/ddic/tables/validation',
+      () => this.client.validateControlledTableShell({ name, description }))
+  }
+
+  private async checkLegacyAbsence(name: string) {
+    const token = quoteSqlToken(name)
+    const queries = {
+      DD02L: `SELECT tabname FROM dd02l WHERE tabname = ${token}`,
+      TADIR: `SELECT obj_name FROM tadir WHERE pgmid = 'R3TR' AND object = 'TABL' AND obj_name = ${token}`
+    }
+    const evidence: Record<string, unknown> = {}
+    for (const [source, query] of Object.entries(queries)) {
+      try {
+        const result = await this.client.runQuery?.(query, 2, false)
+        evidence[source] = !Array.isArray(result?.values) ? { state: 'UNVERIFIED' }
+          : { state: result.values.length > 0 ? 'PRESENT' : 'ABSENT' }
+      } catch (error) {
+        evidence[source] = { state: 'UNVERIFIED', diagnostic: backendDiagnostic(error) }
+      }
+    }
+    return evidence
   }
 
   async execute(
