@@ -3,6 +3,21 @@
 
 ## [Unreleased]
 
+## [0.13.2] - 2026-12-10
+
+- Correct BASIS 751 CLAS activation semantics and preserve structured activation messages. Exclude generated class-pool entries from targeted activation and report consistent terminal plan status.
+- Improve CTS creation readback, spool query length budgeting, ATC worklist identifier handling, and bounded ABAP runtime diagnostics.
+- Recover an expired DEV BASIS 751 write session once at a gated preflight boundary. Normal source-change and import previews retain read concurrency. Permission denial, explicit logout, outstanding locks and stale generations retain their guards. Apply operations remain single execution.
+- Implement F2/F8 import preflight corrections for transport REQUESTS/LOCKS and exact new-object evidence. ED1 new CLAS/PROG creation, mixed imports and X-task transition acceptance remain pending field verification.
+- Local verification passed 222 test files / 3,460 tests, TypeScript checking, build and repository-creation coverage. ED1 acceptance remains pending for the changed workflows. External debug-listener, UI5 write and ATC endpoint compatibility findings require their respective SAP-side evidence. The DDIC prototype remains a separately deployed handler pending lifecycle acceptance.
+
+## [0.13.1] - 2026-12-10
+
+- Improve BASIS 751 compatibility for CLAS activation, repository import of new objects, spool queries, CTS creation fallback, session recovery, X-task source changes and structured activation diagnostics.
+- Add the validated DDIC table prototype preflight and stage diagnostics. The prototype remains a separately deployed ED1 ICF handler and is not advertised as an executable built-in MCP table-creation tool until its full lifecycle is verified.
+- Add `executeAbap` line-length and ABAP Unit risk-limit diagnostics, bounded job error details, and RABAX follow-up guidance.
+- V-08 Debug listener, V-09 UI5 write and V-10 ATC execution remain outside this release because their ED1 failures are service-side compatibility findings.
+
 ## [0.13.0] - 2026-12-08
 
 - Add `readObjects` for batching ABAP source reads. The focused profile exposes more operations through its existing workspace tools. Supported table queries offer compact and TSV formats. Clients can opt out of duplicate structured payloads when the tool schema permits it.
