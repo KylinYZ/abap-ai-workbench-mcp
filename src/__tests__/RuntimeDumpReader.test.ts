@@ -91,6 +91,20 @@ describe('RuntimeDumpReader', () => {
     });
     expect(JSON.stringify(result)).not.toContain('SECRET');
   });
+
+  it('gives ST22 guidance for a RABAX feed failure without issuing a SNAP fallback', async () => {
+    const request = jest.fn().mockRejectedValue({ response: {
+      status: 500, body: '<html>RABAX_STATE SECRET</html>'
+    } });
+    const reader = new RuntimeDumpReader({ dumps: query => dumps({ request } as never, query) });
+    const result = await new HighLevelReadHandlers(reader, {} as never).handle('readRuntimeDumps', baseInput);
+    expect(result.structuredContent.error.diagnostic).toMatchObject({
+      category: 'SAP_RUNTIME_DUMP', httpStatus: 500, guidance: expect.stringContaining('ST22')
+    });
+    expect(result.structuredContent.error.message).toContain('no automatic SNAP fallback');
+    expect(JSON.stringify(result)).not.toMatch(/SECRET|<html>/);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
   it('builds only the time-window feed predicate (filters are client-side; the feed rejects search predicates)', () => {
     // 缺陷修复（2026-09-18）：该 ADT feed 只支持 between datetime，其余谓词
     // 真机 InternalError——user/objectName/runtimeError/exception 一律客户端过滤

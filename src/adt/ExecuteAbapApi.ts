@@ -22,6 +22,7 @@ import { activate } from './api/activate.js'
 import { deleteObject } from './api/delete.js'
 import { runUnitTest } from './api/unittest.js'
 import type { UnitTestRunFlags, UnitTestAlert, UnitTestClass } from './api/unittest.js'
+import { sapRuntimeDiagnostic } from '../lib/SapRuntimeDiagnostics.js'
 export type { UnitTestAlert, UnitTestClass }
 
 export interface ExecuteAbapOptions {
@@ -34,6 +35,7 @@ export interface ExecuteAbapOptions {
 
 export interface ExecuteFailure {
   kind: string
+  code?: string
   severity?: string
   title: string
   details?: string[]
@@ -67,7 +69,7 @@ export const EXEC_RESULT_MARKER = 'EXEC_RESULT:'
 export const PAYLOAD_START_MARKER = '" === USER CODE START ==='
 
 const DEFAULT_PROGRAM_PREFIX = 'ZTEMP_EXEC_'
-const DEFAULT_SYMBOL_MAX_LENGTH = 132
+export const EXECUTE_ABAP_SOURCE_LINE_MAX = 255
 
 function upper(text: string): string {
   return text.trim().toUpperCase()
@@ -75,7 +77,28 @@ function upper(text: string): string {
 
 /** ABAP 源的行切分（\r\n 归一化）。 */
 export function splitLines(source: string): string[] {
-  return source.replace(/\r\n/g, '\n').split('\n')
+  return source.replace(/\r\n?/g, '\n').split('\n')
+}
+
+/** Reject instead of wrapping: splitting literals or comments can change the submitted code. */
+export function executeSourceLineFailure(source: string): ExecuteFailure | undefined {
+  const lines = splitLines(source)
+  const index = lines.findIndex(line => line.length > EXECUTE_ABAP_SOURCE_LINE_MAX)
+  if (index < 0) return undefined
+  return {
+    kind: 'sourceLineTooLong',
+    title: `Source line ${index + 1} has ${lines[index]!.length} characters; the maximum is ${EXECUTE_ABAP_SOURCE_LINE_MAX}.`,
+    details: ['Split the statement across source lines while preserving ABAP literal and comment semantics, then submit again.']
+  }
+}
+
+/** A missing method alone does not establish a risk ceiling; require an explicit SAP reason. */
+function riskLevelBlocked(alerts: PayloadAlertInput[]): boolean {
+  return alerts.some(alert => [alert.title, ...(alert.details ?? [])].some(value => {
+    const text = (value ?? '').slice(0, 4096)
+    return /risk\s+level[\s\S]*(?:exceeds?[^.\n]*(?:upper\s+limit|maximum)|(?:not\s+permitted|not\s+allowed))/i.test(text)
+      || /风险(?:级别|等级)[^。\n]*(?:超过|超出)[^。\n]*(?:上限|最高)/.test(text)
+  }))
 }
 
 /** ABAP 注释行（"*" 全行注释与 '"' 半行注释起始）。 */
@@ -250,6 +273,12 @@ export async function executeAbapViaUnitTest(
     result.message = `Invalid return variable name: ${returnVariable}`
     return result
   }
+  const sourceFailure = executeSourceLineFailure(code)
+  if (sourceFailure) {
+    result.failure = sourceFailure
+    result.message = `${sourceFailure.title} ${sourceFailure.details![0]}`
+    return result
+  }
 
   const timestamp = String(Date.now())
   const programName = upper(prefix + timestamp.slice(timestamp.length - 8))
@@ -267,6 +296,12 @@ export async function executeAbapViaUnitTest(
     } as NewObjectOptions)
     created = true
   } catch (createError) {
+    const diagnostic = sapRuntimeDiagnostic(createError)
+    if (diagnostic) {
+      result.failure = { kind: 'runtimeDump', title: diagnostic.guidance }
+      result.message = diagnostic.guidance
+      return result
+    }
     result.message = `Failed to create temp program: ${String(createError).slice(0, 200)}`
     return result
   }
@@ -284,6 +319,12 @@ export async function executeAbapViaUnitTest(
     try {
       await h.updateSource(`${objectURL}/source/main`, wrapperSource, handle, '')
     } catch (writeError) {
+      const diagnostic = sapRuntimeDiagnostic(writeError)
+      if (diagnostic) {
+        result.failure = { kind: 'runtimeDump', title: diagnostic.guidance }
+        result.message = diagnostic.guidance
+        return result
+      }
       result.message = `Failed to update source: ${String(writeError).slice(0, 200)}`
       return result
     }
@@ -295,6 +336,12 @@ export async function executeAbapViaUnitTest(
     try {
       activation = await h.activate(objectURL, programName)
     } catch (activateError) {
+      const diagnostic = sapRuntimeDiagnostic(activateError)
+      if (diagnostic) {
+        result.failure = { kind: 'runtimeDump', title: diagnostic.guidance }
+        result.message = diagnostic.guidance
+        return result
+      }
       result.failure = { kind: 'syntaxError', title: String(activateError).slice(0, 200) }
       result.message = `The code did not compile: ${result.failure.title}`
       return result
@@ -354,13 +401,18 @@ export async function executeAbapViaUnitTest(
       // 风险上限拒绝可仅以类级 tolerable 告警出现。已列出方法的 RETURN /
       // CHECK / EXIT 仍是执行证据，不能因缺少收尾断言误报为未运行。
       const reason = result.rawAlerts.find(alert => alert.title)
+      const blocked = riskLevelBlocked(result.rawAlerts)
       result.failure = {
         kind: 'notRun',
+        ...(blocked ? { code: 'RISK_LEVEL_BLOCKED' } : {}),
         title: reason?.title || 'ABAP Unit reported no test method, so the code cannot be shown to have run',
         ...(reason?.severity ? { severity: reason.severity } : {}),
         details: [
           `${programName} activated, but ABAP Unit reported no test method or EXEC_RESULT completion marker.`,
-          ...result.rawAlerts.flatMap(alert => [alert.title, ...(alert.details ?? [])].filter(Boolean))
+          ...result.rawAlerts.flatMap(alert => [alert.title, ...(alert.details ?? [])].filter(Boolean)),
+          ...(blocked ? [
+            'The SAP ABAP Unit risk ceiling blocked execution. riskLevel and request flags cannot override the system setting. Ask the administrator to inspect the ABAP Unit configuration; no automatic retry or alternative execution channel is used.'
+          ] : [])
         ]
       }
     }

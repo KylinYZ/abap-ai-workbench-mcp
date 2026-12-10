@@ -1,10 +1,11 @@
 import { ErrorCode, McpError } from '../lib/McpErrorCompat.js';
 import type { ToolDefinition } from '../types/tools.js';
 import {
-  executeAbapViaUnitTest, isValidAbapVariableName,
+  executeSourceLineFailure, isValidAbapVariableName,
   type ExecuteAbapClient, type ExecuteAbapOptions
 } from '../adt/ExecuteAbapApi.js';
 import { serializeJsonText } from '../lib/jsonResponse';
+import { sapRuntimeDiagnostic } from '../lib/SapRuntimeDiagnostics.js';
 
 /**
  * ============================================================================
@@ -91,13 +92,13 @@ export class ExecuteAbapHandlers {
           properties: {
             code: {
               type: 'string',
-              description: 'ABAP statements to execute inside the wrapper method body. Use statements only (no REPORT/CLASS definition); assign results to the return variable to have them captured.',
+              description: 'ABAP statements to execute inside the wrapper method body. Each source line must be at most 255 characters; split long statements without changing literals or comments. Use statements only (no REPORT/CLASS definition); assign results to the return variable to have them captured.',
               minLength: 1,
               maxLength: EXECUTE_ABAP_CODE_MAX
             },
             riskLevel: {
               type: 'string',
-              description: 'Declares what the code does and which ABAP Unit risk levels are enabled: harmless (default, no DB writes), dangerous (includes dangerous), critical (all levels).',
+              description: 'Declares what the code does and which ABAP Unit risk levels are requested: harmless (default, no DB writes), dangerous (includes dangerous), critical (all levels). SAP ABAP Unit configuration may impose a lower ceiling: notRun with RISK_LEVEL_BLOCKED means execution was blocked. This parameter cannot override that ceiling.',
               enum: [...EXECUTE_ABAP_RISK_LEVELS],
             },
             returnVariable: {
@@ -135,6 +136,8 @@ export class ExecuteAbapHandlers {
       throw new McpError(ErrorCode.MethodNotFound, `Unknown execute-abap tool: ${toolName}`);
     } catch (error) {
       if (error instanceof McpError) throw error;
+      const diagnostic = sapRuntimeDiagnostic(error);
+      if (diagnostic) throw new McpError(ErrorCode.InternalError, diagnostic.guidance, { diagnostic });
       // 底层 ADT 响应可能包含目标系统细节；对外只报告工具级失败
       throw new McpError(ErrorCode.InternalError, `${toolName} failed.`);
     }
@@ -160,6 +163,8 @@ export class ExecuteAbapHandlers {
     if (code.length > EXECUTE_ABAP_CODE_MAX) {
       throw invalid(`${toolName} supports code of at most ${EXECUTE_ABAP_CODE_MAX} characters.`);
     }
+    const sourceFailure = executeSourceLineFailure(code);
+    if (sourceFailure) throw invalid(`${sourceFailure.title} ${sourceFailure.details![0]}`);
 
     const riskLevel = argumentsValue?.riskLevel;
     if (riskLevel !== undefined && !EXECUTE_ABAP_RISK_LEVELS.includes(riskLevel as never)) {
