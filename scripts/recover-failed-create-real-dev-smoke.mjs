@@ -23,7 +23,7 @@ if (!String(envVars.SAP_URL || '').includes('10.30.254.48')) {
   process.exit(1);
 }
 const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string'));
-Object.assign(env, { SAP_MCP_ENV_FILE: resolve(ENV_PATH), SAP_MCP_LOG_LEVEL: 'warn', SAP_MCP_REAL_DEV_VALIDATION: 'false' });
+Object.assign(env, { SAP_MCP_ENV_FILE: resolve(ENV_PATH), SAP_MCP_LOG_LEVEL: 'warn' });
 
 const client = new Client({ name: 'recover-smoke', version: '1.0.0' }, { capabilities: { elicitation: {} } });
 const transport = new StdioClientTransport({

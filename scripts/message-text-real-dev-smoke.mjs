@@ -14,7 +14,7 @@ for (const line of envText.split(/\r?\n/)) { const m = line.match(/^([A-Z_]+)=(.
 const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string'));
 Object.assign(env, {
   SAP_MCP_ENV_FILE: resolve('C:/Users/068157/.codex/sap-abap-adt/env/sap-demo.env'),
-  SAP_MCP_LOG_LEVEL: 'warn', SAP_MCP_REAL_DEV_VALIDATION: 'false'
+  SAP_MCP_LOG_LEVEL: 'warn'
 });
 
 const client = new Client({ name: 'mtext-smoke', version: '1.0.0' }, { capabilities: { elicitation: {} } });

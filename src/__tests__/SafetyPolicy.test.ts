@@ -41,29 +41,21 @@ describe('SafetyPolicy', () => {
     expect(new SafetyPolicy({ ...validOptions, allowTextConfirmation: 'false' }).allowTextConfirmation).toBe(false);
   });
 
-  it('keeps REAL_DEV validation disabled by default and scopes enabled validation', () => {
-    const disabled = new SafetyPolicy(validOptions);
-    expect(disabled.realDevValidationEnabled).toBe(false);
-    expect(() => disabled.assertRealDevValidationAllowed('PROGRAM', 'ZZMCP_VT_TEST')).toThrow('validation mode is disabled');
-
-    const enabled = new SafetyPolicy({
-      ...validOptions,
-      toolProfile: 'development-workbench',
-      realDevValidation: 'true',
-      realDevValidationObjects: 'PROGRAM,DDIC_DOMAIN',
-      realDevValidationPrefix: 'ZZMCP_VT_',
-      realDevValidationPackage: 'Z001'
-    });
-    expect(() => enabled.assertRealDevValidationAllowed('PROGRAM', 'ZZMCP_VT_TEST', 'Z001')).not.toThrow();
-    expect(() => enabled.assertRealDevValidationAllowed('DATA_ELEMENT', 'ZZMCP_VT_TEST', 'Z001')).toThrow('not enabled');
-    expect(() => enabled.assertRealDevValidationAllowed('PROGRAM', 'ZOTHER', 'Z001')).toThrow('name prefix');
-    expect(() => new SafetyPolicy({ ...validOptions, realDevValidation: 'true' })).toThrow('object allow-list, name prefix, and package');
-  });
-
   it('allows guarded source reads without requiring an audit directory', () => {
     const policy = new SafetyPolicy({ ...validOptions, auditPath: undefined });
     expect(() => policy.assertReadAllowed('Z_TEST_PROGRAM')).not.toThrow();
     expect(() => policy.assertMutationAllowed('Z_TEST_PROGRAM')).toThrow('SAP_MCP_AUDIT_PATH');
+  });
+
+  it('ignores retired repository validation settings in existing DEV configurations', () => {
+    const policy = SafetyPolicy.fromEnvironment({
+      SAP_SYSTEM_ROLE: 'DEV',
+      SAP_MCP_TOOL_PROFILE: 'development-workbench',
+      SAP_MCP_REAL_DEV_VALIDATION: 'true',
+      SAP_MCP_REAL_DEV_VALIDATION_OBJECTS: 'INVALID',
+      SAP_MCP_REAL_DEV_VALIDATION_PREFIX: '*'
+    });
+    expect(policy.toolProfile).toBe('development-workbench');
   });
 
   it('fails closed when the system role is not DEV', () => {

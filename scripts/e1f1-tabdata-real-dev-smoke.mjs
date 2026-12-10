@@ -21,7 +21,6 @@ const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => typ
 Object.assign(env, {
   SAP_MCP_ENV_FILE: ENV_PATH,
   SAP_MCP_LOG_LEVEL: 'warn',
-  SAP_MCP_REAL_DEV_VALIDATION: 'false',
   // A1 验收前置：部署级 auto 确认（仅 DEV 可配置；fail-closed 由服务端保证）
   SAP_MCP_CONFIRMATION_MODE: 'auto'
 });

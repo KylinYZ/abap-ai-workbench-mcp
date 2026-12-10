@@ -21,7 +21,7 @@ if (!String(envVars.SAP_URL || '').includes('10.30.254.48')) {
   process.exit(1);
 }
 const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string'));
-Object.assign(env, { SAP_MCP_ENV_FILE: ENV_PATH, SAP_MCP_LOG_LEVEL: 'warn', SAP_MCP_REAL_DEV_VALIDATION: 'false' });
+Object.assign(env, { SAP_MCP_ENV_FILE: ENV_PATH, SAP_MCP_LOG_LEVEL: 'warn' });
 
 const PROG = `ZWTXT${String(Date.now()).slice(-4)}`;
 const PROG_URL = `/sap/bc/adt/programs/programs/${PROG.toLowerCase()}`;

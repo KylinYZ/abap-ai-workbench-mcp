@@ -73,7 +73,6 @@ Object.assign(childEnvironment, {
   SAP_MCP_ENV_FILE: resolve(environmentFile),
   SAP_MCP_LOG_LEVEL: 'warn',
   // 生产路径（validation=true 会拒绝创建已 REAL_DEV_VERIFIED 的 ABAP_CLASS，防重放）
-  SAP_MCP_REAL_DEV_VALIDATION: 'false'
 });
 
 const client = new Client(

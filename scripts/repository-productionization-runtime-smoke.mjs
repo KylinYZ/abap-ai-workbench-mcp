@@ -42,63 +42,51 @@ async function main() {
     'applyRepositoryObjectCleanup',
     'getRepositoryObjectCleanupStatus'
   ];
-  const validationRuntime = runtime('true');
+  const { client, transport, call } = runtime();
   try {
-    await validationRuntime.client.connect(validationRuntime.transport);
-    const tools = await validationRuntime.client.listTools();
+    await client.connect(transport);
+    const tools = await client.listTools();
     const available = new Set(tools.tools.map(tool => tool.name));
     for (const name of cleanupTools) {
       assert(available.has(name), `${name} is available in the DEV workbench profile`);
     }
 
-    const health = parse(await validationRuntime.call('healthcheck'));
+    const health = parse(await call('healthcheck'));
     assert(health.configuredTarget?.systemRole === 'DEV', 'runtime target role is DEV');
     assert(health.configuredTarget?.client === expectedClient, `runtime target client is ${expectedClient}`);
     assert(health.session?.state === 'disconnected' && health.session?.generation === 0, 'new process starts with a fresh SAP session');
 
     const oldPlanId = process.env.SAP_SMOKE_OLD_CREATION_PLAN_ID?.trim();
     if (oldPlanId) {
-      const oldCreationPlan = parse(await validationRuntime.call('getRepositoryObjectCreationStatus', {
+      const oldCreationPlan = parse(await call('getRepositoryObjectCreationStatus', {
         creationPlanId: oldPlanId
       }));
       assert(oldCreationPlan.error?.code === 'PLAN_NOT_FOUND', 'supplied creation plan is absent from the new process');
     } else {
       process.stdout.write('SKIP plan invalidation: supply SAP_SMOKE_OLD_CREATION_PLAN_ID from the preceding process\n');
     }
-  } finally {
-    await validationRuntime.client.close();
-  }
-
-  const productionRuntime = runtime('false');
-  try {
-    await productionRuntime.client.connect(productionRuntime.transport);
-    const tools = await productionRuntime.client.listTools();
-    const available = new Set(tools.tools.map(tool => tool.name));
-    for (const name of cleanupTools) {
-      assert(available.has(name), `${name} remains available independently of validation mode`);
-    }
-    const catalog = parse(await productionRuntime.call('listRepositoryObjectCreationCapabilities'));
-    const health = parse(await productionRuntime.call('healthcheck'));
-    const basisRelease = health.sapRelease?.basisRelease ?? undefined;
+    const catalog = parse(await call('listRepositoryObjectCreationCapabilities'));
+    const basisRelease = parse(await call('healthcheck')).sapRelease?.basisRelease ?? undefined;
     const expectedKinds = maturityManifest.records.map(record => record.objectKind)
       .filter(kind => isRepositoryCreationKindAvailableForBasisRelease(kind, basisRelease)).sort();
     const verified = (catalog.capabilities || []).filter(capability => capability.maturity === 'REAL_DEV_VERIFIED');
     const verifiedKinds = verified.map(capability => capability.objectKind).sort();
     assert(JSON.stringify(verifiedKinds) === JSON.stringify(expectedKinds),
       `${expectedKinds.length} repository kinds match the maturity evidence and BASIS ${basisRelease ?? 'unresolved'} gate`);
-    assert(verified.every(capability => capability.writable === true), 'all REAL_DEV_VERIFIED kinds remain writable with validation disabled');
-    assert(verified.some(capability => capability.objectKind === 'CHANGE_DOCUMENT_OBJECT'), 'Change Document Object remains writable with validation disabled');
+    assert(verified.every(capability => capability.writable === true), 'all available REAL_DEV_VERIFIED kinds are writable');
+    assert((catalog.capabilities || []).every(capability => !capability.writable || capability.maturity === 'REAL_DEV_VERIFIED'),
+      'all writable kinds have REAL_DEV_VERIFIED maturity');
+    assert(verified.some(capability => capability.objectKind === 'CHANGE_DOCUMENT_OBJECT'), 'Change Document Object is writable');
   } finally {
-    await productionRuntime.client.close();
+    await client.close();
   }
 }
 
-function runtime(realDevValidation) {
+function runtime() {
   const childEnvironment = {
     ...singleSystemSmokeEnvironment(environmentFile),
     SAP_MCP_TOOL_PROFILE: 'development-workbench',
-    SAP_MCP_LOG_LEVEL: 'warn',
-    SAP_MCP_REAL_DEV_VALIDATION: realDevValidation
+    SAP_MCP_LOG_LEVEL: 'warn'
   };
   const client = new Client({ name: 'repository-productionization-runtime-smoke', version: '1.0.0' });
   const transport = new StdioClientTransport({

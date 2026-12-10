@@ -20,7 +20,6 @@ const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => typ
 Object.assign(env, {
   SAP_MCP_ENV_FILE: ENV_PATH,
   SAP_MCP_LOG_LEVEL: 'warn',
-  SAP_MCP_REAL_DEV_VALIDATION: 'false',
   SAP_MCP_CONFIRMATION_MODE: 'auto'
 });
 

@@ -46,7 +46,6 @@ const childEnvironment = Object.fromEntries(
 Object.assign(childEnvironment, {
   SAP_MCP_ENV_FILE: resolve(environmentFile),
   SAP_MCP_LOG_LEVEL: 'warn',
-  SAP_MCP_REAL_DEV_VALIDATION: 'false',
   RFC_SYSNR: '01'
 });
 

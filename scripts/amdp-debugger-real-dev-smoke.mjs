@@ -8,7 +8,7 @@ import { readFileSync } from 'fs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
-// 用法：node scripts/amdp-debugger-real-dev-smoke.mjs <env路径> <父传输请求号>
+// 用法：node scripts/amdp-debugger-real-dev-smoke.mjs <env路径> <父传输请求号> [对象名前缀]
 const ENV_PATH = process.argv[2] || 'C:/Users/068157/.codex/sap-abap-adt/env/sap-demo.env';
 const envText = readFileSync(resolve(ENV_PATH), 'utf8');
 const envVars = {};
@@ -44,7 +44,7 @@ if (!/^[A-Z0-9]{10}$/.test(TRANSPORT)) { console.error('红线预检失败：请
 await client.connect(transport);
 
 // 唯一类名：对象删除后传输锁可能残留，重跑必须换名；前缀按 env PREFIX（Z→ZCL_ / ZV→ZVCL_）
-const PREFIX = String(envVars.SAP_MCP_REAL_DEV_VALIDATION_PREFIX || 'Z').trim().toUpperCase();
+const PREFIX = String(process.argv[4] || envVars.SAP_SMOKE_OBJECT_PREFIX || 'Z').trim().toUpperCase();
 const CLASS_NAME = `${PREFIX}CL_AMDP_DBG_SM${Date.now().toString(16).slice(-6).toUpperCase()}`;
 // 以脚本参数指定本次验证使用的父请求
 const PACKAGE_NAME = 'Z001';

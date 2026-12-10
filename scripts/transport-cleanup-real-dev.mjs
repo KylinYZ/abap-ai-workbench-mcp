@@ -46,7 +46,7 @@ const stdioTransport = new StdioClientTransport({
   cwd: process.cwd(),
   env: Object.assign(
     Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string')),
-    { SAP_MCP_ENV_FILE: environmentFile, SAP_MCP_LOG_LEVEL: 'warn', SAP_MCP_REAL_DEV_VALIDATION: 'false' }
+    { SAP_MCP_ENV_FILE: environmentFile, SAP_MCP_LOG_LEVEL: 'warn' }
   ),
   stderr: 'pipe'
 });

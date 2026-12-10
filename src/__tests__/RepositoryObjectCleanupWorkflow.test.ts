@@ -6,11 +6,7 @@ import { INITIAL_REPOSITORY_CREATION_CAPABILITIES } from '../safe/repositoryCrea
 const validationContext = {
   systemHost: 'dev.example.test', client: '300', sapUser: 'TEST_USER',
   systemRole: 'DEV', toolProfile: 'development' as const,
-  allowedNamespaces: ['Z', 'Y'],
-  realDevValidationEnabled: true,
-  realDevValidationObjects: ['PROGRAM', 'SAP_OBJECT_TYPE', 'SAP_OBJECT_NODE_TYPE'],
-  realDevValidationPrefix: 'ZV',
-  realDevValidationPackage: 'Z001'
+  allowedNamespaces: ['Z', 'Y']
 };
 
 describe('RepositoryObjectCleanupWorkflow', () => {
@@ -87,7 +83,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
     const workflow = new RepositoryObjectCleanupWorkflow(
       client,
       new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
-      { ...validationContext, realDevValidationObjects: ['CHANGE_DOCUMENT_OBJECT'] },
+      validationContext,
       new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-chdo')
     );
 
@@ -105,14 +101,10 @@ describe('RepositoryObjectCleanupWorkflow', () => {
     const client = cleanupClient([{
       name: 'LZVFG2Z01', type: 'FUGR/I', url: '/functions/groups/zvfg2/includes/lzvfg2z01'
     }]);
-    const context = {
-      ...validationContext,
-      realDevValidationObjects: ['FUNCTION_GROUP_INCLUDE']
-    };
     const workflow = new RepositoryObjectCleanupWorkflow(
       client,
       new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
-      context,
+      validationContext,
       new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-include')
     );
 
@@ -130,7 +122,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
     const workflow = new RepositoryObjectCleanupWorkflow(
       client,
       new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
-      { ...validationContext, realDevValidationObjects: ['DDIC_LOCK_OBJECT'] },
+      validationContext,
       new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-lock')
     );
 
@@ -272,7 +264,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
     const workflow = new RepositoryObjectCleanupWorkflow(
       client,
       new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
-      { ...validationContext, realDevValidationObjects: ['DATABASE_TABLE'] },
+      validationContext,
       new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-table-751'),
       undefined,
       async () => 751
@@ -294,7 +286,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
     const workflow = new RepositoryObjectCleanupWorkflow(
       client,
       new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
-      { ...validationContext, realDevValidationObjects: ['DATABASE_TABLE'] },
+      validationContext,
       new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-table-unknown'),
       undefined,
       async () => 751
@@ -326,7 +318,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
     const unresolvedWorkflow = new RepositoryObjectCleanupWorkflow(
       absentClient,
       new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
-      { ...validationContext, realDevValidationObjects: ['DATABASE_TABLE'] },
+      validationContext,
       new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-table-unresolved'),
       undefined,
       async () => undefined
@@ -435,7 +427,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
     const workflow = new RepositoryObjectCleanupWorkflow(
       client,
       new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
-      { ...validationContext, realDevValidationObjects: ['SERVICE_BINDING'] },
+      validationContext,
       new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-service-binding')
     );
 
@@ -477,7 +469,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
     const workflow = new RepositoryObjectCleanupWorkflow(
       client,
       new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
-      { ...validationContext, realDevValidationObjects: ['FUNCTION_GROUP'] },
+      validationContext,
       new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-fg-sapl')
     );
     await expect(workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'FUNCTION_GROUP', name: 'ZVFG7' })).resolves.toMatchObject({
@@ -508,7 +500,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
     const workflow = new RepositoryObjectCleanupWorkflow(
       client,
       new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
-      { ...validationContext, realDevValidationObjects: ['FUNCTION_GROUP'] },
+      validationContext,
       new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-fg-r3tr')
     );
     await expect(workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'FUNCTION_GROUP', name: 'ZVFG8' })).resolves.toBeDefined();
@@ -527,7 +519,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
     const workflow = new RepositoryObjectCleanupWorkflow(
       client,
       new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
-      { ...validationContext, realDevValidationObjects: ['FUNCTION_MODULE'] },
+      validationContext,
       new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-fm-search')
     );
 
@@ -555,7 +547,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
     const workflow = new RepositoryObjectCleanupWorkflow(
       client,
       new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
-      { ...validationContext, realDevValidationObjects: ['FUNCTION_MODULE'] },
+      validationContext,
       new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-fm-lock')
     );
 
@@ -585,7 +577,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
     const workflow = new RepositoryObjectCleanupWorkflow(
       client,
       new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
-      { ...validationContext, realDevValidationObjects: ['FUNCTION_MODULE'] },
+      validationContext,
       new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-fm-cts')
     );
 

@@ -1111,31 +1111,16 @@ describe('tool catalog integrity and raw advanced role policy', () => {
     expect(handle).not.toHaveBeenCalled();
   });
 
-  it('exposes cleanup independently of the validation switch', () => {
-    try {
-      Object.assign(process.env, {
-        SAP_MCP_REAL_DEV_VALIDATION_OBJECTS: 'PROGRAM',
-        SAP_MCP_REAL_DEV_VALIDATION_PREFIX: 'ZV',
-        SAP_MCP_REAL_DEV_VALIDATION_PACKAGE: 'Z001'
-      });
-      for (const validation of ['true', 'false']) {
-        process.env.SAP_MCP_REAL_DEV_VALIDATION = validation;
-        for (const profile of ['development', 'development-workbench']) {
-          const names = (configureServer('DEV', profile) as any).toolCatalog.map((tool: { name: string }) => tool.name);
-          expect(names).toEqual(expect.arrayContaining([
-            'previewRepositoryObjectCleanup', 'applyRepositoryObjectCleanup', 'getRepositoryObjectCleanupStatus'
-          ]));
-        }
-      }
-      for (const profile of ['safe', 'diagnostic-readonly', 'legacy-full', 'business-readonly', 'operations-readonly']) {
-        const names = (configureServer('DEV', profile) as any).toolCatalog.map((tool: { name: string }) => tool.name);
-        expect(names).not.toContain('previewRepositoryObjectCleanup');
-      }
-    } finally {
-      delete process.env.SAP_MCP_REAL_DEV_VALIDATION;
-      delete process.env.SAP_MCP_REAL_DEV_VALIDATION_OBJECTS;
-      delete process.env.SAP_MCP_REAL_DEV_VALIDATION_PREFIX;
-      delete process.env.SAP_MCP_REAL_DEV_VALIDATION_PACKAGE;
+  it('exposes repository cleanup only in DEV development profiles', () => {
+    for (const profile of ['development', 'development-workbench']) {
+      const names = (configureServer('DEV', profile) as any).toolCatalog.map((tool: { name: string }) => tool.name);
+      expect(names).toEqual(expect.arrayContaining([
+        'previewRepositoryObjectCleanup', 'applyRepositoryObjectCleanup', 'getRepositoryObjectCleanupStatus'
+      ]));
+    }
+    for (const profile of ['safe', 'diagnostic-readonly', 'legacy-full', 'business-readonly', 'operations-readonly']) {
+      const names = (configureServer('DEV', profile) as any).toolCatalog.map((tool: { name: string }) => tool.name);
+      expect(names).not.toContain('previewRepositoryObjectCleanup');
     }
   });
 

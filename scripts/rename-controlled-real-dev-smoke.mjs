@@ -16,7 +16,6 @@ const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => typ
 Object.assign(env, {
   SAP_MCP_ENV_FILE: resolve('C:/Users/068157/.codex/sap-abap-adt/env/sap-demo.env'),
   SAP_MCP_LOG_LEVEL: 'warn',
-  SAP_MCP_REAL_DEV_VALIDATION: 'false'
 });
 
 const client = new Client({ name: 'rename-controlled-smoke', version: '1.0.0' }, { capabilities: { elicitation: {} } });

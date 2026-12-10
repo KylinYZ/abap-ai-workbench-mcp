@@ -23,7 +23,6 @@ const maturityManifest = JSON.parse(readFileSync(resolve(process.cwd(), 'docs/ev
 const childEnvironment = {
   ...singleSystemSmokeEnvironment(environmentFile),
   SAP_MCP_TOOL_PROFILE: 'development-workbench',
-  SAP_MCP_REAL_DEV_VALIDATION: 'false',
   SAP_MCP_LOG_LEVEL: 'warn'
 };
 
@@ -57,7 +56,7 @@ async function main() {
   await client.connect(transport);
   const tools = await client.listTools();
   const names = new Set(tools.tools.map(tool => tool.name));
-  assert(names.has('previewRepositoryObjectCleanup'), 'cleanup tools remain available when validation is disabled');
+  assert(names.has('previewRepositoryObjectCleanup'), 'cleanup tools are available in the DEV workbench profile');
 
   const capabilities = parse(await call('listRepositoryObjectCreationCapabilities')).capabilities || [];
   const health = parse(await call('healthcheck'));
@@ -87,7 +86,7 @@ async function main() {
   }));
   const code = /^[A-Z][A-Z0-9_]+$/.test(preview.error?.code ?? '') ? preview.error.code : 'unknown';
   if (preview.status !== 'preview' || preview.plan?.status !== 'PREVIEWED') {
-    throw new Error(`Verified DDIC_DOMAIN preview with validation disabled failed (${code}).`);
+    throw new Error(`Verified DDIC_DOMAIN preview failed (${code}).`);
   }
   assert(preview.plan?.target?.objectName === objectName, 'preview freezes the requested identity');
   assert(preview.plan?.toolProfile === 'development-workbench', 'preview remains inside the approved DEV development-workbench profile');

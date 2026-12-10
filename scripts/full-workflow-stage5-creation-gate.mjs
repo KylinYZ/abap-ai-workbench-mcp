@@ -133,9 +133,6 @@ const childEnvironment = Object.fromEntries(
 Object.assign(childEnvironment, {
   SAP_MCP_ENV_FILE: environmentFile,
   SAP_MCP_LOG_LEVEL: 'warn',
-  // REAL_DEV_VALIDATION=false：验证模式会拒绝创建已 REAL_DEV_VERIFIED 的类型；
-  // 本 smoke 走生产真实路径，仍全程受 immutable plan + 原生确认约束
-  SAP_MCP_REAL_DEV_VALIDATION: 'false'
 });
 
 const client = new Client(

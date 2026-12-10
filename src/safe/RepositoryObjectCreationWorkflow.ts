@@ -53,7 +53,6 @@ export class RepositoryObjectCreationWorkflow {
       || !['development', 'development-workbench'].includes(this.context.toolProfile)) {
       throw new SafeAbapError('POLICY_DENIED', 'capability', 'Repository creation preview requires an approved DEV development profile.');
     }
-    if (this.context.realDevValidationEnabled) assertValidationRequest(this.context, objectKind, request);
     const adapter = this.adapters.get(objectKind);
     if (!adapter) throw new SafeAbapError('VALIDATION_FAILED', 'adapter', `No controlled adapter is registered for ${objectKind}.`);
     let prepared: PreparedRepositoryCreation;
@@ -62,9 +61,6 @@ export class RepositoryObjectCreationWorkflow {
     } catch (error) {
       if (error instanceof SafeAbapError) throw error;
       throw new SafeAbapError('VALIDATION_FAILED', 'preview', `Repository creation preview failed: ${errorMessage(error)}`);
-    }
-    if (this.context.realDevValidationEnabled) {
-      assertValidationTarget(this.context, prepared.target);
     }
     if (prepared.previewBlocker) {
       return {
@@ -88,17 +84,12 @@ export class RepositoryObjectCreationWorkflow {
   async apply(creationPlanId: string): Promise<Record<string, unknown>> {
     const previewed = this.plans.view(creationPlanId, this.context);
     const capability = this.registry.describe(previewed.target.objectKind, this.context);
-    const validationAllowed = this.context.realDevValidationEnabled
-      && validationTargetMatches(this.context, previewed.target);
-    if (!capability.writable && !validationAllowed) {
+    if (!capability.writable) {
       throw new SafeAbapError(
         'POLICY_DENIED',
         'capability',
         capability.unavailableReason || 'Repository creation apply is unavailable.'
       );
-    }
-    if (validationAllowed && capability.writable) {
-      throw new SafeAbapError('POLICY_DENIED', 'validation', 'REAL_DEV validation plans must remain below REAL_DEV_VERIFIED maturity.');
     }
     const plan = this.plans.begin(creationPlanId, this.context);
     const adapter = this.adapters.get(plan.target.objectKind);
@@ -174,54 +165,4 @@ function validHash(value: unknown): string | undefined {
 
 function validNonNegativeInteger(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-}
-
-function assertValidationRequest(
-  context: RepositoryCreationContext,
-  objectKind: RepositoryObjectKind,
-  request: Record<string, unknown>
-): void {
-  const prefix = context.realDevValidationPrefix || '';
-  const objectName = String(request.name || '').trim().toUpperCase();
-  const parentFunctionGroup = String(request.parentFunctionGroup || '').trim().toUpperCase();
-  const packageName = String(request.packageName || request.parentPackageName || '').trim().toUpperCase();
-  const nameMatches = objectKind === 'FUNCTION_GROUP_INCLUDE'
-    ? parentFunctionGroup.startsWith(prefix)
-    : objectKind === 'DDIC_LOCK_OBJECT'
-      ? objectName.startsWith(`E${prefix}`)
-      : objectName.startsWith(prefix);
-  const providedPackageMatches = !packageName || packageName === context.realDevValidationPackage;
-  if (!context.realDevValidationObjects?.includes(objectKind)
-    || !prefix
-    || !nameMatches
-    || !providedPackageMatches
-    || !context.realDevValidationPackage) {
-    throw new SafeAbapError('POLICY_DENIED', 'validation', 'REAL_DEV validation is restricted to the configured object, name prefix, and package.');
-  }
-}
-
-function assertValidationTarget(
-  context: RepositoryCreationContext,
-  target: RepositoryCreationPlanView['target']
-): void {
-  if (!validationTargetMatches(context, target)) {
-    throw new SafeAbapError('POLICY_DENIED', 'validation', 'REAL_DEV validation target does not match the configured name, parent, or package.');
-  }
-}
-
-function validationTargetMatches(
-  context: RepositoryCreationContext,
-  target: RepositoryCreationPlanView['target']
-): boolean {
-  const prefix = context.realDevValidationPrefix || '';
-  const packageName = target.packageName || target.parentName || '';
-  const nameMatches = target.objectKind === 'FUNCTION_GROUP_INCLUDE'
-    ? Boolean(target.parentName?.startsWith(prefix) && target.objectName.startsWith('L'))
-    : target.objectKind === 'DDIC_LOCK_OBJECT'
-      ? target.objectName.startsWith(`E${prefix}`)
-      : target.objectName.startsWith(prefix);
-  return Boolean(context.realDevValidationObjects?.includes(target.objectKind)
-    && prefix
-    && nameMatches
-    && packageName === context.realDevValidationPackage);
 }

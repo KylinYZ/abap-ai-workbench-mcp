@@ -68,10 +68,6 @@ export interface RepositoryCreationContext {
   systemRole: string;
   toolProfile: ToolProfile;
   allowedNamespaces?: string[];
-  realDevValidationEnabled?: boolean;
-  realDevValidationObjects?: string[];
-  realDevValidationPrefix?: string;
-  realDevValidationPackage?: string;
 }
 
 export type RepositoryCreationPlanStatus =

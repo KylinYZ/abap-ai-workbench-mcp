@@ -69,7 +69,6 @@ Object.assign(childEnvironment, {
   SAP_MCP_ENV_FILE: environmentFile,
   SAP_MCP_LOG_LEVEL: 'warn',
   // 生产真实路径（validation 模式与本链路无关，但保持与既有 smoke 一致）
-  SAP_MCP_REAL_DEV_VALIDATION: 'false'
 });
 
 const client = new Client(

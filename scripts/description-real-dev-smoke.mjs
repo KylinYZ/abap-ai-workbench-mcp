@@ -25,7 +25,6 @@ const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => typ
 Object.assign(env, {
   SAP_MCP_ENV_FILE: environmentFile,
   SAP_MCP_LOG_LEVEL: 'warn',
-  SAP_MCP_REAL_DEV_VALIDATION: 'false'
 });
 
 const client = new Client({ name: 'desc-smoke', version: '1.0.0' }, { capabilities: { elicitation: {} } });

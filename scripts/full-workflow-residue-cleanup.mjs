@@ -42,7 +42,6 @@ const transport = new StdioClientTransport({
     {
       SAP_MCP_ENV_FILE: environmentFile,
       SAP_MCP_LOG_LEVEL: 'warn',
-      SAP_MCP_REAL_DEV_VALIDATION: 'false'
     }
   ),
   stderr: 'pipe'

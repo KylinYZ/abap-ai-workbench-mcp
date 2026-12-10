@@ -994,11 +994,7 @@ export class AbapAdtServer extends Server {
       sapUser: this.safetyPolicy.sapUser,
       systemRole: this.safetyPolicy.systemRole,
       toolProfile: this.safetyPolicy.toolProfile,
-      allowedNamespaces: [...this.safetyPolicy.allowedNamespaces],
-      realDevValidationEnabled: this.safetyPolicy.realDevValidationEnabled,
-      realDevValidationObjects: [...this.safetyPolicy.realDevValidationObjects],
-      realDevValidationPrefix: this.safetyPolicy.realDevValidationPrefix,
-      realDevValidationPackage: this.safetyPolicy.realDevValidationPackage
+      allowedNamespaces: [...this.safetyPolicy.allowedNamespaces]
     };
     const repositoryCreationPlanStore = new RepositoryObjectCreationPlanStore(
       this.safetyPolicy.planTtlMs,

@@ -13,7 +13,7 @@ const envText = readFileSync(resolve(ENV_PATH), 'utf8');
 const envVars = {};
 for (const line of envText.split(/\r?\n/)) { const m = line.match(/^([A-Z_]+)=(.*)$/); if (m) envVars[m[1]] = m[2]; }
 const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string'));
-Object.assign(env, { SAP_MCP_ENV_FILE: resolve(ENV_PATH), SAP_MCP_LOG_LEVEL: 'error', SAP_MCP_CONFIRMATION_MODE: 'auto', SAP_MCP_REAL_DEV_VALIDATION: 'false', RFC_SYSNR: '00' });
+Object.assign(env, { SAP_MCP_ENV_FILE: resolve(ENV_PATH), SAP_MCP_LOG_LEVEL: 'error', SAP_MCP_CONFIRMATION_MODE: 'auto', RFC_SYSNR: '00' });
 const client = new Client({ name: 'dev-write-sweep', version: '1.0.0' }, { capabilities: {} });
 await client.connect(new StdioClientTransport({ command: process.execPath, args: ['./dist/index.js'], cwd: process.cwd(), env, stderr: 'pipe' }));
 

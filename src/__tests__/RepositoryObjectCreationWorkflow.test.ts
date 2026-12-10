@@ -48,12 +48,12 @@ function verifiedProgramEvidence(): RepositoryCreationMaturityEvidenceManifest {
   };
 }
 
-function adapter(execute: RepositoryObjectCreationAdapter['execute'], targetName = 'ZTEST', transportRequest = 'DEVK900001'): RepositoryObjectCreationAdapter {
+function adapter(execute: RepositoryObjectCreationAdapter['execute'], targetName = 'ZTEST'): RepositoryObjectCreationAdapter {
   return {
     objectKind: 'PROGRAM',
     prepare: jest.fn().mockResolvedValue({
       target: { objectKind: 'PROGRAM', objectName: targetName, adtType: 'PROG/P', parentName: 'Z001', packageName: 'Z001' },
-      transportRequest, summary: `Create ${targetName}`, payload: { source: 'REPORT ztest.' },
+      transportRequest: 'DEVK900001', summary: `Create ${targetName}`, payload: { source: 'REPORT ztest.' },
       review: { source: 'REPORT ztest.' },
       compensationLimits: ['Only owned objects may be deleted.']
     }),
@@ -152,129 +152,6 @@ describe('RepositoryObjectCreationWorkflow', () => {
     await expect(workflow.apply('plan-1')).rejects.toMatchObject({ code: 'POLICY_DENIED', stage: 'capability' });
     expect(workflow.status('plan-1')).toMatchObject({ status: 'PREVIEWED' });
     expect(controlledAdapter.execute).not.toHaveBeenCalled();
-  });
-
-  it.each(['DEVK900001', 'DEVK900009'])('allows scoped REAL_DEV creation with request %s below verified maturity', async transportRequest => {
-    const execute = jest.fn().mockResolvedValue({ resultSummary: 'Created validation object', actualResources: [{ type: 'PROG/P', name: 'ZZMCP_VT_TEST' }] });
-    const validationContext = {
-      ...context,
-      realDevValidationEnabled: true,
-      realDevValidationObjects: ['PROGRAM'],
-      realDevValidationPrefix: 'ZZMCP_VT_',
-      realDevValidationPackage: 'Z001'
-    };
-    const workflow = new RepositoryObjectCreationWorkflow(
-      unverifiedProgramRegistry(),
-      validationContext,
-      new RepositoryObjectCreationPlanStore(60_000, () => 1_000, () => 'plan-1'),
-      [adapter(execute, 'ZZMCP_VT_TEST', transportRequest)]
-    );
-    await expect(workflow.preview({ objectKind: 'PROGRAM', name: 'ZZMCP_VT_TEST', packageName: 'Z001', transportRequest }))
-      .resolves.toMatchObject({ plan: { transportRequest } });
-    await expect(workflow.apply('plan-1')).resolves.toMatchObject({ status: 'success', plan: { status: 'APPLIED' } });
-    expect(execute).toHaveBeenCalledTimes(1);
-  });
-
-  it('rejects a REAL_DEV validation preview outside the configured prefix', async () => {
-    const workflow = new RepositoryObjectCreationWorkflow(
-      new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
-      { ...context, realDevValidationEnabled: true, realDevValidationObjects: ['PROGRAM'], realDevValidationPrefix: 'ZZMCP_VT_', realDevValidationPackage: 'Z001' },
-      new RepositoryObjectCreationPlanStore(60_000),
-      [adapter(jest.fn())]
-    );
-    await expect(workflow.preview({ objectKind: 'PROGRAM', name: 'ZOTHER', packageName: 'Z001', transportRequest: 'DEVK900001' })).rejects.toMatchObject({ code: 'POLICY_DENIED', stage: 'validation' });
-  });
-
-  it('accepts E plus the configured prefix for DDIC lock object validation', async () => {
-    const lockCapability = {
-      ...INITIAL_REPOSITORY_CREATION_CAPABILITIES.find(capability => capability.objectKind === 'DDIC_LOCK_OBJECT')!,
-      maturity: 'CONTROLLED_IMPLEMENTED' as const
-    };
-    const execute = jest.fn().mockResolvedValue({
-      resultSummary: 'Created lock object', actualResources: [{ type: 'ENQU/DL', name: 'EZVLOCK3' }]
-    });
-    const lockAdapter: RepositoryObjectCreationAdapter = {
-      objectKind: 'DDIC_LOCK_OBJECT',
-      prepare: jest.fn().mockResolvedValue({
-        target: { objectKind: 'DDIC_LOCK_OBJECT', objectName: 'EZVLOCK3', adtType: 'ENQU/DL', parentName: 'Z001' },
-        transportRequest: 'DEVK900001', summary: 'Create EZVLOCK3', payload: {}, review: {}, compensationLimits: []
-      }),
-      execute
-    };
-    const validationContext = {
-      ...context, realDevValidationEnabled: true, realDevValidationObjects: ['DDIC_LOCK_OBJECT'],
-      realDevValidationPrefix: 'ZV', realDevValidationPackage: 'Z001'
-    };
-    const workflow = new RepositoryObjectCreationWorkflow(
-      new RepositoryObjectCreationRegistry([lockCapability], { schemaVersion: 2, records: [], unresolvedValidationIdentities: [] }),
-      validationContext,
-      new RepositoryObjectCreationPlanStore(60_000, () => 1_000, () => 'lock-plan'),
-      [lockAdapter]
-    );
-
-    await workflow.preview({ objectKind: 'DDIC_LOCK_OBJECT', name: 'EZVLOCK3', packageName: 'Z001', transportRequest: 'DEVK900001' });
-    await expect(workflow.apply('lock-plan')).resolves.toMatchObject({ status: 'success' });
-    await expect(workflow.preview({ objectKind: 'DDIC_LOCK_OBJECT', name: 'ZVLOCK3', packageName: 'Z001', transportRequest: 'DEVK900001' }))
-      .rejects.toMatchObject({ code: 'POLICY_DENIED', stage: 'validation' });
-  });
-
-  it('validates a function-group include by prefixed parent and frozen package', async () => {
-    const execute = jest.fn().mockResolvedValue({
-      resultSummary: 'Created include', actualResources: [{ type: 'FUGR/I', name: 'LZVFG1Z01' }]
-    });
-    const includeAdapter: RepositoryObjectCreationAdapter = {
-      objectKind: 'FUNCTION_GROUP_INCLUDE',
-      prepare: jest.fn().mockResolvedValue({
-        target: {
-          objectKind: 'FUNCTION_GROUP_INCLUDE', objectName: 'LZVFG1Z01', adtType: 'FUGR/I',
-          parentName: 'ZVFG1', packageName: 'Z001'
-        },
-        transportRequest: 'DEVK900001', summary: 'Create include LZVFG1Z01', payload: { suffix: 'Z01' },
-        review: { parentFunctionGroup: 'ZVFG1', suffix: 'Z01' }, compensationLimits: []
-      }),
-      execute
-    };
-    const validationContext = {
-      ...context,
-      realDevValidationEnabled: true,
-      realDevValidationObjects: ['FUNCTION_GROUP_INCLUDE'],
-      realDevValidationPrefix: 'ZV',
-      realDevValidationPackage: 'Z001'
-    };
-    const workflow = new RepositoryObjectCreationWorkflow(
-      new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
-      validationContext,
-      new RepositoryObjectCreationPlanStore(60_000, () => 1_000, () => 'include-plan'),
-      [includeAdapter]
-    );
-
-    await expect(workflow.preview({
-      objectKind: 'FUNCTION_GROUP_INCLUDE', name: 'Z01', parentFunctionGroup: 'ZVFG1',
-      transportRequest: 'DEVK900001'
-    })).resolves.toMatchObject({ plan: { target: { objectName: 'LZVFG1Z01', packageName: 'Z001' } } });
-    await expect(workflow.apply('include-plan')).rejects.toMatchObject({ code: 'POLICY_DENIED', stage: 'validation' });
-    expect(execute).not.toHaveBeenCalled();
-  });
-
-  it('rejects a function-group include outside the configured parent prefix', async () => {
-    const includeAdapter: RepositoryObjectCreationAdapter = {
-      objectKind: 'FUNCTION_GROUP_INCLUDE', prepare: jest.fn(), execute: jest.fn()
-    };
-    const workflow = new RepositoryObjectCreationWorkflow(
-      new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
-      {
-        ...context, realDevValidationEnabled: true, realDevValidationObjects: ['FUNCTION_GROUP_INCLUDE'],
-        realDevValidationPrefix: 'ZV', realDevValidationPackage: 'Z001'
-      },
-      new RepositoryObjectCreationPlanStore(60_000),
-      [includeAdapter]
-    );
-
-    await expect(workflow.preview({
-      objectKind: 'FUNCTION_GROUP_INCLUDE', name: 'Z01', parentFunctionGroup: 'ZOTHER',
-      transportRequest: 'DEVK900001'
-    })).rejects.toMatchObject({ code: 'POLICY_DENIED', stage: 'validation' });
-    expect(includeAdapter.prepare).not.toHaveBeenCalled();
   });
 
   it('rejects preview when an automated capability has no registered adapter', async () => {

@@ -27,7 +27,6 @@ const childEnvironment = Object.fromEntries(
 Object.assign(childEnvironment, {
   SAP_MCP_ENV_FILE: environmentFile,
   SAP_MCP_LOG_LEVEL: 'warn',
-  SAP_MCP_REAL_DEV_VALIDATION: 'false'
 });
 const transport = new StdioClientTransport({
   command: process.execPath, args: ['./dist/index.js'], cwd: process.cwd(),

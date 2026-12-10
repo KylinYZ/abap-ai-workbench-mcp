@@ -3,6 +3,8 @@
 
 ## [Unreleased]
 
+- Remove the `SAP_MCP_REAL_DEV_VALIDATION` mode and its object, prefix, and package settings. Repository creation applies only to object types eligible under the existing `REAL_DEV_VERIFIED` maturity and DEV profile rules.
+
 ## [0.13.5] - 2026-12-10
 
 - Remove the server's `SAP_MCP_REAL_DEV_VALIDATION_TRANSPORT` setting. Controlled creation continues to validate the submitted request. Repository cleanup preview now requires `transportRequest` and verifies the exact object and current-user request or task ownership before freezing the plan and again before deletion.

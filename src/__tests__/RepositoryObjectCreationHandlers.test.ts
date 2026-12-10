@@ -100,10 +100,10 @@ describe('RepositoryObjectCreationHandlers', () => {
       .toEqual(result.structuredContent);
   });
 
-  it('exposes cleanup tools only for explicit validation and accepts no protocol controls', () => {
+  it('exposes cleanup tools in DEV development and accepts no protocol controls', () => {
     const configured = new RepositoryObjectCreationHandlers(
       new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
-      { systemRole: 'DEV', toolProfile: 'development', realDevValidationEnabled: true }
+      { systemRole: 'DEV', toolProfile: 'development' }
     );
     const cleanupTools = configured.getTools().filter(tool => tool.name.includes('Cleanup'));
     expect(cleanupTools.map(tool => tool.name)).toEqual([
