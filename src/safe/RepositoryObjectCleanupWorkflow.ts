@@ -46,7 +46,8 @@ export class RepositoryObjectCleanupWorkflow {
     private readonly registry: RepositoryObjectCreationRegistry,
     private readonly context: RepositoryCreationContext,
     private readonly plans: RepositoryObjectCleanupPlanStore,
-    private readonly creationPlans?: RecoverableCreationPlanLookup
+    private readonly creationPlans?: RecoverableCreationPlanLookup,
+    private readonly releaseResolver?: () => Promise<number | undefined>
   ) {}
 
   async preview(request: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -55,14 +56,34 @@ export class RepositoryObjectCleanupWorkflow {
     const objectName = repositoryName(request.name, 'name');
     const parentName = request.parentName === undefined ? undefined : repositoryName(request.parentName, 'parentName');
     this.assertValidationIdentity(objectKind, objectName, parentName);
+    const basisRelease = this.releaseResolver ? await this.releaseResolver() : this.context.basisRelease;
+    // ED1 supplies route-level evidence only. Keep this advisory scoped to 751 TABL
+    // without declaring every 751 backend incapable of repository cleanup.
+    const compatibility = objectKind === 'DATABASE_TABLE' && basisRelease === 751 ? {
+      basisRelease,
+      status: 'TARGET_DELETE_CAPABILITY_UNVERIFIED',
+      evidenceScope: 'ED1',
+      message: 'ED1 BASIS 751 rejected TABL VIT LOCK and DELETE with HTTP 405 and ddic/tables with HTTP 404. Table cleanup is restricted on that target. Confirm this target exposes a supported deletion route before applying, or arrange authorized manual cleanup in SE11/SE80.',
+      targetVerified: false
+    } : undefined;
     // recover-failed-create：显式绑定一次失败的创建计划（可选）。绑定成功才允许
     // 对半成品做 inactive 容错解析；来源不明对象依旧拒绝（结果未知即停止）。
     const recovery = this.bindRecoveryPlan(request.creationPlanId, objectKind, objectName, parentName);
     const capability = this.registry.describe(objectKind, this.context);
-    const target = await this.resolveResource(
-      objectKind, objectName, capability.adtType, undefined, parentName,
-      recovery ? { allowInactiveFallback: true } : undefined
-    );
+    let target: RepositoryCleanupResource;
+    try {
+      target = await this.resolveResource(
+        objectKind, objectName, capability.adtType, undefined, parentName,
+        recovery ? { allowInactiveFallback: true } : undefined
+      );
+    } catch (error) {
+      if (!compatibility) throw error;
+      const failure = error instanceof SafeAbapError ? error
+        : new SafeAbapError('OBJECT_RESOLUTION_FAILED', 'cleanup-preview', errorMessage(error));
+      throw new SafeAbapError(failure.code, failure.stage, failure.message, {
+        ...failure.details, cleanupCompatibility: compatibility
+      });
+    }
     const resources: RepositoryCleanupResource[] = [];
 
     // A root SAP object type owns its same-name node; freeze child-first deletion server-side.
@@ -110,6 +131,7 @@ export class RepositoryObjectCleanupWorkflow {
         packageName: target.packageName,
         transportRequest: prepared.transportRequest,
         cleanupOrder: plan.cleanupOrder,
+        ...(compatibility ? { cleanupCompatibility: compatibility } : {}),
         ...(recovery ? { recoveryOf: recovery } : {})
       },
       confirmationRequired: true
@@ -235,11 +257,25 @@ export class RepositoryObjectCleanupWorkflow {
   }
 
   private assertCleanupContext(): void {
-    if (this.context.systemRole !== 'DEV'
-      || !['development', 'development-workbench'].includes(this.context.toolProfile)
-      || !this.context.allowedNamespaces?.length
-      || !this.context.realDevValidationTransport) {
-      throw new SafeAbapError('POLICY_DENIED', 'cleanup-policy', 'Repository cleanup requires a DEV workbench, an allowed namespace, and an open transport.');
+    const blockers: Array<{ reason: string; configuration: string; message: string }> = [];
+    if (this.context.systemRole !== 'DEV') {
+      blockers.push({ reason: 'DEV_ROLE_REQUIRED', configuration: 'SAP_SYSTEM_ROLE',
+        message: 'Repository cleanup requires an explicitly authorized DEV system role.' });
+    }
+    if (!['development', 'development-workbench'].includes(this.context.toolProfile)) {
+      blockers.push({ reason: 'WORKBENCH_PROFILE_REQUIRED', configuration: 'SAP_MCP_TOOL_PROFILE',
+        message: 'Repository cleanup requires the development or development-workbench profile (including its public aliases).' });
+    }
+    if (!this.context.allowedNamespaces?.length) {
+      blockers.push({ reason: 'ALLOWED_NAMESPACES_MISSING', configuration: 'SAP_MCP_ALLOWED_NAMESPACES',
+        message: 'Repository cleanup requires a configured allowed namespace.' });
+    }
+    if (!this.context.realDevValidationTransport?.trim()) {
+      blockers.push({ reason: 'CLEANUP_TRANSPORT_MISSING', configuration: 'SAP_MCP_REAL_DEV_VALIDATION_TRANSPORT',
+        message: 'Repository cleanup requires SAP_MCP_REAL_DEV_VALIDATION_TRANSPORT. Preview separately verifies that SAP reports the request as open and assigned to the exact object.' });
+    }
+    if (blockers.length) {
+      throw new SafeAbapError('POLICY_DENIED', 'cleanup-policy', blockers.map(item => item.message).join(' '), { blockers });
     }
   }
 
@@ -253,7 +289,9 @@ export class RepositoryObjectCleanupWorkflow {
       ? Boolean(normalizedParent && namespaceAllowed(normalizedParent))
       : namespaceAllowed(namespaceName);
     if (!nameMatches) {
-      throw new SafeAbapError('POLICY_DENIED', 'cleanup-policy', 'Cleanup is restricted to SAP_MCP_ALLOWED_NAMESPACES.');
+      throw new SafeAbapError('POLICY_DENIED', 'cleanup-policy',
+        'Cleanup target does not match SAP_MCP_ALLOWED_NAMESPACES. Function-group includes require an allowed parentName. DDIC lock objects match after their generated E prefix.',
+        { reason: 'TARGET_NAMESPACE_DENIED', configuration: 'SAP_MCP_ALLOWED_NAMESPACES' });
     }
   }
 

@@ -1072,7 +1072,8 @@ export class AbapAdtServer extends Server {
         undefined,
         this.guardrails.changePlanMaxEntries
       ),
-      repositoryCreationPlanStore
+      repositoryCreationPlanStore,
+      () => this.resolveBasisRelease()
     );
     const creation = new RepositoryObjectCreationHandlers(
       repositoryCreationRegistry,

@@ -148,6 +148,118 @@ describe('RepositoryObjectCleanupWorkflow', () => {
     expect(client.deleteObject).not.toHaveBeenCalled();
   });
 
+  it('reports each cleanup configuration blocker separately', async () => {
+    const client = cleanupClient([{ name: 'ZVPROG31', type: 'PROG/P', url: '/programs/zvprog31' }]);
+    const workflow = new RepositoryObjectCleanupWorkflow(
+      client,
+      new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
+      {
+        ...validationContext,
+        systemRole: 'QAS',
+        toolProfile: 'business-readonly' as never,
+        allowedNamespaces: [],
+        realDevValidationTransport: ''
+      },
+      new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-config')
+    );
+
+    await expect(workflow.preview({ objectKind: 'PROGRAM', name: 'ZVPROG31' })).rejects.toMatchObject({
+      code: 'POLICY_DENIED',
+      stage: 'cleanup-policy',
+      details: { blockers: [
+        { reason: 'DEV_ROLE_REQUIRED', configuration: 'SAP_SYSTEM_ROLE' },
+        { reason: 'WORKBENCH_PROFILE_REQUIRED', configuration: 'SAP_MCP_TOOL_PROFILE' },
+        { reason: 'ALLOWED_NAMESPACES_MISSING', configuration: 'SAP_MCP_ALLOWED_NAMESPACES' },
+        { reason: 'CLEANUP_TRANSPORT_MISSING', configuration: 'SAP_MCP_REAL_DEV_VALIDATION_TRANSPORT' }
+      ] }
+    });
+    expect(client.searchObject).not.toHaveBeenCalled();
+  });
+
+  it('blocks cleanup status and apply with the same configuration guards as preview', async () => {
+    const client = cleanupClient([{ name: 'ZVPROG32', type: 'PROG/P', url: '/programs/zvprog32' }]);
+    const workflow = new RepositoryObjectCleanupWorkflow(
+      client,
+      new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
+      { ...validationContext, systemRole: 'QAS' },
+      new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-guarded')
+    );
+
+    expect(() => workflow.status('cleanup-guarded')).toThrow(/DEV system role/);
+    await expect(workflow.apply('cleanup-guarded')).rejects.toMatchObject({
+      code: 'POLICY_DENIED', stage: 'cleanup-policy'
+    });
+    expect(client.searchObject).not.toHaveBeenCalled();
+  });
+
+  it('reports ED1 route evidence for 751 table cleanup without bypassing preview guards', async () => {
+    const client = cleanupClient([{ name: 'ZVTABLE751', type: 'TABL/DT', url: '/ddic/tables/zvtable751' }]);
+    const workflow = new RepositoryObjectCleanupWorkflow(
+      client,
+      new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
+      { ...validationContext, realDevValidationObjects: ['DATABASE_TABLE'] },
+      new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-table-751'),
+      undefined,
+      async () => 751
+    );
+
+    const preview = await workflow.preview({ objectKind: 'DATABASE_TABLE', name: 'ZVTABLE751' }) as any;
+    expect(preview.review.cleanupCompatibility).toMatchObject({
+      basisRelease: 751,
+      status: 'TARGET_DELETE_CAPABILITY_UNVERIFIED',
+      evidenceScope: 'ED1',
+      targetVerified: false
+    });
+    expect(preview.review.cleanupCompatibility.message).toContain('HTTP 405');
+    expect(preview.plan.target).toMatchObject({ objectKind: 'DATABASE_TABLE', objectName: 'ZVTABLE751' });
+  });
+
+  it('attaches the 751 table capability warning when table resolution cannot reach a remote route', async () => {
+    const client = cleanupClient([]);
+    const workflow = new RepositoryObjectCleanupWorkflow(
+      client,
+      new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
+      { ...validationContext, realDevValidationObjects: ['DATABASE_TABLE'] },
+      new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-table-unknown'),
+      undefined,
+      async () => 751
+    );
+
+    await expect(workflow.preview({ objectKind: 'DATABASE_TABLE', name: 'ZVABSENT751' })).rejects.toMatchObject({
+      code: 'OBJECT_RESOLUTION_FAILED',
+      details: { cleanupCompatibility: {
+        basisRelease: 751, status: 'TARGET_DELETE_CAPABILITY_UNVERIFIED', targetVerified: false
+      } }
+    });
+    expect(client.deleteObject).not.toHaveBeenCalled();
+  });
+
+  it('does not attach a table route restriction for other kinds or unresolved releases', async () => {
+    const client = cleanupClient([{ name: 'ZVPROG751', type: 'PROG/P', url: '/programs/zvprog751' }]);
+    const programWorkflow = new RepositoryObjectCleanupWorkflow(
+      client,
+      new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
+      validationContext,
+      new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-program-751'),
+      undefined,
+      async () => 751
+    );
+    const preview = await programWorkflow.preview({ objectKind: 'PROGRAM', name: 'ZVPROG751' }) as any;
+    expect(preview.review.cleanupCompatibility).toBeUndefined();
+
+    const absentClient = cleanupClient([]);
+    const unresolvedWorkflow = new RepositoryObjectCleanupWorkflow(
+      absentClient,
+      new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
+      { ...validationContext, realDevValidationObjects: ['DATABASE_TABLE'] },
+      new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-table-unresolved'),
+      undefined,
+      async () => undefined
+    );
+    await expect(unresolvedWorkflow.preview({ objectKind: 'DATABASE_TABLE', name: 'ZVABSENT' }))
+      .rejects.not.toHaveProperty('details.cleanupCompatibility');
+  });
+
   it('fails when CTS loses the deletion entry after cleanup', async () => {
     // 真机语义修正（2026-09-30 sap-demo）：transportDetails 的 tm:all_objects 会把
     // 请求级与任务级视图合并输出（同身份条目逐字节重复），重复本身不再可判腐坏；
