@@ -75,6 +75,17 @@ const TWO_ROWS_XML = tableDataXml([
 ]);
 
 describe('ApplicationLogApi readApplicationLog (read-only BAL log headers)', () => {
+  it.each([751, 816])('keeps the BASIS %s datapreview path to one bounded scalar-filtered query', async basisRelease => {
+    const client = http(TWO_ROWS_XML);
+    await readApplicationLog(client, { object: 'ZSALES', externalId: 'SO-4711', maxResults: 20 }, basisRelease);
+    expect(client.request).toHaveBeenCalledTimes(1);
+    const request = lastRequest(client);
+    expect(request.config.qs).toEqual({ rowNumber: 20 });
+    expect(flattenSql(request.config.body)).toContain("object = 'ZSALES'");
+    expect(flattenSql(request.config.body)).toContain("extnumber = 'SO-4711'");
+    expect(flattenSql(request.config.body)).not.toMatch(/\bIN\b/i);
+  });
+
   it('posts a bounded balhdr SELECT to the datapreview freestyle endpoint and parses trimmed entries', async () => {
     const client = http(TWO_ROWS_XML);
     const result = await readApplicationLog(client, {

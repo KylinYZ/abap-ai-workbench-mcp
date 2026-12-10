@@ -1,4 +1,6 @@
 import { normalizeRepositoryName, type CrossReferenceRow } from './CrossReferenceApi.js'
+import { buildSqlValueBatches, fitsLegacyDatapreviewSql as fitsLegacyJobQuery,
+  LEGACY_DATAPREVIEW_SQL_LENGTH as LEGACY_MAX_SQL_LENGTH, runSqlInBatches } from './DatapreviewSqlBatching.js'
 
 /**
  * ============================================================================
@@ -165,8 +167,6 @@ export const MAX_LIST_LIMIT = 500
 /** TBTCP 反查的行数上限（VSP spool.go L99：按作业名反查时给 5000）。 */
 const JOB_REF_LIMIT = 5000
 const JOB_KEY_BATCH_SIZE = 4
-/** ED1/7.51 datapreview 的 SQL 全文上限实测约 255；兼容模式预留安全余量。 */
-const LEGACY_MAX_SQL_LENGTH = 250
 /** 长投影降级为 key 查询时仍保留客户端排序所需字段。 */
 const JOB_KEY_SELECT = 'SELECT jobname, jobcount, strtdate, strttime, sdldate, sdltime FROM tbtco'
 /** 751 长投影降级：joblog 不用于输出，可从 legacy 全投影中省略。 */
@@ -302,7 +302,7 @@ async function runWithOrderFallback(
   const withoutOrder = baseSql + (where ? `${separator}WHERE ${where}` : '')
   const withOrder = withoutOrder + (orderBy ? `${separator}ORDER BY ${orderBy}` : '')
   if (legacy && !fitsLegacyJobQuery(withOrder)) {
-    throw new Error(`listJobs: SQL exceeds the ${LEGACY_MAX_SQL_LENGTH}-character datapreview limit at ${stage}.`)
+    throw new Error(`${stage.startsWith('spool-') ? 'listSpoolRequests' : 'listJobs'}: SQL exceeds the ${LEGACY_MAX_SQL_LENGTH}-character datapreview limit at ${stage}.`)
   }
   const query = async (sql: string) => {
     try {
@@ -426,10 +426,12 @@ export interface SpoolListResult {
  * 三段查询：TSP01 主查询 → TST01 头增补（存储/码页/行数/字节）→ TBTCP
  * 作业步骤反查（listident 补零到 10 位，VSP padSpoolIDs L151-157）。
  */
-export async function listSpoolRequests(runQuery: SpoolJobQueryRunner, input: SpoolFilterInput): Promise<SpoolListResult> {
+export async function listSpoolRequests(runQuery: SpoolJobQueryRunner, input: SpoolFilterInput, basisRelease?: number): Promise<SpoolListResult> {
   const capability = 'listSpoolRequests'
+  const legacy = basisRelease === 751
   const limit = normalizeLimit(input?.limit)
   const terms: string[] = []
+  const notes = spoolNotes()
 
   if (input?.owner !== undefined && String(input.owner).trim() !== '') {
     terms.push(`rqowner = ${nameLiteral(input.owner, capability, 'owner')}`)
@@ -442,14 +444,22 @@ export async function listSpoolRequests(runQuery: SpoolJobQueryRunner, input: Sp
     const program = normalizeRepositoryName(String(input.program).trim().toUpperCase(), `${capability}.program`).slice(0, 12)
     terms.push(`rq2name = ${quoteLiteral(program, capability)}`)
   }
+  let fromStamp: string | undefined
+  let toStamp: string | undefined
   if (input?.from !== undefined && String(input.from).trim() !== '') {
     const { spool } = parseDateBoundary(input.from, capability, 'from')
-    terms.push(`rqcretime >= ${quoteLiteral(`${spool}000000`, capability)}`)
+    fromStamp = quoteLiteral(`${spool}000000`, capability)
   }
   if (input?.to !== undefined && String(input.to).trim() !== '') {
     // to 边界追加 '99' 覆盖亚秒段（VSP spool.go L95）
     const { spool } = parseDateBoundary(input.to, capability, 'to')
-    terms.push(`rqcretime <= ${quoteLiteral(`${spool}23595999`, capability)}`)
+    toStamp = quoteLiteral(`${spool}23595999`, capability)
+  }
+  if (legacy && fromStamp && toStamp) {
+    terms.push(`rqcretime BETWEEN ${fromStamp} AND ${toStamp}`)
+  } else {
+    if (fromStamp) terms.push(`rqcretime >= ${fromStamp}`)
+    if (toStamp) terms.push(`rqcretime <= ${toStamp}`)
   }
 
   // 按作业名过滤：先经 TBTCP 反查该作业步骤写出的 spool 号（VSP L98-113）
@@ -457,18 +467,33 @@ export async function listSpoolRequests(runQuery: SpoolJobQueryRunner, input: Sp
   if (input?.job !== undefined && String(input.job).trim() !== '') {
     const job = normalizeRepositoryName(input.job, `${capability}.job`)
     const refs = await spoolJobRefs(runQuery, `jobname = ${quoteLiteral(job, capability)} AND listident <> '0000000000'`, JOB_REF_LIMIT, capability)
-    if (refs.size === 0) {
-      return { requests: [], count: 0, notes: spoolNotes() }
+    // A row budget on the preselection cannot be recovered by splitting its downstream IN list.
+    if (refs.limitReached) {
+      notes.push(`Job spool preselection reached its ${JOB_REF_LIMIT}-row budget; matching spool requests may be omitted.`)
     }
-    byJob = refs
-    const ids = [...refs.keys()].map(n => String(n)).sort()
-    terms.push(`rqident IN ( ${ids.join(', ')} )`)
+    if (refs.rows.size === 0) {
+      return { requests: [], count: 0, notes }
+    }
+    byJob = refs.rows
   }
 
-  const mainSql = 'SELECT rqident, rqclient, rqowner, rqcretime, rqtitle, rq0name, rq1name, rq2name, rqdoctype, rqdest, rqcopies, rqpjreq, rqo1name FROM tsp01'
+  const columns = ['rqident', 'rqclient', 'rqowner', 'rqcretime', 'rqtitle', 'rq0name', 'rq1name', 'rq2name', 'rqdoctype', 'rqdest', 'rqcopies', 'rqpjreq', 'rqo1name']
+  const mainSql = `SELECT ${columns.join(legacy ? ',' : ', ')} FROM tsp01`
   const orderBy = 'rqcretime DESCENDING'
-  const notes = spoolNotes()
-  const rows = await runWithOrderFallback(runQuery, mainSql, terms.join(' AND '), orderBy, limit, notes, 'spool-main')
+  const rows: SpoolJobRow[] = []
+  if (byJob) {
+    const ids = [...byJob.keys()].map(n => String(n)).sort()
+    const where = (batch: readonly string[]) => [...terms, `rqident IN ( ${batch.join(', ')} )`].join(' AND ')
+    const batches = legacy ? buildSqlValueBatches(ids,
+      batch => `${mainSql} WHERE ${where(batch)} ORDER BY ${orderBy}`, capability) : [ids]
+    for (const batch of batches) {
+      const selected = await runWithOrderFallback(runQuery, mainSql, where(batch), orderBy, limit, notes, 'spool-main', legacy)
+      rows.push(...selected)
+      if (selected.length >= limit) notes.push('At LIMIT, spool requests with the same creation time may be omitted before client-side number tie sorting.')
+    }
+  } else {
+    rows.push(...await runWithOrderFallback(runQuery, mainSql, terms.join(' AND '), orderBy, limit, notes, 'spool-main', legacy))
+  }
 
   const out: SpoolRequest[] = (rows ?? []).map(row => ({
     number: cellInt(row, 'RQIDENT'),
@@ -491,20 +516,19 @@ export async function listSpoolRequests(runQuery: SpoolJobQueryRunner, input: Sp
       return (b.number ?? 0) - (a.number ?? 0)
     })
   }
+  // Each disjoint IN batch supplies its newest candidates; apply the public limit only after merging.
+  out.splice(limit)
 
   if (out.length > 0) {
     // TST01 头（存储/码页/行数/字节）与 TBTCP 作业引用增补（VSP L136-150）
     const temseNames = [...new Set(out.map(r => r.temse).filter((n): n is string => Boolean(n)))]
-    const headers = await temseHeaders(runQuery, temseNames, capability)
+    const headers = await temseHeaders(runQuery, temseNames, capability, legacy, notes)
     // listident 谓词需要补零到 10 位（VSP padSpoolIDs L151-157）
     let refs = byJob
     if (!refs) {
-      refs = await spoolJobRefs(
-        runQuery,
-        `listident IN ( ${out.map(r => quoteLiteral(String(r.number ?? 0).padStart(10, '0'), capability)).join(', ')} )`,
-        out.length * 2,
-        capability
-      )
+      const ids = [...new Set(out.map(request => quoteLiteral(String(request.number ?? 0).padStart(10, '0'), capability)))]
+      const rows = await readSpoolInBatches(runQuery, SPOOL_JOB_REF_SELECT, 'listident', ids, 'spool-job-references', legacy, notes)
+      refs = mapSpoolJobRefs(rows)
     }
     for (const r of out) {
       const header = headers.get(r.temse ?? '')
@@ -518,7 +542,7 @@ export async function listSpoolRequests(runQuery: SpoolJobQueryRunner, input: Sp
       if (ref) r.job = ref
     }
   }
-  return { requests: out, count: out.length, notes }
+  return { requests: out, count: out.length, notes: [...new Set(notes)] }
 }
 
 /** 本子集的固定边界说明（对齐 VSP handlers_spool.go 的 notes 语义）。 */
@@ -529,17 +553,23 @@ function spoolNotes(): string[] {
 }
 
 /** TBTCP 反查：按 WHERE 谓词取作业步骤引用，按 spool 号键控（VSP L171-190）。 */
+const SPOOL_JOB_REF_SELECT = 'SELECT jobname, jobcount, stepcount, progname, variant, authcknam, listident FROM tbtcp'
+
 async function spoolJobRefs(
   runQuery: SpoolJobQueryRunner,
   where: string,
   limit: number,
   capability: string
-): Promise<Map<number, SpoolJobRef>> {
+): Promise<{ rows: Map<number, SpoolJobRef>; limitReached: boolean }> {
   const rows = await runDatapreviewStage(runQuery,
-    `SELECT jobname, jobcount, stepcount, progname, variant, authcknam, listident FROM tbtcp WHERE ${where}`,
+    `${SPOOL_JOB_REF_SELECT} WHERE ${where}`,
     limit,
     'spool-job-references'
   )
+  return { rows: mapSpoolJobRefs(rows), limitReached: rows.length >= limit }
+}
+
+function mapSpoolJobRefs(rows: readonly SpoolJobRow[]): Map<number, SpoolJobRef> {
   const out = new Map<number, SpoolJobRef>()
   for (const row of rows ?? []) {
     const n = cellInt(row, 'LISTIDENT') ?? 0
@@ -560,16 +590,16 @@ async function spoolJobRefs(
 async function temseHeaders(
   runQuery: SpoolJobQueryRunner,
   names: readonly string[],
-  capability: string
+  capability: string,
+  legacy: boolean,
+  notes: string[]
 ): Promise<Map<string, { storage: string; codepage: string; lines?: number; bytes?: number }>> {
   const out = new Map<string, { storage: string; codepage: string; lines?: number; bytes?: number }>()
   if (names.length === 0) return out
   const quoted = names.map(n => quoteLiteral(n, capability))
-  const rows = await runDatapreviewStage(runQuery,
-    'SELECT dname, dtype, drectyp, dcharcod, dstotyp, drows, dsize, dlinelen, dnoparts, dcreater FROM tst01'
-    + ` WHERE dname IN ( ${quoted.join(', ')} )`,
-    names.length * 2,
-    'temse-headers'
+  const rows = await readSpoolInBatches(runQuery,
+    'SELECT dname, dtype, drectyp, dcharcod, dstotyp, drows, dsize, dlinelen, dnoparts, dcreater FROM tst01',
+    'dname', quoted, 'temse-headers', legacy, notes
   )
   for (const row of rows ?? []) {
     out.set(cell(row, 'DNAME'), {
@@ -580,6 +610,21 @@ async function temseHeaders(
     })
   }
   return out
+}
+
+async function readSpoolInBatches(
+  runQuery: SpoolJobQueryRunner,
+  baseSql: string,
+  column: string,
+  values: readonly string[],
+  stage: 'temse-headers' | 'spool-job-references',
+  legacy: boolean,
+  notes: string[]
+): Promise<readonly SpoolJobRow[]> {
+  return runSqlInBatches((sql, limit) => runDatapreviewStage(runQuery, sql, limit, stage), baseSql, column, values, {
+    operation: `listSpoolRequests (${stage})`, legacy, rowLimit: count => count * 2,
+    onLimitReached: () => notes.push(`${stage} reached its per-batch row budget; enrichment may be truncated.`)
+  })
 }
 
 /* ==========================================================================
@@ -663,10 +708,6 @@ function jobRowKey(row: SpoolJobRow): string {
  * 按实际传输 SQL 长度动态分批。现代版本沿用固定 4 key 批；751 批次必须
  * 包含 SELECT、完整 WHERE、OR 和 ORDER BY，且单批至少一个作业 key。
  */
-function fitsLegacyJobQuery(sql: string): boolean {
-  return sql.length <= LEGACY_MAX_SQL_LENGTH && !/[\r\n]/.test(sql)
-}
-
 function buildJobKeyBatches(
   jobs: readonly SpoolJobRow[],
   renderSql?: (predicates: readonly string[]) => string
@@ -675,21 +716,7 @@ function buildJobKeyBatches(
     return Array.from({ length: Math.ceil(jobs.length / JOB_KEY_BATCH_SIZE) }, (_, index) =>
       jobs.slice(index * JOB_KEY_BATCH_SIZE, index * JOB_KEY_BATCH_SIZE + JOB_KEY_BATCH_SIZE).map(jobKeyPredicate))
   }
-  const batches: string[][] = []
-  let batch: string[] = []
-  for (const job of jobs) {
-    const predicate = jobKeyPredicate(job)
-    if (!fitsLegacyJobQuery(renderSql([predicate]))) {
-      throw new Error(`listJobs: a single job key query exceeds the ${LEGACY_MAX_SQL_LENGTH}-character datapreview limit.`)
-    }
-    if (batch.length && !fitsLegacyJobQuery(renderSql([...batch, predicate]))) {
-      batches.push(batch)
-      batch = []
-    }
-    batch.push(predicate)
-  }
-  if (batch.length > 0) batches.push(batch)
-  return batches
+  return buildSqlValueBatches(jobs.map(jobKeyPredicate), renderSql, 'listJobs')
 }
 
 async function boundedJobSteps(
@@ -797,7 +824,7 @@ export async function listJobs(
   }
   if (input?.status !== undefined && String(input.status).trim() !== '') {
     // 状态码白名单：只接受已知字母（防注入且防脏码）
-    const codes = String(input.status).toUpperCase().split(/[\s,]+/).filter(code => code in JOB_STATUS_TEXT)
+    const codes = [...new Set(String(input.status).toUpperCase().split(/[\s,]+/).filter(code => code in JOB_STATUS_TEXT))]
     if (codes.length > 0) {
       terms.push(`status IN ( ${codes.map(code => `'${code}'`).join(', ')} )`)
     }
@@ -948,7 +975,7 @@ export function createSpoolJobClient(
   resolveBasisRelease?: () => Promise<number | undefined>
 ): SpoolJobClient {
   return {
-    listSpoolRequests: input => listSpoolRequests(runner, input),
+    listSpoolRequests: async input => listSpoolRequests(runner, input, await resolveBasisRelease?.()),
     listJobs: async input => {
       const basisRelease = await resolveBasisRelease?.()
       return listJobs(runner, input, basisRelease)
