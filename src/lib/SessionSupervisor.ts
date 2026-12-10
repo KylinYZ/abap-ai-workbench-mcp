@@ -34,6 +34,12 @@ export interface SessionSupervisorOptions {
   };
 }
 
+/** These preflight previews may recover the primary session while holding its write gate. */
+export function isWriteSessionRecoveryBoundary(toolName: string): boolean {
+  return ['previewAbapObjectCreation', 'previewRepositoryObjectCreation',
+    'previewAbapChange', 'previewRepositoryObjectImport'].includes(toolName);
+}
+
 /**
  * Owns stateful-session recovery at the MCP tool boundary. It deliberately
  * knows the operation class so only read-only work can be replayed.
@@ -98,10 +104,16 @@ export class SessionSupervisor {
       if (operationClass && operationClass !== 'local' && this.client.loggedin) this.markConnected();
       return result;
     } catch (error) {
-      if (!isSessionExpiredError(error)) throw error;
-      this.markSessionFailure(error);
+      const isWrappedSafeError = error instanceof SafeAbapError;
+      const sessionError = isWrappedSafeError ? error.cause : error;
+      if (!isSessionExpiredError(sessionError)) throw error;
+      if (this.generation === observedGeneration) {
+        this.markSessionFailure(sessionError);
+        this.recordNonReplayableFailure(sessionError, observedGeneration);
+      }
 
-      if (operationClass === 'read-only' && this.enabled && !this.explicitlyLoggedOut) {
+      if (operationClass === 'read-only' && this.enabled && !this.explicitlyLoggedOut
+        && (!this.writeSessionRecovery || this.writeSessionRecovery.canRecover())) {
         await this.reconnectIfNeeded(observedGeneration);
         this.assertLoginAllowed();
         const result = await this.runOperation(toolName, operation);
@@ -110,6 +122,7 @@ export class SessionSupervisor {
       }
 
       if (operationClass && operationClass !== 'local' && operationClass !== 'read-only') {
+        if (isWrappedSafeError) throw error;
         throw new SafeAbapError(
           'REMOTE_RESULT_UNKNOWN',
           'session',
@@ -125,26 +138,46 @@ export class SessionSupervisor {
    * Ordinary 400s and workflow error messages cannot establish session expiry.
    * This method retains only a generation number and a fixed diagnostic code.
    */
-  recordNonReplayableFailure(error: unknown): boolean {
-    if (!this.enabled || !this.writeRecoveryApplies() || this.explicitlyLoggedOut || !isSessionExpiredError(error)) return false;
-    this.pendingWriteRecoveryGeneration = this.generation;
+  recordNonReplayableFailure(error: unknown, observedGeneration = this.generation): boolean {
+    if (observedGeneration !== this.generation || !this.enabled || !this.writeRecoveryApplies() ||
+        this.explicitlyLoggedOut || !isSessionExpiredError(error)) return false;
+    this.pendingWriteRecoveryGeneration = observedGeneration;
     this.markSessionFailure(error);
     return true;
   }
 
-  /** Invoke inside the existing write gate at the start of the next creation preview.
-   * May run within either creation preview's execute() or before execute().
+  get writeRecoveryPending(): boolean {
+    return this.enabled && !this.explicitlyLoggedOut && this.writeRecoveryApplies() &&
+      this.pendingWriteRecoveryGeneration === this.generation;
+  }
+
+  /** Bind this observer only to the primary stateful HTTP client. Capture the
+   * generation before dispatch so late failures cannot degrade a replacement session.
+   * The original failure still reaches the workflow unchanged and is never replayed.
+   */
+  async observeRequest<T>(operation: () => Promise<T>): Promise<T> {
+    const observedGeneration = this.generation;
+    try {
+      return await operation();
+    } catch (error) {
+      this.recordNonReplayableFailure(error, observedGeneration);
+      throw error;
+    }
+  }
+
+  /** Invoke inside the existing write gate at the start of a preflight preview.
+   * May run within the preview's execute() or before execute().
    * Never invoke at an outer apply/confirmation boundary or inside an active write workflow.
    * One attempt consumes the evidence, including when reconnect fails. No write is replayed.
    */
-  async recoverWriteSessionIfNeeded(): Promise<boolean> {
+  async recoverWriteSessionIfNeeded(writeGateHeld = false): Promise<boolean> {
     this.assertLoginAllowed();
     const observedGeneration = this.pendingWriteRecoveryGeneration;
     const currentTool = this.operationContext.getStore();
-    const insideCreationPreview = this.activeOperations === 1 &&
-      (currentTool === 'previewAbapObjectCreation' || currentTool === 'previewRepositoryObjectCreation');
-    if (!this.enabled || !this.writeRecoveryApplies() || observedGeneration === undefined || this.reconnectPromise || this.writeRecoveryPromise ||
-        (this.activeOperations !== 0 && !insideCreationPreview) || !this.writeSessionRecovery?.canRecover()) return false;
+    const insidePreflightPreview = this.activeOperations === 1 &&
+      currentTool !== undefined && isWriteSessionRecoveryBoundary(currentTool);
+    if (!writeGateHeld || !this.writeRecoveryPending || observedGeneration === undefined || this.reconnectPromise || this.writeRecoveryPromise ||
+        (this.activeOperations !== 0 && !insidePreflightPreview) || !this.writeSessionRecovery?.canRecover()) return false;
     this.pendingWriteRecoveryGeneration = undefined;
     try {
       this.writeRecoveryPromise = this.reconnectIfNeeded(observedGeneration);
@@ -189,7 +222,7 @@ export class SessionSupervisor {
     const timestamp = this.now();
     if (event.type === 'keepalive-success') {
       this.lastKeepaliveAt = timestamp;
-      if (!this.explicitlyLoggedOut) this.state = 'connected';
+      if (!this.explicitlyLoggedOut && this.pendingWriteRecoveryGeneration === undefined) this.state = 'connected';
       return;
     }
     if (event.type === 'keepalive-failure') {
@@ -254,7 +287,7 @@ export class SessionSupervisor {
   }
 
   private markConnected(): void {
-    if (this.explicitlyLoggedOut) return;
+    if (this.explicitlyLoggedOut || this.pendingWriteRecoveryGeneration !== undefined) return;
     this.state = 'connected';
     this.sessionStartedAt = this.sessionStartedAt || this.now();
     this.lastErrorType = undefined;

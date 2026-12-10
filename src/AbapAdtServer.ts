@@ -213,7 +213,7 @@ import { RuntimeDumpReader } from './read/RuntimeDumpReader.js';
 import { ClassicTableInspector } from './read/ClassicTableInspector.js';
 import { SystemInspector } from './read/SystemInspector.js';
 import { AbapMemberSourceReader } from './read/AbapMemberSourceReader.js';
-import { SessionSupervisor } from './lib/SessionSupervisor.js';
+import { SessionSupervisor, isWriteSessionRecoveryBoundary } from './lib/SessionSupervisor.js';
 import { sessionResilienceConfigFromEnvironment, type SessionResilienceConfig } from './config/SessionResilienceConfig.js';
 import { FocusedTaskHandlers } from './handlers/FocusedTaskHandlers.js';
 import type { WorkerCall } from './multi/SystemWorkerProtocol.js';
@@ -368,7 +368,9 @@ export class AbapAdtServer extends Server {
     this.readExecutionGate = this.sessionResilience.statelessReads
       ? new ToolExecutionGate(this.guardrails.maxReadConcurrentTools, this.guardrails.maxQueuedTools)
       : this.executionGate;
-    this.gateSelector = createGateSelector(this.readExecutionGate, this.executionGate);
+    const selectGate = createGateSelector(this.readExecutionGate, this.executionGate);
+    this.gateSelector = name => isWriteSessionRecoveryBoundary(name) && this.sessionSupervisor?.writeRecoveryPending
+      ? this.executionGate : selectGate(name);
     sourceCache.configure({
       maxEntries: this.guardrails.sourceCacheMaxEntries,
       maxItemBytes: this.guardrails.sourceCacheMaxItemBytes,
@@ -419,6 +421,11 @@ export class AbapAdtServer extends Server {
         canRecover: () => !this.objectLockHandlers?.hasOutstandingLocks
       }
     });
+    // Observe only the primary client, before workflows sanitize ADT failures.
+    // Stateless clones keep their own request method and recovery domain.
+    const primaryHttp = this.adtClient.httpClient;
+    const primaryRequest = primaryHttp.request.bind(primaryHttp);
+    primaryHttp.request = (url, options) => this.sessionSupervisor!.observeRequest(() => primaryRequest(url, options));
     this.safetyPolicy = SafetyPolicy.fromEnvironment();
     const sm21Config = sm21ConfigFromEnvironment();
 
@@ -1433,9 +1440,23 @@ export class AbapAdtServer extends Server {
       signal?.throwIfAborted();
       return this.dispatchTool(toolName, limited, signal, this.toolCatalog);
     };
-    const gate = this.gateSelector(toolName);
-    const supervised = () => this.superviseTool(toolName, dispatch);
-    return gate ? gate.run(supervised) : supervised();
+    return this.runSupervisedTool(toolName, dispatch);
+  }
+
+  private async runSupervisedTool<T>(name: string, dispatch: () => Promise<T>): Promise<T> {
+    const gate = this.gateSelector(name);
+    const enter = async () => {
+      // Pending evidence may arrive while this preview waits in the read queue.
+      // Release the read slot before acquiring the write slot to avoid cross-gate waits.
+      if (gate !== this.executionGate && isWriteSessionRecoveryBoundary(name) &&
+          this.sessionSupervisor?.writeRecoveryPending) return { reroute: true as const };
+      return { reroute: false as const, result: await this.superviseTool(name, dispatch, gate) };
+    };
+    const outcome = await (gate ? gate.run(enter) : enter());
+    if (outcome.reroute) {
+      return this.executionGate.run(() => this.superviseTool(name, dispatch, this.executionGate));
+    }
+    return outcome.result;
   }
 
   private async isDelegatedToolAvailable(name: string): Promise<boolean> {
@@ -1443,7 +1464,7 @@ export class AbapAdtServer extends Server {
       (!Object.hasOwn(TOOL_MIN_BASIS_RELEASE, name) || isToolAvailableForBasisRelease(name, await this.resolveBasisRelease()));
   }
 
-  private superviseTool<T>(name: string, dispatch: () => Promise<T>): Promise<T> {
+  private superviseTool<T>(name: string, dispatch: () => Promise<T>, heldGate?: ToolExecutionGate): Promise<T> {
     if (name === 'login' || name === 'logout') {
       const operation = async () => {
         const readHttp = this.readSessionSupervisor ? this.adtClient.statelessClone.httpClient : undefined;
@@ -1462,17 +1483,19 @@ export class AbapAdtServer extends Server {
       const execute = () => this.sessionSupervisor?.execute(name, operation) ?? operation();
       return this.readSessionSupervisor?.execute(name, execute) ?? execute();
     }
-    const readDomain = this.readSessionSupervisor && this.gateSelector(name) === this.readExecutionGate;
+    const readDomain = this.readSessionSupervisor && (heldGate === this.readExecutionGate ||
+      name === 'previewAbapChange' || name === 'previewRepositoryObjectImport');
     const supervisor = readDomain ? this.readSessionSupervisor : this.sessionSupervisor;
-    const operation = name === 'previewAbapObjectCreation' || name === 'previewRepositoryObjectCreation'
+    const execute = () => supervisor?.execute(name, dispatch) ?? dispatch();
+    const operation = isWriteSessionRecoveryBoundary(name) && heldGate === this.executionGate
       ? async () => {
-          await this.sessionSupervisor?.recoverWriteSessionIfNeeded();
-          return dispatch();
+          await this.sessionSupervisor?.recoverWriteSessionIfNeeded(true);
+          return execute();
         }
-      : dispatch;
+      : execute;
     return sourceCacheScope.run(this.cacheIdentity, () =>
       cacheableReadRequest.run(Boolean(readDomain && toolOperationClass(name) === 'read-only' && !name.startsWith('preview')),
-        () => supervisor?.execute(name, operation) ?? operation()));
+        operation));
   }
 
   executeToolRequest(call: WorkerCall, signal?: AbortSignal) {
@@ -1488,13 +1511,13 @@ export class AbapAdtServer extends Server {
           name,
           callArguments,
           this.guardrails,
-          (toolName: string) => this.gateSelector(toolName),
+          () => undefined,
           dispatchArgs => {
             const dispatch = () => {
               if (!shared) signal?.throwIfAborted();
               return this.dispatchTool(name, dispatchArgs, shared ? undefined : signal);
             };
-            return this.superviseTool(name, dispatch);
+            return this.runSupervisedTool(name, dispatch);
           },
           result => this.serializeResult(name, result) as import("@modelcontextprotocol/server").CallToolResult,
           error => this.handleError(error) as import("@modelcontextprotocol/server").CallToolResult

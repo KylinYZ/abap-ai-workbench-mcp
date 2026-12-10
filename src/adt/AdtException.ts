@@ -180,26 +180,29 @@ export const isLoginError = (adtErr: AdtException) =>
   (isHttpError(adtErr) && adtErr.status === 401) ||
   (isAdtError(adtErr) && adtErr.response?.status === 401) || isCsrfError(adtErr)
 
+const sessionExpiryText = /\bsession\s+(?:timed\s*out|timeout|expired|has expired)\b/i
+
 /**
  * Identifies an expired ADT session without treating ordinary HTTP failures
- * as authentication failures. SAP may return a 400 XML error with the
- * timeout text instead of the older CSRF response shape.
+ * as authentication failures. SAP may report expiry in the status text or
+ * body of a 400 or 403 response, including responses outside the ADT XML format.
  */
 export const isSessionExpiredError = (error: unknown): boolean => {
   if (!isAdtException(error)) return false
   if (isLoginError(error)) return true
   if (isAdtError(error) && error.err === 401) return true
-  if (isHttpError(error) && error.status === 400) {
-    return /session\s+(timed\s*out|timeout)/i.test(error.message)
+  if (isHttpError(error) && [400, 403].includes(error.status)) {
+    const response = isHttpClientException(error.parent) ? error.parent.response : undefined
+    return [error.message, response?.statusText, response?.body]
+      .some(text => typeof text === 'string' && sessionExpiryText.test(text))
   }
-  if (isAdtError(error) && error.err === 400) {
-    const responseText = [
+  if (isAdtError(error) && [400, 403].includes(error.response?.status ?? error.err)) {
+    return [
       error.message,
       error.localizedMessage,
       error.response?.statusText,
       error.response?.body
-    ].filter(Boolean).join(" ")
-    return /session\s+(timed\s*out|timeout)/i.test(responseText)
+    ].some(text => typeof text === 'string' && sessionExpiryText.test(text))
   }
   return false
 }
