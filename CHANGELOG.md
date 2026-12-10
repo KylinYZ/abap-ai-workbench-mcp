@@ -3,6 +3,13 @@
 
 ## [Unreleased]
 
+## [0.13.4] - 2026-12-10
+
+- Reuse the bounded BASIS 751 package-identity fallback for controlled ABAP class creation and record its route in the compatibility report. Preserve stage-specific preview diagnostics and freeze the class activation mode from the workflow release context.
+- Validate BASIS 751 ZIP imports against each exact object-root CTS response, including object and package identity. Retain current-user task, lock, request status and post-write registration checks. Modern and unresolved releases keep the shared package preflight.
+- Report cleanup configuration blockers individually and identify namespace mismatches. Add an ED1-scoped BASIS 751 TABL deletion-route advisory to cleanup preview diagnostics.
+- Local verification passed TypeScript checking, 226 test files / 3,783 tests, build and repository-creation coverage with 31 controlled types and zero missing required evidence records. ED1 acceptance of class creation, ZIP imports and cleanup availability remains pending. The TABL advisory records ED1 route observations and does not establish deletion support on other targets.
+
 ## [0.13.3] - 2026-12-10
 
 - Add SAP release compatibility diagnostics to the focused workspace and read-only system inspection. Show release evidence and distinguish unavailable routes, media negotiation failures, authorization failures, and unverified capabilities.
