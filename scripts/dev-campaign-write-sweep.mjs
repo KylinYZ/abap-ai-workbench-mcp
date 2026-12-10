@@ -8,12 +8,12 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const ENV_PATH = process.argv[2] || 'C:/Users/068157/.codex/sap-abap-adt/env/sap-dev.env';
-const TRANSPORT = process.env.SAP_MCP_REAL_DEV_VALIDATION_TRANSPORT || 'S4DK900109';
+const TRANSPORT = process.argv[3] || 'S4DK900109';
 const envText = readFileSync(resolve(ENV_PATH), 'utf8');
 const envVars = {};
 for (const line of envText.split(/\r?\n/)) { const m = line.match(/^([A-Z_]+)=(.*)$/); if (m) envVars[m[1]] = m[2]; }
 const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string'));
-Object.assign(env, { SAP_MCP_ENV_FILE: resolve(ENV_PATH), SAP_MCP_LOG_LEVEL: 'error', SAP_MCP_CONFIRMATION_MODE: 'auto', SAP_MCP_REAL_DEV_VALIDATION: 'false', SAP_MCP_REAL_DEV_VALIDATION_TRANSPORT: TRANSPORT, RFC_SYSNR: '00' });
+Object.assign(env, { SAP_MCP_ENV_FILE: resolve(ENV_PATH), SAP_MCP_LOG_LEVEL: 'error', SAP_MCP_CONFIRMATION_MODE: 'auto', SAP_MCP_REAL_DEV_VALIDATION: 'false', RFC_SYSNR: '00' });
 const client = new Client({ name: 'dev-write-sweep', version: '1.0.0' }, { capabilities: {} });
 await client.connect(new StdioClientTransport({ command: process.execPath, args: ['./dist/index.js'], cwd: process.cwd(), env, stderr: 'pipe' }));
 
@@ -130,7 +130,7 @@ try {
     r = await chain('previewControlledRename', { objectType: 'ABAP_CLASS', oldName: CLONE, newName: renamed, packageName: 'Z001', transport: TRANSPORT }, 'renamePlanId', 'applyControlledRename');
     r?.status === 'success' ? record('受控重命名', 'PASS', renamed) : record('受控重命名', 'FAIL', JSON.stringify(r?.error || r).slice(0, 150));
     // 重命名后的对象由清理链收尾
-    const cp = await call('previewRepositoryObjectCleanup', { objectKind: 'ABAP_CLASS', name: renamed });
+    const cp = await call('previewRepositoryObjectCleanup', { transportRequest: TRANSPORT, objectKind: 'ABAP_CLASS', name: renamed });
     const cpid = cp?.cleanupPlanId || cp?.plan?.cleanupPlanId;
     if (cpid) { await call('applyRepositoryObjectCleanup', { cleanupPlanId: cpid }); record('清理链:重命名产物', 'PASS', renamed); }
     else record('清理链:重命名产物', 'FAIL', JSON.stringify(cp?.error || cp).slice(0, 130));
@@ -187,7 +187,7 @@ try {
 try {
   for (const [kind, name] of [['ABAP_CLASS', CLS], ['PROGRAM', PROG], ['MESSAGE_CLASS', MC], ['DATA_ELEMENT', DTEL], ['DDIC_DOMAIN', DOMA]]) {
     try {
-      const cp = await call('previewRepositoryObjectCleanup', { objectKind: kind, name });
+      const cp = await call('previewRepositoryObjectCleanup', { transportRequest: TRANSPORT, objectKind: kind, name });
       const id = cp?.cleanupPlanId || cp?.plan?.cleanupPlanId;
       if (id) { await call('applyRepositoryObjectCleanup', { cleanupPlanId: id }); record('清理:' + name, 'PASS'); }
       else record('清理:' + name, 'FAIL', JSON.stringify(cp?.error || cp).slice(0, 120));

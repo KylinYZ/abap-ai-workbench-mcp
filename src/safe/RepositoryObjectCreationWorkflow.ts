@@ -64,7 +64,7 @@ export class RepositoryObjectCreationWorkflow {
       throw new SafeAbapError('VALIDATION_FAILED', 'preview', `Repository creation preview failed: ${errorMessage(error)}`);
     }
     if (this.context.realDevValidationEnabled) {
-      assertValidationTarget(this.context, prepared.target, prepared.transportRequest);
+      assertValidationTarget(this.context, prepared.target);
     }
     if (prepared.previewBlocker) {
       return {
@@ -89,7 +89,7 @@ export class RepositoryObjectCreationWorkflow {
     const previewed = this.plans.view(creationPlanId, this.context);
     const capability = this.registry.describe(previewed.target.objectKind, this.context);
     const validationAllowed = this.context.realDevValidationEnabled
-      && validationTargetMatches(this.context, previewed.target, previewed.transportRequest);
+      && validationTargetMatches(this.context, previewed.target);
     if (!capability.writable && !validationAllowed) {
       throw new SafeAbapError(
         'POLICY_DENIED',
@@ -185,7 +185,6 @@ function assertValidationRequest(
   const objectName = String(request.name || '').trim().toUpperCase();
   const parentFunctionGroup = String(request.parentFunctionGroup || '').trim().toUpperCase();
   const packageName = String(request.packageName || request.parentPackageName || '').trim().toUpperCase();
-  const transportRequest = String(request.transportRequest || '').trim().toUpperCase();
   const nameMatches = objectKind === 'FUNCTION_GROUP_INCLUDE'
     ? parentFunctionGroup.startsWith(prefix)
     : objectKind === 'DDIC_LOCK_OBJECT'
@@ -196,27 +195,23 @@ function assertValidationRequest(
     || !prefix
     || !nameMatches
     || !providedPackageMatches
-    || !context.realDevValidationPackage
-    || !context.realDevValidationTransport
-    || transportRequest !== context.realDevValidationTransport) {
-    throw new SafeAbapError('POLICY_DENIED', 'validation', 'REAL_DEV validation is restricted to the configured object, name prefix, package, and transport.');
+    || !context.realDevValidationPackage) {
+    throw new SafeAbapError('POLICY_DENIED', 'validation', 'REAL_DEV validation is restricted to the configured object, name prefix, and package.');
   }
 }
 
 function assertValidationTarget(
   context: RepositoryCreationContext,
-  target: RepositoryCreationPlanView['target'],
-  transportRequest: unknown
+  target: RepositoryCreationPlanView['target']
 ): void {
-  if (!validationTargetMatches(context, target, transportRequest)) {
-    throw new SafeAbapError('POLICY_DENIED', 'validation', 'REAL_DEV validation target does not match the configured name, parent, package, or transport.');
+  if (!validationTargetMatches(context, target)) {
+    throw new SafeAbapError('POLICY_DENIED', 'validation', 'REAL_DEV validation target does not match the configured name, parent, or package.');
   }
 }
 
 function validationTargetMatches(
   context: RepositoryCreationContext,
-  target: RepositoryCreationPlanView['target'],
-  transportRequest: unknown
+  target: RepositoryCreationPlanView['target']
 ): boolean {
   const prefix = context.realDevValidationPrefix || '';
   const packageName = target.packageName || target.parentName || '';
@@ -228,6 +223,5 @@ function validationTargetMatches(
   return Boolean(context.realDevValidationObjects?.includes(target.objectKind)
     && prefix
     && nameMatches
-    && packageName === context.realDevValidationPackage
-    && transportRequest === context.realDevValidationTransport);
+    && packageName === context.realDevValidationPackage);
 }

@@ -72,7 +72,6 @@ export interface RepositoryCreationContext {
   realDevValidationObjects?: string[];
   realDevValidationPrefix?: string;
   realDevValidationPackage?: string;
-  realDevValidationTransport?: string;
 }
 
 export type RepositoryCreationPlanStatus =

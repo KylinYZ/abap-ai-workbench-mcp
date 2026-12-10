@@ -998,8 +998,7 @@ export class AbapAdtServer extends Server {
       realDevValidationEnabled: this.safetyPolicy.realDevValidationEnabled,
       realDevValidationObjects: [...this.safetyPolicy.realDevValidationObjects],
       realDevValidationPrefix: this.safetyPolicy.realDevValidationPrefix,
-      realDevValidationPackage: this.safetyPolicy.realDevValidationPackage,
-      realDevValidationTransport: this.safetyPolicy.realDevValidationTransport
+      realDevValidationPackage: this.safetyPolicy.realDevValidationPackage
     };
     const repositoryCreationPlanStore = new RepositoryObjectCreationPlanStore(
       this.safetyPolicy.planTtlMs,

@@ -10,7 +10,7 @@ const envText = readFileSync(resolve(ENV_PATH), 'utf8');
 const envVars = {};
 for (const line of envText.split(/\r?\n/)) { const m = line.match(/^([A-Z_]+)=(.*)$/); if (m) envVars[m[1]] = m[2]; }
 const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string'));
-Object.assign(env, { SAP_MCP_ENV_FILE: resolve(ENV_PATH), SAP_MCP_LOG_LEVEL: 'error', SAP_MCP_CONFIRMATION_MODE: 'auto', SAP_MCP_REAL_DEV_VALIDATION: 'false', SAP_MCP_REAL_DEV_VALIDATION_TRANSPORT: 'S4DK900109', RFC_SYSNR: '00' });
+Object.assign(env, { SAP_MCP_ENV_FILE: resolve(ENV_PATH), SAP_MCP_LOG_LEVEL: 'error', SAP_MCP_CONFIRMATION_MODE: 'auto', SAP_MCP_REAL_DEV_VALIDATION: 'false', RFC_SYSNR: '00' });
 const client = new Client({ name: 'dev-verify', version: '1.0.0' }, { capabilities: {} });
 await client.connect(new StdioClientTransport({ command: process.execPath, args: ['./dist/index.js'], cwd: process.cwd(), env, stderr: 'pipe' }));
 function parse(r) { const s = r?.structuredContent; if (s && typeof s === 'object') return s; const t = (r.content || []).filter(i => i.type === 'text').map(i => i.text).join(''); try { return JSON.parse(t); } catch { return r; } }
@@ -73,7 +73,7 @@ try {
       const st = await call('objectStructure', { objectUrl: `/sap/bc/adt/oo/classes/${CLS.toLowerCase()}` });
       console.log('INFO 描述读回:', JSON.stringify(st?.metaData?.description ?? st?.metaData ?? '(无)').slice(0, 140));
     } else record('F6 描述链(诊断信息)', 'FAIL', 'preview: ' + JSON.stringify(dp?.error || dp).slice(0, 120));
-    const cp = await call('previewRepositoryObjectCleanup', { objectKind: 'ABAP_CLASS', name: CLS });
+    const cp = await call('previewRepositoryObjectCleanup', { transportRequest: 'S4DK900109', objectKind: 'ABAP_CLASS', name: CLS });
     const cid = cp?.cleanupPlanId || cp?.plan?.cleanupPlanId;
     if (cid) await call('applyRepositoryObjectCleanup', { cleanupPlanId: cid });
   } else record('F6 描述链(诊断信息)', 'FAIL', '创建失败');
@@ -96,7 +96,7 @@ try {
     const toolR = await call('getTextPoolInLanguage', { program: PROG, language: 'EN' });
     const entries = toolR?.entries || [];
     record('F7 文本池写读对称', entries.some(e => e.id === 'I' && e.key === '001') ? 'PASS' : 'FAIL', `entries=${entries.length} symbols001=${entries.some(e => e.id === 'I' && e.key === '001')}`);
-    const cp = await call('previewRepositoryObjectCleanup', { objectKind: 'PROGRAM', name: PROG });
+    const cp = await call('previewRepositoryObjectCleanup', { transportRequest: 'S4DK900109', objectKind: 'PROGRAM', name: PROG });
     const cid = cp?.cleanupPlanId || cp?.plan?.cleanupPlanId;
     if (cid) await call('applyRepositoryObjectCleanup', { cleanupPlanId: cid });
   } else record('F7 文本池写读对称', 'FAIL', '创建失败');

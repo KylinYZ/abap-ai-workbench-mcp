@@ -5,7 +5,7 @@
  * 一件事：对指定对象执行受控清理闭环（preview → 原生确认 → apply → searchObject
  * 缺席复查），不复用、不重试、不触碰任何其他对象。
  *
- * 用法：node cleanup-zvactsmoke-residue.mjs <sap-dev.env> <对象名> [PROGRAM|ABAP_CLASS]
+ * 用法：node cleanup-zvactsmoke-residue.mjs <sap-dev.env> <对象名> <父请求号> [PROGRAM|ABAP_CLASS]
  * 安全边界：仅接受 Z* 命名空间；确认 elicitation 按对象名关键词核对，不匹配即取消。
  */
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -15,10 +15,12 @@ import { resolve } from 'path';
 
 const environmentFile = process.argv[2];
 const targetName = String(process.argv[3] || '').trim().toUpperCase();
-const objectKind = String(process.argv[4] || 'PROGRAM').trim().toUpperCase();
+const transportRequest = String(process.argv[4] || '').trim().toUpperCase();
+const objectKind = String(process.argv[5] || 'PROGRAM').trim().toUpperCase();
 const searchType = objectKind === 'ABAP_CLASS' ? 'CLAS/OC' : 'PROG/P';
 if (!environmentFile) throw new Error('必须显式传入 sap-dev.env 路径。');
 if (!/^Z[A-Z0-9_]{1,29}$/.test(targetName)) throw new Error('目标必须是 Z 命名空间内的有界对象名。');
+if (!/^[A-Z0-9]{10}$/.test(transportRequest)) throw new Error('必须显式传入对象所属的父请求号。');
 if (!['PROGRAM', 'ABAP_CLASS'].includes(objectKind)) throw new Error('objectKind 仅支持 PROGRAM 或 ABAP_CLASS。');
 
 function parse(result) {
@@ -68,7 +70,7 @@ await client.connect(transport);
 try {
   const preview = parse(await client.callTool({
     name: 'previewRepositoryObjectCleanup',
-    arguments: { objectKind, name: targetName }
+    arguments: { objectKind, name: targetName, transportRequest }
   }, undefined, { timeout: 300_000 }));
   if (preview.status !== 'preview') {
     console.log(`SKIP ${targetName} 无可清理 plan（可能已不存在）：${JSON.stringify(preview).slice(0, 200)}`);

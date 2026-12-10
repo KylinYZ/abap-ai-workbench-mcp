@@ -111,14 +111,14 @@ async function programExists(name) {
   return (search.results || []).some(item => String(item['adtcore:name'] || '').toUpperCase() === name);
 }
 
-async function cleanupProgramAndVerifyAbsence(objectName) {
+async function cleanupProgramAndVerifyAbsence(objectName, transportRequest) {
   // 受控清理链：先以精确 search 确认存在（杜绝把 preview 报错误判为"已不存在"），
   // preview（核验身份/归属/依赖）→ 原生确认 → apply → absence 复核。
   if (!(await programExists(objectName))) {
     return false; // 对象确已不存在（如前次中断已清理）：无需再清
   }
   expectedConfirmation = { keywords: [objectName], decision: 'apply' };
-  const cleanupPreview = parse(await call('previewRepositoryObjectCleanup', { objectKind: 'PROGRAM', name: objectName }));
+  const cleanupPreview = parse(await call('previewRepositoryObjectCleanup', { transportRequest, objectKind: 'PROGRAM', name: objectName }));
   assert(cleanupPreview.status === 'preview' && Boolean(cleanupPreview.plan?.cleanupPlanId),
     `清理 preview 生成 plan（${objectName}）`, cleanupPreview);
   const applied = parse(await call('applyRepositoryObjectCleanup', { cleanupPlanId: cleanupPreview.plan.cleanupPlanId }, 180_000));
@@ -263,7 +263,7 @@ async function main() {
     const existing = parse(await call('searchObject', { query: candidate, objType: 'PROG/P', max: 5 }));
     if ((existing.results || []).some(item => String(item['adtcore:name'] || '').toUpperCase() === candidate)) {
       process.stdout.write(`INFO 候选名 ${candidate} 已存在，先受控清理\n`);
-      await cleanupProgramAndVerifyAbsence(candidate);
+      await cleanupProgramAndVerifyAbsence(candidate, TR_NEW);
     }
     expectedConfirmation = { keywords: [candidate], decision: 'apply' };
     const preview = parse(await call('previewRepositoryObjectCreation', {
@@ -311,7 +311,7 @@ async function main() {
   }), `E071 SQL：TR_NEW（含子任务）下登记了 ${programName}`, e071Rows);
 
   // —— 7. 闭环：受控删除 PROGRAM → absence → 请求重新变空 ——
-  await cleanupProgramAndVerifyAbsence(programName);
+  await cleanupProgramAndVerifyAbsence(programName, TR_NEW);
   // 残留清扫：前次中断运行可能留下已登记的 ZPRGWF* 同前缀程序，逐个受控清理，
   // 保证 TR_NEW 真正回到"零对象"状态（不遗漏即无法通过阶段 7 清理链红线）。
   const residue = parse(await call('searchObject', { query: 'ZPRGWF*', objType: 'PROG/P', max: 20 }));
@@ -319,7 +319,7 @@ async function main() {
     const residueName = String(item['adtcore:name'] || '').toUpperCase();
     if (residueName) {
       process.stdout.write(`INFO 清扫前次运行残留程序 ${residueName}\n`);
-      await cleanupProgramAndVerifyAbsence(residueName);
+      await cleanupProgramAndVerifyAbsence(residueName, TR_NEW);
     }
   }
   const e071After = await requestObjectRows(TR_NEW);

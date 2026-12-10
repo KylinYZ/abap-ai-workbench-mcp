@@ -21,7 +21,7 @@ const client = new Client({ name: 'dev-read-sweep', version: '1.0.0' }, { capabi
 await client.connect(new StdioClientTransport({ command: process.execPath, args: ['./dist/index.js'], cwd: process.cwd(), env, stderr: 'pipe' }));
 
 // 测试对象（sap-dev 存量）
-const OBJ = { cls: 'CL_ABAP_TYPEDESCR', table: 'T000', pkg: 'Z001', transport: process.env.SAP_MCP_REAL_DEV_VALIDATION_TRANSPORT || 'S4DK900109', msgcls: 'SY', user: envVars.SAP_USER };
+const OBJ = { cls: 'CL_ABAP_TYPEDESCR', table: 'T000', pkg: 'Z001', transport: process.argv[3] || 'S4DK900109', msgcls: 'SY', user: envVars.SAP_USER };
 
 const results = [];
 function record(name, status, detail) { results.push({ name, status, detail: String(detail || '').slice(0, 220) }); const icon = status === 'PASS' ? '✓' : status === 'PASS-ERR' ? '◐' : status === 'NA' ? '○' : '✗'; console.log(`${icon} ${name} [${status}] ${String(detail || '').slice(0, 110)}`); }

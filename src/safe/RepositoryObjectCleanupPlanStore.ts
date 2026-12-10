@@ -131,8 +131,7 @@ function normalizeContext(context: RepositoryCreationContext): RepositoryCreatio
     realDevValidationEnabled: context.realDevValidationEnabled === true,
     realDevValidationObjects: [...new Set((context.realDevValidationObjects || []).map(item => String(item).toUpperCase()))].sort(),
     realDevValidationPrefix: String(context.realDevValidationPrefix || '').toUpperCase(),
-    realDevValidationPackage: String(context.realDevValidationPackage || '').toUpperCase(),
-    realDevValidationTransport: String(context.realDevValidationTransport || '').toUpperCase()
+    realDevValidationPackage: String(context.realDevValidationPackage || '').toUpperCase()
   };
 }
 

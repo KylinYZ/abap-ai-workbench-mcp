@@ -128,7 +128,7 @@ async function inactiveEntries() {
 /** 受控清理一个 PROGRAM 并以 absence 复查为真判据（apply 响应体可能为空，不作为唯一依据）。 */
 async function cleanupProgramAndVerifyAbsence(objectName) {
   expectedConfirmation = { keywords: [objectName], decision: 'apply' };
-  const cleanupPreview = parse(await call('previewRepositoryObjectCleanup', { objectKind: 'PROGRAM', name: objectName }));
+  const cleanupPreview = parse(await call('previewRepositoryObjectCleanup', { transportRequest: 'S4HK900009', objectKind: 'PROGRAM', name: objectName }));
   if (cleanupPreview.status !== 'preview') {
     // 对象已不存在（如已被前次清理）：无需再清
     return false;

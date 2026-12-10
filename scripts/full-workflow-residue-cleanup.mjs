@@ -1,12 +1,6 @@
 // 完整工作流测试·残留清扫（sap-demo）：对显式列出的 PROGRAM 逐个走
 // previewRepositoryObjectCleanup → 原生确认 → applyRepositoryCleanup → absence 复核。
 //
-// 为什么需要覆盖 SAP_MCP_REAL_DEV_VALIDATION_TRANSPORT：清理链只接受归属于
-// "配置的校验传输"的对象（防误删他人/他链对象）。阶段5 的程序登记在本次战役
-// 自建的 S4HK900029 下，而非 env 默认校验传输 S4HK900009——因此清扫时必须把
-// 校验传输临时指向对象真实归属的 S4HK900029（该请求未释放、属主本人、由本
-// 战役受控创建，边界不放宽）。
-//
 // 红线：仅 sap-demo（10.30.254.48）；只删显式列出的对象；确认消息不含预期
 // 关键词一律 cancel；全程串行。
 // 用法：node scripts/full-workflow-residue-cleanup.mjs <校验传输号> <程序名...>
@@ -18,7 +12,7 @@ import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
 const validationTransport = String(process.argv[2] || '').trim().toUpperCase();
 const programNames = process.argv.slice(3).map(v => String(v).trim().toUpperCase()).filter(Boolean);
-if (!/^[A-Z0-9]{6,20}$/.test(validationTransport) || programNames.length === 0) {
+if (!/^[A-Z0-9]{10}$/.test(validationTransport) || programNames.length === 0) {
   console.error('用法：node scripts/full-workflow-residue-cleanup.mjs <校验传输号> <程序名...>');
   process.exit(1);
 }
@@ -48,9 +42,7 @@ const transport = new StdioClientTransport({
     {
       SAP_MCP_ENV_FILE: environmentFile,
       SAP_MCP_LOG_LEVEL: 'warn',
-      SAP_MCP_REAL_DEV_VALIDATION: 'false',
-      // 覆盖校验传输号为对象真实归属（本战役自建的 S4HK900029）
-      SAP_MCP_REAL_DEV_VALIDATION_TRANSPORT: validationTransport
+      SAP_MCP_REAL_DEV_VALIDATION: 'false'
     }
   ),
   stderr: 'pipe'
@@ -91,7 +83,7 @@ for (const name of programNames) {
     process.stdout.write(`SKIP ${name} 已不存在\n`);
     continue;
   }
-  const preview = parse(await call('previewRepositoryObjectCleanup', { objectKind: 'PROGRAM', name }));
+  const preview = parse(await call('previewRepositoryObjectCleanup', { transportRequest: validationTransport, objectKind: 'PROGRAM', name }));
   assert(preview.status === 'preview' && Boolean(preview.plan?.cleanupPlanId), `${name} 清理 preview 生成 plan`, preview);
   const applied = parse(await call('applyRepositoryObjectCleanup', { cleanupPlanId: preview.plan.cleanupPlanId }, 180_000));
   assert(!applied.error && (applied.plan?.status === 'SUCCEEDED' || applied.plan?.status === 'APPLIED' || applied.status === 'success'),

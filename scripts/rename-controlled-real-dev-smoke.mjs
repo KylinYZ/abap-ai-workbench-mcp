@@ -52,7 +52,7 @@ const NEW_CODE = `REPORT ${NEW}.\nWRITE / 'rename controlled smoke source'.`;
 
 async function cleanup(name) {
   expectKeywords = [name]; expectDecision = 'apply';
-  const cp = await call('previewRepositoryObjectCleanup', { objectKind: 'PROGRAM', name });
+  const cp = await call('previewRepositoryObjectCleanup', { transportRequest: 'S4HK900009', objectKind: 'PROGRAM', name });
   if (cp.status !== 'preview') return false;
   await call('applyRepositoryObjectCleanup', { cleanupPlanId: cp.plan.cleanupPlanId });
   return true;

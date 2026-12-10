@@ -10,7 +10,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ADTClient } from '../dist/adt/index.js';
 
-// 用法：node scripts/amdp-debugger-hit-real-dev-smoke.mjs [env路径]（缺省 sap-demo.env）
+// 用法：node scripts/amdp-debugger-hit-real-dev-smoke.mjs <env路径> <父传输请求号>
 const ENV_PATH = process.argv[2] || 'C:/Users/068157/.codex/sap-abap-adt/env/sap-demo.env';
 const envText = readFileSync(resolve(ENV_PATH), 'utf8');
 const envVars = {};
@@ -34,14 +34,15 @@ function pass(m) { console.log('PASS', m); }
 function fail(m, p) { console.log(`FAIL ${m}\n${JSON.stringify(p || {}).slice(0, 900)}`); process.exit(1); }
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
+const TRANSPORT = String(process.argv[3] || '').trim();
+if (!/^[A-Z0-9]{10}$/.test(TRANSPORT)) { console.error('红线预检失败：请在 env 路径后传入父传输请求号'); process.exit(1); }
+
 await client.connect(transport);
 
 // 唯一类名（传输锁残留防御，同主 smoke）
 const PREFIX = String(envVars.SAP_MCP_REAL_DEV_VALIDATION_PREFIX || 'Z').trim().toUpperCase();
 const CLASS_NAME = `${PREFIX}CL_AMDP_DBG_HS${Date.now().toString(16).slice(-6).toUpperCase()}`;
-const TRANSPORT = String(process.env.SAP_MCP_REAL_DEV_VALIDATION_TRANSPORT || envVars.SAP_MCP_REAL_DEV_VALIDATION_TRANSPORT || '').trim();
 const SAP_USER = envVars.SAP_USER;
-if (!/^[A-Z0-9]{10}$/.test(TRANSPORT)) { console.error('红线预检失败：env 未配置 SAP_MCP_REAL_DEV_VALIDATION_TRANSPORT'); process.exit(1); }
 
 // 主源码：AMDP 方法 + if_oo_adt_classrun 入口（classrun 触发器的执行体，iv_max=5）
 const lowerName = CLASS_NAME.toLowerCase();
@@ -86,7 +87,7 @@ async function applyOp(toolName, args, kindLabel, applyTool = 'applyDebugOperati
 // 兜底清理：失败路径尽量不留残留
 async function bestEffortCleanup() {
   try {
-    const cp = await call('previewRepositoryObjectCleanup', { objectKind: 'ABAP_CLASS', name: CLASS_NAME });
+    const cp = await call('previewRepositoryObjectCleanup', { transportRequest: TRANSPORT, objectKind: 'ABAP_CLASS', name: CLASS_NAME });
     const id = cp?.cleanupPlanId || cp?.plan?.cleanupPlanId;
     if (id) { await call('applyRepositoryObjectCleanup', { cleanupPlanId: id }); console.log('INFO 兜底：类已清理'); }
   } catch { console.log('INFO 兜底清理类失败（需人工复核 ' + CLASS_NAME + '）'); }
@@ -211,7 +212,7 @@ try {
 
 // 8. 受控清理 + 缺席复核
 try {
-  const cp = await call('previewRepositoryObjectCleanup', { objectKind: 'ABAP_CLASS', name: CLASS_NAME });
+  const cp = await call('previewRepositoryObjectCleanup', { transportRequest: TRANSPORT, objectKind: 'ABAP_CLASS', name: CLASS_NAME });
   const id = cp?.cleanupPlanId || cp?.plan?.cleanupPlanId;
   if (!id) fail('清理 preview 失败', cp);
   await call('applyRepositoryObjectCleanup', { cleanupPlanId: id });

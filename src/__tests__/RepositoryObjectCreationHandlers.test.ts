@@ -111,7 +111,8 @@ describe('RepositoryObjectCreationHandlers', () => {
       'applyRepositoryObjectCleanup',
       'getRepositoryObjectCleanupStatus'
     ]);
-    expect(Object.keys(cleanupTools[0].inputSchema.properties)).toEqual(['objectKind', 'name', 'parentName', 'creationPlanId']);
+    expect(Object.keys(cleanupTools[0].inputSchema.properties)).toEqual(['objectKind', 'name', 'parentName', 'transportRequest', 'creationPlanId']);
+    expect(cleanupTools[0].inputSchema.required).toEqual(['objectKind', 'name', 'transportRequest']);
     expect(Object.keys(cleanupTools[1].inputSchema.properties)).toEqual(['cleanupPlanId']);
     expect(cleanupTools[1]).toMatchObject({
       annotations: { destructiveHint: true, idempotentHint: false },

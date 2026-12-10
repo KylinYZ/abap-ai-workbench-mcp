@@ -52,13 +52,12 @@ describe('SafetyPolicy', () => {
       realDevValidation: 'true',
       realDevValidationObjects: 'PROGRAM,DDIC_DOMAIN',
       realDevValidationPrefix: 'ZZMCP_VT_',
-      realDevValidationPackage: 'Z001',
-      realDevValidationTransport: 'S4HK900009'
+      realDevValidationPackage: 'Z001'
     });
-    expect(() => enabled.assertRealDevValidationAllowed('PROGRAM', 'ZZMCP_VT_TEST', 'Z001', 'S4HK900009')).not.toThrow();
-    expect(() => enabled.assertRealDevValidationAllowed('DATA_ELEMENT', 'ZZMCP_VT_TEST', 'Z001', 'S4HK900009')).toThrow('not enabled');
-    expect(() => enabled.assertRealDevValidationAllowed('PROGRAM', 'ZOTHER', 'Z001', 'S4HK900009')).toThrow('name prefix');
-    expect(() => new SafetyPolicy({ ...validOptions, realDevValidation: 'true' })).toThrow('object allow-list, name prefix, package, and transport');
+    expect(() => enabled.assertRealDevValidationAllowed('PROGRAM', 'ZZMCP_VT_TEST', 'Z001')).not.toThrow();
+    expect(() => enabled.assertRealDevValidationAllowed('DATA_ELEMENT', 'ZZMCP_VT_TEST', 'Z001')).toThrow('not enabled');
+    expect(() => enabled.assertRealDevValidationAllowed('PROGRAM', 'ZOTHER', 'Z001')).toThrow('name prefix');
+    expect(() => new SafetyPolicy({ ...validOptions, realDevValidation: 'true' })).toThrow('object allow-list, name prefix, and package');
   });
 
   it('allows guarded source reads without requiring an audit directory', () => {

@@ -29,7 +29,6 @@ export interface SafetyPolicyOptions {
   realDevValidationObjects?: string;
   realDevValidationPrefix?: string;
   realDevValidationPackage?: string;
-  realDevValidationTransport?: string;
 }
 
 export class SafetyPolicy {
@@ -54,7 +53,6 @@ export class SafetyPolicy {
   readonly realDevValidationObjects: Set<RepositoryObjectKind>;
   readonly realDevValidationPrefix: string;
   readonly realDevValidationPackage: string;
-  readonly realDevValidationTransport: string;
 
   constructor(options: SafetyPolicyOptions) {
     this.systemHost = parseHost(options.sapUrl);
@@ -83,9 +81,8 @@ export class SafetyPolicy {
     this.realDevValidationObjects = parseRepositoryObjectKinds(options.realDevValidationObjects);
     this.realDevValidationPrefix = normalizeValidationPrefix(options.realDevValidationPrefix);
     this.realDevValidationPackage = String(options.realDevValidationPackage || '').trim().toUpperCase();
-    this.realDevValidationTransport = String(options.realDevValidationTransport || '').trim().toUpperCase();
-    if (this.realDevValidationEnabled && (this.realDevValidationObjects.size === 0 || !this.realDevValidationPrefix || !this.realDevValidationPackage || !this.realDevValidationTransport)) {
-      throw new Error('REAL_DEV validation requires an explicit object allow-list, name prefix, package, and transport.');
+    if (this.realDevValidationEnabled && (this.realDevValidationObjects.size === 0 || !this.realDevValidationPrefix || !this.realDevValidationPackage)) {
+      throw new Error('REAL_DEV validation requires an explicit object allow-list, name prefix, and package.');
     }
     // fail-closed：跳过人工确认的授权只可能在 DEV 系统有效；
     // QAS/PRD/未配置角色下配置 auto 属部署错误，启动即失败而非静默降级。
@@ -115,8 +112,7 @@ export class SafetyPolicy {
       realDevValidation: environment.SAP_MCP_REAL_DEV_VALIDATION,
       realDevValidationObjects: environment.SAP_MCP_REAL_DEV_VALIDATION_OBJECTS,
       realDevValidationPrefix: environment.SAP_MCP_REAL_DEV_VALIDATION_PREFIX,
-      realDevValidationPackage: environment.SAP_MCP_REAL_DEV_VALIDATION_PACKAGE,
-      realDevValidationTransport: environment.SAP_MCP_REAL_DEV_VALIDATION_TRANSPORT
+      realDevValidationPackage: environment.SAP_MCP_REAL_DEV_VALIDATION_PACKAGE
     });
   }
 
@@ -215,7 +211,7 @@ export class SafetyPolicy {
     return normalized;
   }
 
-  assertRealDevValidationAllowed(objectKind: string, objectName: string, packageName?: string, transportRequest?: string): void {
+  assertRealDevValidationAllowed(objectKind: string, objectName: string, packageName?: string): void {
     if (!this.realDevValidationEnabled) {
       throw new SafeAbapError('POLICY_DENIED', 'validation', 'REAL_DEV validation mode is disabled.');
     }
@@ -232,9 +228,6 @@ export class SafetyPolicy {
     }
     if (String(packageName || '').trim().toUpperCase() !== this.realDevValidationPackage) {
       throw new SafeAbapError('POLICY_DENIED', 'validation', `REAL_DEV validation requires package ${this.realDevValidationPackage}.`);
-    }
-    if (String(transportRequest || '').trim().toUpperCase() !== this.realDevValidationTransport) {
-      throw new SafeAbapError('POLICY_DENIED', 'validation', `REAL_DEV validation requires transport ${this.realDevValidationTransport}.`);
     }
   }
 

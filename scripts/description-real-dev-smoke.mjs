@@ -99,7 +99,7 @@ async function main() {
 
   // 5. 清理 + absence
   expectKeywords = [OBJ]; expectDecision = 'apply';
-  const cp = await call('previewRepositoryObjectCleanup', { objectKind: 'PROGRAM', name: OBJ });
+  const cp = await call('previewRepositoryObjectCleanup', { transportRequest: 'S4HK900009', objectKind: 'PROGRAM', name: OBJ });
   if (cp.status !== 'preview') fail('清理 preview', cp);
   await call('applyRepositoryObjectCleanup', { cleanupPlanId: cp.plan.cleanupPlanId });
   const s = await call('searchObject', { query: OBJ, objType: 'PROG/P', max: 5 });

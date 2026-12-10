@@ -101,7 +101,7 @@ client.setRequestHandler(ElicitRequestSchema, request => {
 /** 受控清理 ABAP_CLASS 并以 searchObject absence 为真判据。 */
 async function cleanupClassAndVerifyAbsence(objectName) {
   expectedConfirmation = { keywords: [objectName], decision: 'apply' };
-  const preview = parse(await call('previewRepositoryObjectCleanup', { objectKind: 'ABAP_CLASS', name: objectName }, 300_000));
+  const preview = parse(await call('previewRepositoryObjectCleanup', { transportRequest: 'S4HK900009', objectKind: 'ABAP_CLASS', name: objectName }, 300_000));
   if (preview.status !== 'preview') return false;
   parse(await call('applyRepositoryObjectCleanup', { cleanupPlanId: preview.plan.cleanupPlanId }, 300_000));
   const after = parse(await call('searchObject', { query: objectName, max: 10 }, 120_000));

@@ -90,6 +90,7 @@ async function main() {
   // 4. 恢复绑定清理：preview 校验绑定 + 溯源，确认后 apply 删除 + absence
   expectKeywords = [PROG_LEFT]; expectDecision = 'cancel';
   const cp1 = await call('previewRepositoryObjectCleanup', {
+    transportRequest: 'S4HK900009',
     objectKind: 'PROGRAM', name: PROG_LEFT, creationPlanId: p1v.plan.creationPlanId
   });
   const cp1v = cp1?.result || cp1;
@@ -122,6 +123,7 @@ async function main() {
   if (a2?.status !== 'success') fail('正常创建 apply', a2);
   expectKeywords = [PROG_OK]; expectDecision = 'cancel';
   const negA = await call('previewRepositoryObjectCleanup', {
+    transportRequest: 'S4HK900009',
     objectKind: 'PROGRAM', name: PROG_OK, creationPlanId: p2v.plan.creationPlanId
   });
   if (!((negA.error || {}).code === 'POLICY_DENIED' || String(negA.error?.message || negA).includes('POLICY_DENIED'))) {
@@ -129,7 +131,7 @@ async function main() {
   }
   pass('负例 A：APPLIED 计划拒绝恢复绑定（POLICY_DENIED）');
   // 普通清理（无绑定）删除成功创建的对象——回归验证
-  const cp2 = await call('previewRepositoryObjectCleanup', { objectKind: 'PROGRAM', name: PROG_OK });
+  const cp2 = await call('previewRepositoryObjectCleanup', { transportRequest: 'S4HK900009', objectKind: 'PROGRAM', name: PROG_OK });
   const cp2v = cp2?.result || cp2;
   if (cp2v?.status !== 'preview') fail('普通清理 preview', cp2);
   expectKeywords = [PROG_OK]; expectDecision = 'apply';
@@ -140,6 +142,7 @@ async function main() {
 
   // 6. 负例 B：未知计划 id → PLAN_NOT_FOUND
   const negB = await call('previewRepositoryObjectCleanup', {
+    transportRequest: 'S4HK900009',
     objectKind: 'PROGRAM', name: PROG_OK, creationPlanId: 'ffffffff-6666-4666-8666-0000000000f6'
   });
   if (!String(JSON.stringify(negB)).includes('PLAN_NOT_FOUND')) fail('未知计划应报 PLAN_NOT_FOUND', negB);

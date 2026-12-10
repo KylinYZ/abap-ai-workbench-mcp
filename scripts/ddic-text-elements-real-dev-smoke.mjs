@@ -69,7 +69,7 @@ async function createObject(objectKind, name, extra) {
 // 受控清理 + absence 复查（对象必须消失）
 async function cleanupObject(objectKind, name, objType) {
   expectKeywords = [name]; expectDecision = 'apply';
-  const cp = await call('previewRepositoryObjectCleanup', { objectKind, name });
+  const cp = await call('previewRepositoryObjectCleanup', { transportRequest: TR, objectKind, name });
   if (cp.status !== 'preview') { fail(`${name} 清理 preview`, cp); return; }
   await call('applyRepositoryObjectCleanup', { cleanupPlanId: cp.plan.cleanupPlanId });
   const s = await call('searchObject', { query: name, objType, max: 5 });

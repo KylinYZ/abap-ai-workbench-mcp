@@ -1116,8 +1116,7 @@ describe('tool catalog integrity and raw advanced role policy', () => {
       Object.assign(process.env, {
         SAP_MCP_REAL_DEV_VALIDATION_OBJECTS: 'PROGRAM',
         SAP_MCP_REAL_DEV_VALIDATION_PREFIX: 'ZV',
-        SAP_MCP_REAL_DEV_VALIDATION_PACKAGE: 'Z001',
-        SAP_MCP_REAL_DEV_VALIDATION_TRANSPORT: 'S4HK900009'
+        SAP_MCP_REAL_DEV_VALIDATION_PACKAGE: 'Z001'
       });
       for (const validation of ['true', 'false']) {
         process.env.SAP_MCP_REAL_DEV_VALIDATION = validation;
@@ -1137,7 +1136,6 @@ describe('tool catalog integrity and raw advanced role policy', () => {
       delete process.env.SAP_MCP_REAL_DEV_VALIDATION_OBJECTS;
       delete process.env.SAP_MCP_REAL_DEV_VALIDATION_PREFIX;
       delete process.env.SAP_MCP_REAL_DEV_VALIDATION_PACKAGE;
-      delete process.env.SAP_MCP_REAL_DEV_VALIDATION_TRANSPORT;
     }
   });
 

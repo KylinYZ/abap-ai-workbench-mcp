@@ -234,12 +234,16 @@ function cleanupPreviewSchema(): ToolDefinition['inputSchema'] {
       objectKind: { type: 'string', enum: [...REPOSITORY_OBJECT_KINDS] },
       name: { type: 'string', minLength: 1, maxLength: 128 },
       parentName: { type: 'string', minLength: 1, maxLength: 128 },
+      transportRequest: {
+        type: 'string', minLength: 10, maxLength: 10,
+        description: 'Modifiable parent workbench request containing the exact object. SAP must verify current-user request or task ownership.'
+      },
       creationPlanId: {
         type: 'string', minLength: 8, maxLength: 64,
         description: 'Bind this cleanup to one FAILED/OUTCOME_UNKNOWN/COMPENSATION_FAILED creation plan to recover its leftover (identity must match the plan target).'
       }
     },
-    required: ['objectKind', 'name'],
+    required: ['objectKind', 'name', 'transportRequest'],
     additionalProperties: false
   };
 }

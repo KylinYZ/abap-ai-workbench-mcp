@@ -10,8 +10,7 @@ const validationContext = {
   realDevValidationEnabled: true,
   realDevValidationObjects: ['PROGRAM', 'SAP_OBJECT_TYPE', 'SAP_OBJECT_NODE_TYPE'],
   realDevValidationPrefix: 'ZV',
-  realDevValidationPackage: 'Z001',
-  realDevValidationTransport: 'S4HK900009'
+  realDevValidationPackage: 'Z001'
 };
 
 describe('RepositoryObjectCleanupWorkflow', () => {
@@ -19,7 +18,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
     const client = cleanupClient([{ name: 'ZVPROG2', type: 'PROG/P', url: '/programs/zvprog2' }]);
     const workflow = cleanupWorkflow(client, 'cleanup-1');
 
-    await expect(workflow.preview({ objectKind: 'PROGRAM', name: 'ZVPROG2' })).resolves.toMatchObject({
+    await expect(workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'PROGRAM', name: 'ZVPROG2' })).resolves.toMatchObject({
       status: 'preview', confirmationRequired: true,
       plan: { cleanupPlanId: 'cleanup-1', cleanupOrder: [{ objectKind: 'PROGRAM', objectName: 'ZVPROG2' }] }
     });
@@ -40,7 +39,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
     ]);
     const workflow = cleanupWorkflow(client, 'cleanup-2');
 
-    const preview = await workflow.preview({ objectKind: 'SAP_OBJECT_TYPE', name: 'ZVOBJECT8' }) as any;
+    const preview = await workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'SAP_OBJECT_TYPE', name: 'ZVOBJECT8' }) as any;
     expect(preview.plan.cleanupOrder.map((item: any) => item.objectKind)).toEqual(['SAP_OBJECT_NODE_TYPE', 'SAP_OBJECT_TYPE']);
     await workflow.apply('cleanup-2');
     expect(client.deleteObject.mock.calls.map((call: unknown[]) => call[0])).toEqual(['/nont/zvobject8', '/ront/zvobject8']);
@@ -53,7 +52,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
     ]);
     client.deleteObject.mockRejectedValueOnce(new Error('connection reset after DELETE'));
     const workflow = cleanupWorkflow(client, 'cleanup-3');
-    await workflow.preview({ objectKind: 'SAP_OBJECT_TYPE', name: 'ZVOBJECT9' });
+    await workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'SAP_OBJECT_TYPE', name: 'ZVOBJECT9' });
 
     await expect(workflow.apply('cleanup-3')).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME' });
     expect(client.deleteObject).toHaveBeenCalledTimes(1);
@@ -92,7 +91,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
       new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-chdo')
     );
 
-    const preview = await workflow.preview({ objectKind: 'CHANGE_DOCUMENT_OBJECT', name: 'ZVPCHDO04' }) as any;
+    const preview = await workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'CHANGE_DOCUMENT_OBJECT', name: 'ZVPCHDO04' }) as any;
     expect(preview.plan.cleanupOrder).toEqual([
       expect.objectContaining({ objectName: 'ZCL_ZVPCHDO04_CHDO', cleanupMode: 'CASCADE_VERIFY' }),
       expect.objectContaining({ objectName: 'ZVPCHDO04', cleanupMode: 'DIRECT' })
@@ -117,7 +116,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
       new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-include')
     );
 
-    const preview = await workflow.preview({
+    const preview = await workflow.preview({ transportRequest: 'S4HK900009',
       objectKind: 'FUNCTION_GROUP_INCLUDE', name: 'LZVFG2Z01', parentName: 'ZVFG2'
     }) as any;
     expect(preview.plan.target).toMatchObject({ objectName: 'LZVFG2Z01', parentName: 'ZVFG2' });
@@ -135,17 +134,95 @@ describe('RepositoryObjectCleanupWorkflow', () => {
       new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-lock')
     );
 
-    await expect(workflow.preview({ objectKind: 'DDIC_LOCK_OBJECT', name: 'EZVLOCK3' })).resolves.toMatchObject({ status: 'preview' });
+    await expect(workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'DDIC_LOCK_OBJECT', name: 'EZVLOCK3' })).resolves.toMatchObject({ status: 'preview' });
     await expect(workflow.apply('cleanup-lock')).resolves.toMatchObject({ status: 'success' });
   });
 
   it('fails closed when the allowed namespace or transport evidence does not match', async () => {
     const client = cleanupClient([{ name: 'ZOTHER', type: 'PROG/P', url: '/programs/zother' }]);
     const enabled = cleanupWorkflow(client, 'cleanup-4');
-    await expect(enabled.preview({ objectKind: 'PROGRAM', name: 'XOTHER' })).rejects.toMatchObject({
+    await expect(enabled.preview({ transportRequest: 'S4HK900009', objectKind: 'PROGRAM', name: 'XOTHER' })).rejects.toMatchObject({
       code: 'POLICY_DENIED', stage: 'cleanup-policy'
     });
     expect(client.deleteObject).not.toHaveBeenCalled();
+  });
+
+  it('requires a valid parent request number before looking up the object', async () => {
+    const client = cleanupClient([]);
+    const workflow = cleanupWorkflow(client, 'cleanup-input');
+    for (const transportRequest of [undefined, '/cts/fake!']) {
+      await expect(workflow.preview({ objectKind: 'PROGRAM', name: 'ZVPROG', transportRequest }))
+        .rejects.toMatchObject({ code: 'VALIDATION_FAILED', stage: 'cleanup-input' });
+    }
+    expect(client.searchObject).not.toHaveBeenCalled();
+  });
+
+  it('freezes the supplied request, verifies the exact current-user task and stops before locking if it changes', async () => {
+    const client = cleanupClient([{ name: 'ZVPROG', type: 'PROG/P', url: '/programs/zvprog' }]);
+    const requestNumber = 'DEVK900123';
+    const transportInfo = client.transportInfo.getMockImplementation()!;
+    client.transportInfo.mockImplementation(async (url: string) => {
+      const info = await transportInfo(url);
+      return { ...info, LOCKS: { ...info.LOCKS, HEADER: { TRKORR: requestNumber } } };
+    });
+    const transportDetails = await client.transportDetails();
+    const task = { 'tm:number': 'DEVK900124', 'tm:owner': 'TEST_USER', 'tm:status': 'D', objects: transportDetails.objects };
+    client.transportDetails.mockResolvedValue({
+      ...transportDetails, 'tm:number': requestNumber, 'tm:owner': 'OTHER', objects: [], tasks: [task]
+    });
+    const workflow = cleanupWorkflow(client, 'cleanup-task-drift');
+    await expect(workflow.preview({ objectKind: 'PROGRAM', name: 'ZVPROG', transportRequest: requestNumber }))
+      .resolves.toMatchObject({ plan: { transportRequest: requestNumber } });
+    task['tm:status'] = 'R';
+    await expect(workflow.apply('cleanup-task-drift')).rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
+    expect(client.transportDetails).toHaveBeenLastCalledWith(requestNumber);
+    expect(client.lock).not.toHaveBeenCalled();
+    expect(client.deleteObject).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { 'tm:status': 'R' }, { 'tm:number': 'DEVK900123' }, { 'tm:parent': 'DEVK900123' },
+    { 'tm:type': 'W' }, { 'tm:owner': 'OTHER' }, { objects: [] },
+    { objects: [{ 'tm:pgmid': 'R3TR', 'tm:type': 'CLAS', 'tm:name': 'ZVPROG' }] }
+  ])('rejects insufficient request evidence %j', async overrides => {
+    const client = cleanupClient([{ name: 'ZVPROG', type: 'PROG/P', url: '/programs/zvprog' }]);
+    client.transportDetails.mockResolvedValue({ ...await client.transportDetails(), ...overrides });
+    const workflow = cleanupWorkflow(client, 'cleanup-request-denied');
+    await expect(workflow.preview({ objectKind: 'PROGRAM', name: 'ZVPROG', transportRequest: 'S4HK900009' }))
+      .rejects.toMatchObject({ code: 'TRANSPORT_INVALID', stage: 'cleanup-transport' });
+    expect(client.lock).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('verifies ED1 workbench-tree evidence using exact CTS rows (registered=%s)', async registered => {
+    const client = cleanupClient([{ name: 'ZVPROG', type: 'PROG/P', url: '/programs/zvprog' }]);
+    client.transportDetails.mockResolvedValue({
+      objects: [], tasks: [], detailsResponse: {
+        shape: 'USER_WORKBENCH_TREE', requestedNumber: 'S4HK900009',
+        matchingRequests: [{ number: 'S4HK900009', status: 'D', released: false }]
+      }
+    });
+    const header = { TRKORR: 'S4HK900009', TRFUNCTION: 'K', TRSTATUS: 'D', AS4USER: 'OTHER' };
+    const task = { ...header, TRKORR: 'S4HK900010', STRKORR: 'S4HK900009', TRFUNCTION: 'S', AS4USER: 'TEST_USER' };
+    const entry = { TRKORR: registered ? task.TRKORR : 'S4HK900011', PGMID: 'R3TR', OBJECT: 'PROG', OBJ_NAME: 'ZVPROG' };
+    const result = (row: Record<string, string>, fields = Object.keys(row)) => ({ columns: fields.map(name => ({ name })), values: [row] });
+    client.runQuery = jest.fn(async (sql: string) => {
+      if (sql.includes("strkorr = ''")) return result(header);
+      if (sql.includes('FROM e070')) return result(task);
+      expect(sql).toContain("pgmid = 'R3TR' AND object = 'PROG' AND obj_name = 'ZVPROG'");
+      expect(sql.length).toBeLessThanOrEqual(250);
+      const readback = client.deleteObject.mock.calls.length ? { ...entry, OBJFUNC: 'D' } : entry;
+      return result(readback, [...Object.keys(entry), 'OBJFUNC']);
+    });
+    const workflow = cleanupWorkflow(client, 'cleanup-ed1-tree');
+    const preview = workflow.preview({ objectKind: 'PROGRAM', name: 'ZVPROG', transportRequest: 'S4HK900009' });
+    if (registered) {
+      await expect(preview).resolves.toMatchObject({ plan: { transportRequest: 'S4HK900009' } });
+      await expect(workflow.apply('cleanup-ed1-tree')).resolves.toMatchObject({ plan: { status: 'COMPLETED' } });
+      expect(client.deleteObject).toHaveBeenCalledWith('/programs/zvprog', 'LOCK-1', 'S4HK900009');
+    } else {
+      await expect(preview).rejects.toMatchObject({ code: 'TRANSPORT_INVALID', stage: 'cleanup-transport' });
+      expect(client.lock).not.toHaveBeenCalled();
+    }
   });
 
   it('reports each cleanup configuration blocker separately', async () => {
@@ -157,20 +234,18 @@ describe('RepositoryObjectCleanupWorkflow', () => {
         ...validationContext,
         systemRole: 'QAS',
         toolProfile: 'business-readonly' as never,
-        allowedNamespaces: [],
-        realDevValidationTransport: ''
+        allowedNamespaces: []
       },
       new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-config')
     );
 
-    await expect(workflow.preview({ objectKind: 'PROGRAM', name: 'ZVPROG31' })).rejects.toMatchObject({
+    await expect(workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'PROGRAM', name: 'ZVPROG31' })).rejects.toMatchObject({
       code: 'POLICY_DENIED',
       stage: 'cleanup-policy',
       details: { blockers: [
         { reason: 'DEV_ROLE_REQUIRED', configuration: 'SAP_SYSTEM_ROLE' },
         { reason: 'WORKBENCH_PROFILE_REQUIRED', configuration: 'SAP_MCP_TOOL_PROFILE' },
-        { reason: 'ALLOWED_NAMESPACES_MISSING', configuration: 'SAP_MCP_ALLOWED_NAMESPACES' },
-        { reason: 'CLEANUP_TRANSPORT_MISSING', configuration: 'SAP_MCP_REAL_DEV_VALIDATION_TRANSPORT' }
+        { reason: 'ALLOWED_NAMESPACES_MISSING', configuration: 'SAP_MCP_ALLOWED_NAMESPACES' }
       ] }
     });
     expect(client.searchObject).not.toHaveBeenCalled();
@@ -203,7 +278,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
       async () => 751
     );
 
-    const preview = await workflow.preview({ objectKind: 'DATABASE_TABLE', name: 'ZVTABLE751' }) as any;
+    const preview = await workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'DATABASE_TABLE', name: 'ZVTABLE751' }) as any;
     expect(preview.review.cleanupCompatibility).toMatchObject({
       basisRelease: 751,
       status: 'TARGET_DELETE_CAPABILITY_UNVERIFIED',
@@ -225,7 +300,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
       async () => 751
     );
 
-    await expect(workflow.preview({ objectKind: 'DATABASE_TABLE', name: 'ZVABSENT751' })).rejects.toMatchObject({
+    await expect(workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'DATABASE_TABLE', name: 'ZVABSENT751' })).rejects.toMatchObject({
       code: 'OBJECT_RESOLUTION_FAILED',
       details: { cleanupCompatibility: {
         basisRelease: 751, status: 'TARGET_DELETE_CAPABILITY_UNVERIFIED', targetVerified: false
@@ -244,7 +319,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
       undefined,
       async () => 751
     );
-    const preview = await programWorkflow.preview({ objectKind: 'PROGRAM', name: 'ZVPROG751' }) as any;
+    const preview = await programWorkflow.preview({ transportRequest: 'S4HK900009', objectKind: 'PROGRAM', name: 'ZVPROG751' }) as any;
     expect(preview.review.cleanupCompatibility).toBeUndefined();
 
     const absentClient = cleanupClient([]);
@@ -256,7 +331,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
       undefined,
       async () => undefined
     );
-    await expect(unresolvedWorkflow.preview({ objectKind: 'DATABASE_TABLE', name: 'ZVABSENT' }))
+    await expect(unresolvedWorkflow.preview({ transportRequest: 'S4HK900009', objectKind: 'DATABASE_TABLE', name: 'ZVABSENT' }))
       .rejects.not.toHaveProperty('details.cleanupCompatibility');
   });
 
@@ -272,7 +347,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
       return { ...details, objects: [] };
     });
     const workflow = cleanupWorkflow(client, 'cleanup-cts-lost');
-    await workflow.preview({ objectKind: 'PROGRAM', name: 'ZVCTS0' });
+    await workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'PROGRAM', name: 'ZVCTS0' });
 
     await expect(workflow.apply('cleanup-cts-lost')).rejects.toMatchObject({
       code: 'VERIFICATION_FAILED', stage: 'cleanup-transport'
@@ -295,7 +370,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
       };
     });
     const workflow = cleanupWorkflow(client, 'cleanup-table');
-    await workflow.preview({ objectKind: 'PROGRAM', name: 'ZVPROG1' });
+    await workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'PROGRAM', name: 'ZVPROG1' });
 
     await expect(workflow.apply('cleanup-table')).resolves.toMatchObject({ status: 'success' });
   });
@@ -308,7 +383,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
       return { ...details, objects: details.objects.map((entry: any) => ({ ...entry, 'tm:obj_func': '' })) };
     });
     const workflow = cleanupWorkflow(client, 'cleanup-neutral');
-    await workflow.preview({ objectKind: 'PROGRAM', name: 'ZVNEUTRAL1' });
+    await workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'PROGRAM', name: 'ZVNEUTRAL1' });
 
     await expect(workflow.apply('cleanup-neutral')).resolves.toMatchObject({
       status: 'success',
@@ -331,7 +406,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
       return { ...details, objects: [neutral, neutral] };
     });
     const workflow = cleanupWorkflow(client, 'cleanup-neutral-duplicate');
-    await workflow.preview({ objectKind: 'PROGRAM', name: 'ZVNEUTRAL2' });
+    await workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'PROGRAM', name: 'ZVNEUTRAL2' });
 
     await expect(workflow.apply('cleanup-neutral-duplicate')).resolves.toMatchObject({
       status: 'success',
@@ -364,7 +439,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
       new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-service-binding')
     );
 
-    const preview = await workflow.preview({ objectKind: 'SERVICE_BINDING', name: 'ZVPSVB03' }) as any;
+    const preview = await workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'SERVICE_BINDING', name: 'ZVPSVB03' }) as any;
     expect(preview.plan.target.transportCompanionKeys).toEqual([{
       programId: 'R3TR', objectType: 'G4BA', objectName: 'ZVPSVB03'
     }]);
@@ -387,7 +462,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
       TRANSPORTS: []
     } as never);
     client.transportDetails.mockResolvedValue({
-      'tm:status': 'modifiable',
+      'tm:number': 'S4HK900009', 'tm:type': 'K', 'tm:owner': 'TEST_USER', 'tm:status': 'D',
       objects: [{
         'tm:pgmid': 'R3TR',
         'tm:type': 'REPS',
@@ -405,7 +480,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
       { ...validationContext, realDevValidationObjects: ['FUNCTION_GROUP'] },
       new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-fg-sapl')
     );
-    await expect(workflow.preview({ objectKind: 'FUNCTION_GROUP', name: 'ZVFG7' })).resolves.toMatchObject({
+    await expect(workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'FUNCTION_GROUP', name: 'ZVFG7' })).resolves.toMatchObject({
       plan: { target: expect.objectContaining({ transportObjectName: 'SAPLZVFG7' }) }
     });
 
@@ -426,7 +501,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
       TRANSPORTS: []
     } as never);
     client.transportDetails.mockResolvedValue({
-      'tm:status': 'modifiable',
+      'tm:number': 'S4HK900009', 'tm:type': 'K', 'tm:owner': 'TEST_USER', 'tm:status': 'D',
       objects: [{ 'tm:pgmid': 'R3TR', 'tm:type': 'FUGR', 'tm:name': 'ZVFG8', 'tm:obj_func': '' }],
       tasks: []
     } as never);
@@ -436,7 +511,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
       { ...validationContext, realDevValidationObjects: ['FUNCTION_GROUP'] },
       new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-fg-r3tr')
     );
-    await expect(workflow.preview({ objectKind: 'FUNCTION_GROUP', name: 'ZVFG8' })).resolves.toBeDefined();
+    await expect(workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'FUNCTION_GROUP', name: 'ZVFG8' })).resolves.toBeDefined();
     await expect(workflow.apply('cleanup-fg-r3tr')).resolves.toMatchObject({
       status: 'success', plan: { status: 'COMPLETED_LOCAL_ABSENCE', transportDisposition: 'NEUTRAL_ENTRIES_VERIFIED' }
     });
@@ -456,7 +531,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
       new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-fm-search')
     );
 
-    await expect(workflow.preview({ objectKind: 'FUNCTION_MODULE', name: 'ZVFM11B', parentName: 'ZVFG11' })).resolves.toBeDefined();
+    await expect(workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'FUNCTION_MODULE', name: 'ZVFM11B', parentName: 'ZVFG11' })).resolves.toBeDefined();
     expect(client.searchObject).toHaveBeenCalledWith('ZVFM11B', undefined, 20);
   });
 
@@ -472,6 +547,11 @@ describe('RepositoryObjectCleanupWorkflow', () => {
       LOCKS: { HEADER: { TRKORR: 'S4HK900009' }, TASKS: [], OBJECT_KEY: { PGMID: 'LIMU', OBJECT: 'REPS', OBJ_NAME: 'LZVFG12UXX' } },
       TRANSPORTS: []
     } as never);
+    client.transportDetails.mockResolvedValue({
+      'tm:number': 'S4HK900009', 'tm:type': 'K', 'tm:owner': 'TEST_USER', 'tm:status': 'D',
+      objects: [{ 'tm:pgmid': 'LIMU', 'tm:type': 'FUNC', 'tm:name': 'ZVFM12' }],
+      tasks: []
+    });
     const workflow = new RepositoryObjectCleanupWorkflow(
       client,
       new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
@@ -479,7 +559,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
       new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-fm-lock')
     );
 
-    await expect(workflow.preview({ objectKind: 'FUNCTION_MODULE', name: 'ZVFM12', parentName: 'ZVFG12' })).resolves.toBeDefined();
+    await expect(workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'FUNCTION_MODULE', name: 'ZVFM12', parentName: 'ZVFG12' })).resolves.toBeDefined();
   });
 
   it('accepts the generated function-pool CTS key for a function module', async () => {
@@ -495,7 +575,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
       TRANSPORTS: []
     } as never);
     client.transportDetails.mockResolvedValue({
-      'tm:status': 'modifiable',
+      'tm:number': 'S4HK900009', 'tm:type': 'K', 'tm:owner': 'TEST_USER', 'tm:status': 'D',
       objects: [
         { 'tm:pgmid': 'LIMU', 'tm:type': 'FUNC', 'tm:name': 'ZVFM13', 'tm:obj_func': 'D' },
         { 'tm:pgmid': 'LIMU', 'tm:type': 'REPS', 'tm:name': 'LZVFG13UXX', 'tm:obj_func': 'D' }
@@ -509,7 +589,7 @@ describe('RepositoryObjectCleanupWorkflow', () => {
       new RepositoryObjectCleanupPlanStore(60_000, () => 1_000, () => 'cleanup-fm-cts')
     );
 
-    await expect(workflow.preview({ objectKind: 'FUNCTION_MODULE', name: 'ZVFM13', parentName: 'ZVFG13' })).resolves.toMatchObject({
+    await expect(workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'FUNCTION_MODULE', name: 'ZVFM13', parentName: 'ZVFG13' })).resolves.toMatchObject({
       plan: { target: { transportIdentityAliases: [{ programId: 'LIMU', objectType: 'REPS', objectName: 'LZVFG13UXX' }] } }
     });
     await expect(workflow.apply('cleanup-fm-cts')).resolves.toMatchObject({
@@ -572,7 +652,7 @@ function cleanupClient(initial: Array<{ name: string; type: string; url: string 
       };
     }),
     transportDetails: jest.fn(async () => ({
-      'tm:status': 'D',
+      'tm:number': 'S4HK900009', 'tm:type': 'K', 'tm:owner': 'TEST_USER', 'tm:status': 'D',
       objects: transportObjects,
       tasks: []
     })),
@@ -591,11 +671,11 @@ describe('RepositoryObjectCleanupWorkflow recovery binding (recover-failed-creat
   const creationPlans = {
     view: jest.fn((id: string) => {
       const plans = {
-        'aaaaaaaa-1111-4111-8111-0000000000f1': { status: 'FAILED' as const, target: { objectKind: 'PROGRAM' as const, objectName: 'ZVPROG9' }, primaryError: { code: 'REMOTE_WRITE_FAILED' } },
-        'bbbbbbbb-2222-4222-8222-0000000000f2': { status: 'OUTCOME_UNKNOWN' as const, target: { objectKind: 'PROGRAM' as const, objectName: 'ZVPROG9' }, primaryError: { code: 'UNKNOWN_OUTCOME' } },
-        'cccccccc-3333-4333-8333-0000000000f3': { status: 'COMPENSATION_FAILED' as const, target: { objectKind: 'PROGRAM' as const, objectName: 'ZVPROG9' } },
-        'dddddddd-4444-4444-8444-0000000000f4': { status: 'APPLIED' as const, target: { objectKind: 'PROGRAM' as const, objectName: 'ZVPROG9' } },
-        'eeeeeeee-5555-4555-8555-0000000000f5': { status: 'FAILED' as const, target: { objectKind: 'PROGRAM' as const, objectName: 'ZVOTHER' } }
+        'aaaaaaaa-1111-4111-8111-0000000000f1': { transportRequest: 'S4HK900009', status: 'FAILED' as const, target: { objectKind: 'PROGRAM' as const, objectName: 'ZVPROG9' }, primaryError: { code: 'REMOTE_WRITE_FAILED' } },
+        'bbbbbbbb-2222-4222-8222-0000000000f2': { transportRequest: 'S4HK900009', status: 'OUTCOME_UNKNOWN' as const, target: { objectKind: 'PROGRAM' as const, objectName: 'ZVPROG9' }, primaryError: { code: 'UNKNOWN_OUTCOME' } },
+        'cccccccc-3333-4333-8333-0000000000f3': { transportRequest: 'S4HK900009', status: 'COMPENSATION_FAILED' as const, target: { objectKind: 'PROGRAM' as const, objectName: 'ZVPROG9' } },
+        'dddddddd-4444-4444-8444-0000000000f4': { transportRequest: 'S4HK900009', status: 'APPLIED' as const, target: { objectKind: 'PROGRAM' as const, objectName: 'ZVPROG9' } },
+        'eeeeeeee-5555-4555-8555-0000000000f5': { transportRequest: 'S4HK900009', status: 'FAILED' as const, target: { objectKind: 'PROGRAM' as const, objectName: 'ZVOTHER' } }
       };
       const plan = plans[id as keyof typeof plans];
       if (!plan) {
@@ -627,7 +707,7 @@ describe('RepositoryObjectCleanupWorkflow recovery binding (recover-failed-creat
     });
     const workflow = recoveryWorkflow(client, 'recovery-1');
 
-    const preview = await workflow.preview({
+    const preview = await workflow.preview({ transportRequest: 'S4HK900009',
       objectKind: 'PROGRAM', name: 'ZVPROG9', creationPlanId: 'aaaaaaaa-1111-4111-8111-0000000000f1'
     }) as any;
     expect(preview.plan.recoveryOf).toMatchObject({
@@ -650,7 +730,7 @@ describe('RepositoryObjectCleanupWorkflow recovery binding (recover-failed-creat
     for (const planId of ['bbbbbbbb-2222-4222-8222-0000000000f2', 'cccccccc-3333-4333-8333-0000000000f3']) {
       const client = cleanupClient([{ name: 'ZVPROG9', type: 'PROG/P', url: '/programs/zvprog9' }]);
       const workflow = recoveryWorkflow(client, `recovery-${planId.slice(0, 8)}`);
-      const preview = await workflow.preview({
+      const preview = await workflow.preview({ transportRequest: 'S4HK900009',
         objectKind: 'PROGRAM', name: 'ZVPROG9', creationPlanId: planId
       }) as any;
       expect(preview.plan.recoveryOf.creationPlanStatus).toBe(planId.startsWith('bbbbbbbb') ? 'OUTCOME_UNKNOWN' : 'COMPENSATION_FAILED');
@@ -662,7 +742,7 @@ describe('RepositoryObjectCleanupWorkflow recovery binding (recover-failed-creat
   it('rejects binding to plans that are not failed creations', async () => {
     const client = cleanupClient([{ name: 'ZVPROG9', type: 'PROG/P', url: '/programs/zvprog9' }]);
     const workflow = recoveryWorkflow(client, 'recovery-applied');
-    await expect(workflow.preview({ objectKind: 'PROGRAM', name: 'ZVPROG9', creationPlanId: 'dddddddd-4444-4444-8444-0000000000f4' }))
+    await expect(workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'PROGRAM', name: 'ZVPROG9', creationPlanId: 'dddddddd-4444-4444-8444-0000000000f4' }))
       .rejects.toMatchObject({ code: 'POLICY_DENIED', stage: 'cleanup-recovery' });
     expect(client.deleteObject).not.toHaveBeenCalled();
   });
@@ -670,18 +750,28 @@ describe('RepositoryObjectCleanupWorkflow recovery binding (recover-failed-creat
   it('rejects binding when the cleanup target does not match the plan target', async () => {
     const client = cleanupClient([{ name: 'ZVPROG9', type: 'PROG/P', url: '/programs/zvprog9' }]);
     const workflow = recoveryWorkflow(client, 'recovery-other');
-    await expect(workflow.preview({ objectKind: 'PROGRAM', name: 'ZVPROG9', creationPlanId: 'eeeeeeee-5555-4555-8555-0000000000f5' }))
+    await expect(workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'PROGRAM', name: 'ZVPROG9', creationPlanId: 'eeeeeeee-5555-4555-8555-0000000000f5' }))
       .rejects.toMatchObject({ code: 'VALIDATION_FAILED', stage: 'cleanup-recovery' });
     // 清理目标与计划目标不一致时连解析都不该发生
+    expect(client.searchObject).not.toHaveBeenCalled();
+  });
+
+  it('rejects a recovery request different from the request frozen in the failed creation plan', async () => {
+    const client = cleanupClient([]);
+    const workflow = recoveryWorkflow(client, 'recovery-other-request');
+    await expect(workflow.preview({
+      objectKind: 'PROGRAM', name: 'ZVPROG9', transportRequest: 'S4HK900010',
+      creationPlanId: 'aaaaaaaa-1111-4111-8111-0000000000f1'
+    })).rejects.toMatchObject({ code: 'TRANSPORT_INVALID', stage: 'cleanup-recovery' });
     expect(client.searchObject).not.toHaveBeenCalled();
   });
 
   it('rejects malformed plan ids and unknown plans', async () => {
     const client = cleanupClient([{ name: 'ZVPROG9', type: 'PROG/P', url: '/programs/zvprog9' }]);
     const workflow = recoveryWorkflow(client, 'recovery-bad');
-    await expect(workflow.preview({ objectKind: 'PROGRAM', name: 'ZVPROG9', creationPlanId: 'not a plan id!' }))
+    await expect(workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'PROGRAM', name: 'ZVPROG9', creationPlanId: 'not a plan id!' }))
       .rejects.toMatchObject({ code: 'VALIDATION_FAILED', stage: 'cleanup-input' });
-    await expect(workflow.preview({ objectKind: 'PROGRAM', name: 'ZVPROG9', creationPlanId: 'ffffffff-6666-4666-8666-0000000000f6' }))
+    await expect(workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'PROGRAM', name: 'ZVPROG9', creationPlanId: 'ffffffff-6666-4666-8666-0000000000f6' }))
       .rejects.toMatchObject({ code: 'PLAN_NOT_FOUND' });
   });
 
@@ -691,10 +781,10 @@ describe('RepositoryObjectCleanupWorkflow recovery binding (recover-failed-creat
     const client = cleanupClient([{ name: 'ZVPROG9', type: 'PROG/P', url: '/programs/zvprog9' }]);
     // 删除后传输里完全没有该对象的任何条目
     client.transportDetails.mockImplementation(async () => ({
-      'tm:status': 'D', objects: [], tasks: []
+      'tm:number': 'S4HK900009', 'tm:type': 'K', 'tm:owner': 'TEST_USER', 'tm:status': 'D', objects: client.deleteObject.mock.calls.length ? [] : [{ 'tm:pgmid': 'R3TR', 'tm:type': 'PROG', 'tm:name': 'ZVPROG9' }], tasks: []
     }));
     const bound = recoveryWorkflow(client, 'recovery-noentry');
-    const preview = await bound.preview({
+    const preview = await bound.preview({ transportRequest: 'S4HK900009',
       objectKind: 'PROGRAM', name: 'ZVPROG9', creationPlanId: 'aaaaaaaa-1111-4111-8111-0000000000f1'
     }) as any;
     await expect(bound.apply(preview.plan.cleanupPlanId)).resolves.toMatchObject({
@@ -704,10 +794,10 @@ describe('RepositoryObjectCleanupWorkflow recovery binding (recover-failed-creat
 
     const plainClient = cleanupClient([{ name: 'ZVPROG9', type: 'PROG/P', url: '/programs/zvprog9' }]);
     plainClient.transportDetails.mockImplementation(async () => ({
-      'tm:status': 'D', objects: [], tasks: []
+      'tm:number': 'S4HK900009', 'tm:type': 'K', 'tm:owner': 'TEST_USER', 'tm:status': 'D', objects: plainClient.deleteObject.mock.calls.length ? [] : [{ 'tm:pgmid': 'R3TR', 'tm:type': 'PROG', 'tm:name': 'ZVPROG9' }], tasks: []
     }));
     const plain = cleanupWorkflow(plainClient, 'plain-noentry');
-    await plain.preview({ objectKind: 'PROGRAM', name: 'ZVPROG9' });
+    await plain.preview({ transportRequest: 'S4HK900009', objectKind: 'PROGRAM', name: 'ZVPROG9' });
     await expect(plain.apply('plain-noentry')).rejects.toMatchObject({
       code: 'VERIFICATION_FAILED', stage: 'cleanup-transport'
     });
@@ -716,7 +806,7 @@ describe('RepositoryObjectCleanupWorkflow recovery binding (recover-failed-creat
   it('stays unavailable when no creation plan store is wired', async () => {
     const client = cleanupClient([{ name: 'ZVPROG9', type: 'PROG/P', url: '/programs/zvprog9' }]);
     const workflow = cleanupWorkflow(client, 'recovery-unwired');
-    await expect(workflow.preview({ objectKind: 'PROGRAM', name: 'ZVPROG9', creationPlanId: 'aaaaaaaa-1111-4111-8111-0000000000f1' }))
+    await expect(workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'PROGRAM', name: 'ZVPROG9', creationPlanId: 'aaaaaaaa-1111-4111-8111-0000000000f1' }))
       .rejects.toMatchObject({ code: 'POLICY_DENIED', stage: 'cleanup-recovery' });
   });
 });

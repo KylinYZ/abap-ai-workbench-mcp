@@ -55,7 +55,7 @@ const STRICT_TOOL_FIELDS: Record<string, readonly string[]> = {
   ],
   applyRepositoryObjectCreation: ['creationPlanId'],
   getRepositoryObjectCreationStatus: ['creationPlanId'],
-  previewRepositoryObjectCleanup: ['objectKind', 'name', 'parentName', 'creationPlanId'],
+  previewRepositoryObjectCleanup: ['objectKind', 'name', 'parentName', 'transportRequest', 'creationPlanId'],
   applyRepositoryObjectCleanup: ['cleanupPlanId'],
   getRepositoryObjectCleanupStatus: ['cleanupPlanId'],
   // 受控对象导入链（deploy-zip/fileio.import-export）：ZIP 二选一 + 过滤器

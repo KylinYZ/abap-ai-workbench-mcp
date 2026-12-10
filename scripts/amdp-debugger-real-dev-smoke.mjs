@@ -8,7 +8,7 @@ import { readFileSync } from 'fs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
-// 用法：node scripts/amdp-debugger-real-dev-smoke.mjs [env路径]（缺省 sap-demo.env）
+// 用法：node scripts/amdp-debugger-real-dev-smoke.mjs <env路径> <父传输请求号>
 const ENV_PATH = process.argv[2] || 'C:/Users/068157/.codex/sap-abap-adt/env/sap-demo.env';
 const envText = readFileSync(resolve(ENV_PATH), 'utf8');
 const envVars = {};
@@ -38,14 +38,15 @@ async function call(name, args) { return parse(await client.callTool({ name, arg
 function pass(m) { console.log('PASS', m); }
 function fail(m, p) { console.log(`FAIL ${m}\n${JSON.stringify(p || {}).slice(0, 900)}`); process.exit(1); }
 
+const TRANSPORT = String(process.argv[3] || '').trim();
+if (!/^[A-Z0-9]{10}$/.test(TRANSPORT)) { console.error('红线预检失败：请在 env 路径后传入父传输请求号'); process.exit(1); }
+
 await client.connect(transport);
 
 // 唯一类名：对象删除后传输锁可能残留，重跑必须换名；前缀按 env PREFIX（Z→ZCL_ / ZV→ZVCL_）
 const PREFIX = String(envVars.SAP_MCP_REAL_DEV_VALIDATION_PREFIX || 'Z').trim().toUpperCase();
 const CLASS_NAME = `${PREFIX}CL_AMDP_DBG_SM${Date.now().toString(16).slice(-6).toUpperCase()}`;
-// 长寿验证传输（env 配置，清理链按它校验对象属主——不自建传输避免残留）
-const TRANSPORT = String(process.env.SAP_MCP_REAL_DEV_VALIDATION_TRANSPORT || envVars.SAP_MCP_REAL_DEV_VALIDATION_TRANSPORT || '').trim();
-if (!/^[A-Z0-9]{10}$/.test(TRANSPORT)) { console.error('红线预检失败：env 未配置 SAP_MCP_REAL_DEV_VALIDATION_TRANSPORT'); process.exit(1); }
+// 以脚本参数指定本次验证使用的父请求
 const PACKAGE_NAME = 'Z001';
 const SAP_USER = envVars.SAP_USER;
 
@@ -87,7 +88,7 @@ async function applyOp(toolName, args, kindLabel, applyTool = 'applyDebugOperati
 let workbenchTransport = null;
 async function bestEffortCleanup() {
   try {
-    const cp = await call('previewRepositoryObjectCleanup', { objectKind: 'ABAP_CLASS', name: CLASS_NAME });
+    const cp = await call('previewRepositoryObjectCleanup', { transportRequest: TRANSPORT, objectKind: 'ABAP_CLASS', name: CLASS_NAME });
     const cpid = cp?.cleanupPlanId || cp?.plan?.cleanupPlanId || cp?._structured?.plan?.cleanupPlanId;
     if (cpid) { await call('applyRepositoryObjectCleanup', { cleanupPlanId: cpid }); console.log('INFO 兜底：类已清理'); }
   } catch (e) { console.log('INFO 兜底清理类失败（可能本就不存在）'); }
@@ -212,7 +213,7 @@ try {
 
 // 8. 受控清理测试类 + 缺席复核
 try {
-  const cp = await call('previewRepositoryObjectCleanup', { objectKind: 'ABAP_CLASS', name: CLASS_NAME });
+  const cp = await call('previewRepositoryObjectCleanup', { transportRequest: TRANSPORT, objectKind: 'ABAP_CLASS', name: CLASS_NAME });
   const cpid = cp?.cleanupPlanId || cp?.plan?.cleanupPlanId || cp?._structured?.plan?.cleanupPlanId;
   if (!cpid) fail('清理 preview 失败', cp);
   await call('applyRepositoryObjectCleanup', { cleanupPlanId: cpid });

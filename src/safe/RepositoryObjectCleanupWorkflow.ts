@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import type { AbapObjectStructure, SearchResult, TransportInfo, TransportObject, TransportRequest } from '../adt/index.js';
 import { SafeAbapError, errorMessage } from './errors.js';
+import type { TransportQueryResult } from './ExistingTransportValidation.js';
 import type { RepositoryObjectCleanupPlanStore } from './RepositoryObjectCleanupPlanStore.js';
 import type { RepositoryObjectCreationRegistry } from './RepositoryObjectCreationRegistry.js';
 import type { RepositoryCreationContext, RepositoryCreationPlanStatus, RepositoryObjectKind } from './repositoryCreationTypes.js';
@@ -8,6 +9,7 @@ import type {
   RepositoryCleanupPlan, RepositoryCleanupPlanView, RepositoryCleanupResource,
   RepositoryCleanupRecoveryProvenance
 } from './repositoryCleanupTypes.js';
+import { quoteSqlToken } from './TransportRegistration.js';
 
 interface RepositoryCleanupAdtClient {
   searchObject(query: string, objType?: string, max?: number): Promise<SearchResult[]>;
@@ -16,6 +18,7 @@ interface RepositoryCleanupAdtClient {
   readControlledPackage(packageName: string): Promise<{ name: string; parentPackageName?: string }>;
   transportInfo(objectUrl: string, devClass?: string, operation?: string): Promise<TransportInfo>;
   transportDetails(transportNumber: string): Promise<TransportRequest>;
+  runQuery?(query: string, limit: number, decode: boolean): Promise<TransportQueryResult>;
   lock(objectUrl: string, accessMode?: string): Promise<{ LOCK_HANDLE: string }>;
   unLock(objectUrl: string, lockHandle: string): Promise<string>;
   deleteObject(objectUrl: string, lockHandle: string, transport?: string): Promise<void>;
@@ -26,6 +29,7 @@ export interface RecoverableCreationPlanLookup {
   view(creationPlanId: string, context: RepositoryCreationContext): {
     status: RepositoryCreationPlanStatus;
     target: { objectKind: RepositoryObjectKind; objectName: string; parentName?: string };
+    transportRequest?: string;
     primaryError?: { code?: string };
   };
 }
@@ -56,6 +60,10 @@ export class RepositoryObjectCleanupWorkflow {
     const objectName = repositoryName(request.name, 'name');
     const parentName = request.parentName === undefined ? undefined : repositoryName(request.parentName, 'parentName');
     this.assertValidationIdentity(objectKind, objectName, parentName);
+    const transportRequest = typeof request.transportRequest === 'string' ? request.transportRequest.trim().toUpperCase() : '';
+    if (!/^[A-Z0-9]{10}$/.test(transportRequest)) {
+      throw new SafeAbapError('VALIDATION_FAILED', 'cleanup-input', 'Supply the 10-character parent workbench transportRequest.');
+    }
     const basisRelease = this.releaseResolver ? await this.releaseResolver() : this.context.basisRelease;
     // ED1 supplies route-level evidence only. Keep this advisory scoped to 751 TABL
     // without declaring every 751 backend incapable of repository cleanup.
@@ -68,13 +76,13 @@ export class RepositoryObjectCleanupWorkflow {
     } : undefined;
     // recover-failed-create：显式绑定一次失败的创建计划（可选）。绑定成功才允许
     // 对半成品做 inactive 容错解析；来源不明对象依旧拒绝（结果未知即停止）。
-    const recovery = this.bindRecoveryPlan(request.creationPlanId, objectKind, objectName, parentName);
+    const recovery = this.bindRecoveryPlan(request.creationPlanId, objectKind, objectName, parentName, transportRequest);
     const capability = this.registry.describe(objectKind, this.context);
     let target: RepositoryCleanupResource;
     try {
       target = await this.resolveResource(
-        objectKind, objectName, capability.adtType, undefined, parentName,
-        recovery ? { allowInactiveFallback: true } : undefined
+        objectKind, objectName, capability.adtType, transportRequest, undefined, parentName,
+        recovery ? { allowInactiveFallback: true, allowMissingRegistration: true } : undefined
       );
     } catch (error) {
       if (!compatibility) throw error;
@@ -91,7 +99,7 @@ export class RepositoryObjectCleanupWorkflow {
       const nodeCapability = this.registry.findByAdtType('NONT/NOT', this.context);
       if (nodeCapability) {
         const node = await this.findExact(objectName, 'NONT/NOT');
-        if (node) resources.push(await this.resolveResource('SAP_OBJECT_NODE_TYPE', objectName, 'NONT/NOT', node));
+        if (node) resources.push(await this.resolveResource('SAP_OBJECT_NODE_TYPE', objectName, 'NONT/NOT', transportRequest, node));
       }
     }
     if (objectKind === 'CHANGE_DOCUMENT_OBJECT') {
@@ -101,18 +109,18 @@ export class RepositoryObjectCleanupWorkflow {
         throw new SafeAbapError('OBJECT_RESOLUTION_FAILED', 'cleanup-generated', `Generated class ${generatedName} does not exist.`);
       }
       resources.push({
-        ...(await this.resolveResource('ABAP_CLASS', generatedName, 'CLAS/OC', generated)),
+        ...(await this.resolveResource('ABAP_CLASS', generatedName, 'CLAS/OC', transportRequest, generated)),
         cleanupMode: 'CASCADE_VERIFY'
       });
     }
     if (objectKind === 'SERVICE_BINDING') {
-      target.transportCompanionKeys = await this.resolveTransportCompanionKeys(target, ['G4BA']);
+      target.transportCompanionKeys = await this.resolveTransportCompanionKeys(target, ['G4BA'], transportRequest);
     }
     resources.push(target);
     const prepared = {
       target,
       resources,
-      transportRequest: String(this.context.realDevValidationTransport || ''),
+      transportRequest,
       dependencySummary: resources.map(resource => `${resource.objectKind} ${resource.objectName}`),
       summary: `Delete SAP object${resources.length === 1 ? '' : 's'} ${resources.map(resource => `${resource.objectKind} ${resource.objectName}`).join(' -> ')}.`,
       ...(recovery ? { recoveryOf: recovery } : {})
@@ -144,7 +152,8 @@ export class RepositoryObjectCleanupWorkflow {
     creationPlanId: unknown,
     objectKind: RepositoryObjectKind,
     objectName: string,
-    parentName?: string
+    parentName: string | undefined,
+    transportRequest: string
   ): RepositoryCleanupRecoveryProvenance | undefined {
     if (creationPlanId === undefined || creationPlanId === null || creationPlanId === '') return undefined;
     const planId = String(creationPlanId).trim();
@@ -177,6 +186,9 @@ export class RepositoryObjectCleanupWorkflow {
         'Cleanup parent does not match the bound creation plan parent.'
       );
     }
+    if (plan.transportRequest !== transportRequest) {
+      throw new SafeAbapError('TRANSPORT_INVALID', 'cleanup-recovery', 'Use the transport request frozen in the bound creation plan.');
+    }
     return {
       creationPlanId: planId,
       creationPlanStatus: plan.status,
@@ -197,7 +209,8 @@ export class RepositoryObjectCleanupWorkflow {
     const resources = [...(plan.resources || [])];
     try {
       for (const resource of resources) {
-        await this.revalidateResource(resource);
+        const recovery = Boolean(plan.recoveryOf && resource === resources.at(-1));
+        await this.revalidateResource(resource, plan.transportRequest, recovery);
         this.record(plan, 'IDENTITY_REVALIDATED', true, `${resource.objectKind} ${resource.objectName}`);
         if (resource.cleanupMode === 'CASCADE_VERIFY') continue;
         await this.deleteResource(plan, resource);
@@ -270,10 +283,6 @@ export class RepositoryObjectCleanupWorkflow {
       blockers.push({ reason: 'ALLOWED_NAMESPACES_MISSING', configuration: 'SAP_MCP_ALLOWED_NAMESPACES',
         message: 'Repository cleanup requires a configured allowed namespace.' });
     }
-    if (!this.context.realDevValidationTransport?.trim()) {
-      blockers.push({ reason: 'CLEANUP_TRANSPORT_MISSING', configuration: 'SAP_MCP_REAL_DEV_VALIDATION_TRANSPORT',
-        message: 'Repository cleanup requires SAP_MCP_REAL_DEV_VALIDATION_TRANSPORT. Preview separately verifies that SAP reports the request as open and assigned to the exact object.' });
-    }
     if (blockers.length) {
       throw new SafeAbapError('POLICY_DENIED', 'cleanup-policy', blockers.map(item => item.message).join(' '), { blockers });
     }
@@ -299,9 +308,10 @@ export class RepositoryObjectCleanupWorkflow {
     objectKind: RepositoryObjectKind,
     objectName: string,
     adtType: string,
+    transportRequest: string,
     existing?: SearchResult,
     parentName?: string,
-    resolution?: { allowInactiveFallback?: boolean; preferredVersion?: 'active' | 'inactive' }
+    resolution?: { allowInactiveFallback?: boolean; preferredVersion?: 'active' | 'inactive'; allowMissingRegistration?: boolean }
   ): Promise<RepositoryCleanupResource> {
     const result = existing || await this.findExact(objectName, adtType);
     if (!result) {
@@ -343,13 +353,10 @@ export class RepositoryObjectCleanupWorkflow {
     }
     const transportPackage = packageName;
     const info = await this.client.transportInfo(objectUrl, transportPackage, 'I');
-    assertTransportOwnership(info, String(this.context.realDevValidationTransport || ''), objectName, objectKind, parentName);
-    const details = await this.client.transportDetails(String(this.context.realDevValidationTransport || ''));
-    assertTransportOpen(details);
     const transportIdentityAliases = objectKind === 'FUNCTION_MODULE'
       ? transportLockKeyAlias(info)
       : undefined;
-    return {
+    const resource: RepositoryCleanupResource = {
       objectKind,
       objectName,
       ...(parentName ? { parentName } : {}),
@@ -362,6 +369,67 @@ export class RepositoryObjectCleanupWorkflow {
       transportObjectName: String(info.OBJECTNAME || info.LOCKS?.OBJECT_KEY?.OBJ_NAME || objectName).toUpperCase(),
       ...(transportIdentityAliases ? { transportIdentityAliases } : {}),
       ...(recoveryVersion ? { recoveryVersion } : {})
+    };
+    const details = await this.readCleanupTransport(transportRequest, cleanupObjectKeys(resource));
+    assertCleanupMembership(info, details, resource, this.context.sapUser, resolution?.allowMissingRegistration === true);
+    return resource;
+  }
+
+  private async readCleanupTransport(transportRequest: string, keys: CleanupTransportKey[]): Promise<TransportRequest> {
+    const details = await this.client.transportDetails(transportRequest);
+    const tree = details.detailsResponse;
+    if (tree?.shape !== 'USER_WORKBENCH_TREE') {
+      assertCleanupTransport(details, transportRequest);
+      return details;
+    }
+    const query = this.client.runQuery?.bind(this.client);
+    if (!query || tree.requestedNumber !== transportRequest || tree.matchingRequests.length > 1
+      || tree.matchingRequests.some(request => request.number !== transportRequest || request.released
+        || request.status !== 'D' || (request.type && request.type !== 'K'))) {
+      throw cleanupTransportError('SAP did not prove the supplied request is a modifiable parent workbench request.');
+    }
+
+    // ED1 751 can return a user tree without exact header or registration rows.
+    // Read CTS tables to prove the missing details, with bounded exact lookups.
+    const requestToken = quoteSqlToken(transportRequest);
+    const headerFields = ['TRKORR', 'TRFUNCTION', 'TRSTATUS', 'AS4USER'];
+    const [head] = await readCleanupRows(query,
+      `SELECT trkorr, trfunction, trstatus, as4user FROM e070 WHERE trkorr = ${requestToken} AND strkorr = ''`, headerFields, 2);
+    if (!head || head.TRKORR !== transportRequest || head.TRFUNCTION !== 'K' || head.TRSTATUS !== 'D' || !head.AS4USER) {
+      throw cleanupTransportError('E070 did not return the supplied modifiable parent workbench request.');
+    }
+    const taskRows = await readCleanupRows(query,
+      `SELECT trkorr, strkorr, trfunction, trstatus, as4user FROM e070 WHERE strkorr = ${requestToken}`, [...headerFields, 'STRKORR'], 101);
+    const tasks = taskRows.map(task => ({
+      'tm:number': task.TRKORR, 'tm:status': task.TRSTATUS, 'tm:owner': task.AS4USER, objects: [] as TransportObject[]
+    }));
+    const entries = new Map<string, TransportObject[]>([[transportRequest, []]]);
+    for (const [index, task] of tasks.entries()) {
+      if (taskRows[index].STRKORR !== transportRequest || !/^[A-Z0-9]{10}$/.test(task['tm:number'])
+        || entries.has(task['tm:number']) || !task['tm:owner'] || !task['tm:status']) {
+        throw cleanupTransportError('E070 returned ambiguous child task evidence.');
+      }
+      entries.set(task['tm:number'], task.objects);
+    }
+    for (const key of new Map(keys.map(key => [JSON.stringify(key), key])).values()) {
+      const sql = `SELECT trkorr, pgmid, object, obj_name, objfunc FROM e071 WHERE pgmid = ${quoteSqlToken(key.programId)} AND object = ${quoteSqlToken(key.objectType)} AND obj_name = ${quoteSqlToken(key.objectName)}`;
+      if (sql.length > 250) throw cleanupTransportError('The exact E071 lookup exceeds the BASIS 751 SQL length limit.');
+      const rows = await readCleanupRows(query, sql, ['TRKORR', 'PGMID', 'OBJECT', 'OBJ_NAME', 'OBJFUNC'], 101);
+      for (const row of rows) {
+        if (!/^[A-Z0-9]{10}$/.test(row.TRKORR) || row.PGMID !== key.programId
+          || row.OBJECT !== key.objectType || row.OBJ_NAME !== key.objectName) {
+          throw cleanupTransportError('E071 returned a row outside the exact object lookup.');
+        }
+        entries.get(row.TRKORR)?.push({
+          'tm:pgmid': row.PGMID, 'tm:type': row.OBJECT, 'tm:name': row.OBJ_NAME, 'tm:obj_func': row.OBJFUNC,
+          'tm:dummy_uri': '', 'tm:obj_info': ''
+        });
+      }
+    }
+    return {
+      'tm:number': transportRequest, 'tm:type': 'K', 'tm:status': 'D', 'tm:owner': head.AS4USER,
+      'tm:desc': '', 'tm:uri': '', links: [], objects: entries.get(transportRequest)!,
+      tasks: tasks.map(task => ({ ...task, 'tm:desc': '', 'tm:uri': '', links: [] }))
     };
   }
 
@@ -389,17 +457,16 @@ export class RepositoryObjectCleanupWorkflow {
     return generatedObject;
   }
 
-  private async revalidateResource(resource: RepositoryCleanupResource): Promise<void> {
+  private async revalidateResource(resource: RepositoryCleanupResource, transportRequest: string, recovery: boolean): Promise<void> {
     // 恢复清理冻结的 inactive 半成品按同一版本偏好重解析（防止 apply 间状态漂移）
     const current = await this.resolveResource(
       resource.objectKind,
       resource.objectName,
       resource.adtType,
+      transportRequest,
       undefined,
       resource.parentName,
-      resource.recoveryVersion === 'inactive'
-        ? { preferredVersion: 'inactive' }
-        : undefined
+      { preferredVersion: resource.recoveryVersion, allowMissingRegistration: recovery }
     );
     // 冻结时带 recoveryVersion 的资源，比较口径必须一致（重解析按同一版本偏好
     // 成功即视为同态；若对象在此期间被激活，inactive 读取会失败并安全终止）
@@ -408,7 +475,8 @@ export class RepositoryObjectCleanupWorkflow {
     if (resource.transportCompanionKeys?.length) {
       current.transportCompanionKeys = await this.resolveTransportCompanionKeys(
         current,
-        resource.transportCompanionKeys.map(key => key.objectType)
+        resource.transportCompanionKeys.map(key => key.objectType),
+        transportRequest
       );
     }
     const frozen = { ...resource, cleanupMode: resource.cleanupMode || 'DIRECT' };
@@ -419,10 +487,11 @@ export class RepositoryObjectCleanupWorkflow {
 
   private async resolveTransportCompanionKeys(
     resource: RepositoryCleanupResource,
-    allowedTypes: string[]
+    allowedTypes: string[],
+    transportRequest: string
   ): Promise<NonNullable<RepositoryCleanupResource['transportCompanionKeys']>> {
-    const details = await this.client.transportDetails(String(this.context.realDevValidationTransport || ''));
-    assertTransportOpen(details);
+    const details = await this.readCleanupTransport(transportRequest,
+      allowedTypes.map(objectType => ({ programId: 'R3TR', objectType, objectName: resource.objectName })));
     const entries = dedupeTransportEntries([...(details.objects || []), ...(details.tasks || []).flatMap(task => task.objects || [])]);
     const normalizedTypes = new Set(allowedTypes.map(item => item.toUpperCase()));
     const matches = entries.filter(entry => (
@@ -481,14 +550,13 @@ export class RepositoryObjectCleanupWorkflow {
     transportRequest: string,
     allowNoEntryEvidence: boolean
   ): Promise<CleanupTransportDisposition> {
-    const details = await this.client.transportDetails(transportRequest);
-    assertTransportOpen(details);
-    const entries = dedupeTransportEntries([...(details.objects || []), ...(details.tasks || []).flatMap(task => task.objects || [])]);
     const keyGroups = buildCleanupTransportKeyGroups(resource, [{
       programId: resource.transportProgramId || 'R3TR',
       objectType: resource.transportObjectType || resource.adtType.split('/')[0],
       objectName: resource.transportObjectName
     }, ...(resource.transportCompanionKeys || [])]);
+    const details = await this.readCleanupTransport(transportRequest, keyGroups.flat());
+    const entries = dedupeTransportEntries([...(details.objects || []), ...(details.tasks || []).flatMap(task => task.objects || [])]);
     const dispositions = keyGroups.map(keys => classifyTransportKeyGroup(entries, keys, allowNoEntryEvidence));
     if (dispositions.every(item => item === 'DELETION_ENTRY_VERIFIED')) return 'DELETION_ENTRY_VERIFIED';
     if (dispositions.every(item => item === 'NEUTRAL_ENTRIES_VERIFIED')) return 'NEUTRAL_ENTRIES_VERIFIED';
@@ -687,30 +755,68 @@ function stableJson(value: unknown): string {
   return JSON.stringify(value);
 }
 
-function assertTransportOwnership(
-  info: TransportInfo,
-  transportRequest: string,
-  objectName: string,
-  objectKind?: RepositoryObjectKind,
-  parentName?: string
-): void {
-  const transportIds = [
-    info.LOCKS?.HEADER?.TRKORR,
-    ...(info.LOCKS?.TASKS || []).map(task => task.TRKORR),
-    ...(info.TRANSPORTS || []).map(transport => transport.TRKORR)
-  ].filter(Boolean).map(value => String(value).toUpperCase());
-  const lockedObjectName = String(info.LOCKS?.OBJECT_KEY?.OBJ_NAME || info.OBJECTNAME || '').toUpperCase();
-  const normalizedObjectName = objectName.toUpperCase();
-  const acceptedObjectNames = new Set([
-    normalizedObjectName,
-    `SAPL${normalizedObjectName}`
-  ]);
-  if (objectKind === 'FUNCTION_MODULE' && parentName) {
-    acceptedObjectNames.add(`L${parentName.toUpperCase()}UXX`);
+type CleanupTransportKey = { programId: string; objectType: string; objectName: string };
+
+function cleanupObjectKeys(resource: RepositoryCleanupResource): CleanupTransportKey[] {
+  return expandCleanupTransportKeyAliases(resource, {
+    programId: resource.transportProgramId,
+    objectType: resource.transportObjectType,
+    objectName: resource.transportObjectName
+  }).filter(key => /^(R3TR|LIMU)$/.test(key.programId) && /^[A-Z0-9]{1,4}$/.test(key.objectType));
+}
+
+async function readCleanupRows(
+  query: NonNullable<RepositoryCleanupAdtClient['runQuery']>, sql: string, fields: string[], limit: number
+): Promise<Record<string, string>[]> {
+  const result = await query(sql, limit, true);
+  const fieldName = (value: string) => value.toUpperCase().split(/[.~]/).at(-1);
+  if (!Array.isArray(result?.values) || result.values.length >= limit
+    || !fields.every(field => result.columns?.some(column => fieldName(column.name) === field))) {
+    throw cleanupTransportError('SAP did not return complete CTS query evidence.');
   }
-  if (!transportIds.includes(transportRequest)
-    || (lockedObjectName && !acceptedObjectNames.has(lockedObjectName))) {
-    throw new SafeAbapError('TRANSPORT_INVALID', 'cleanup-transport', 'The object is not owned by the configured validation transport.');
+  return result.values.map(row => Object.fromEntries(fields.map(field => {
+    const name = Object.keys(row).find(key => fieldName(key) === field);
+    return [field, String(name ? row[name] ?? '' : '').trim().toUpperCase()];
+  })));
+}
+
+function cleanupTransportError(message: string): SafeAbapError {
+  return new SafeAbapError('TRANSPORT_INVALID', 'cleanup-transport', message);
+}
+
+function assertCleanupMembership(
+  info: TransportInfo,
+  details: TransportRequest,
+  resource: RepositoryCleanupResource,
+  sapUser: string | undefined,
+  recovery: boolean
+): void {
+  const keys = cleanupObjectKeys(resource);
+  const matches = (entries: TransportObject[]) => entries.some(entry => keys.some(key => transportKeyMatches(entry, key)));
+  const normalizeUser = (value?: string) => String(value || '').trim().toUpperCase().replace(/^0+/, '');
+  const user = normalizeUser(sapUser);
+  const lock = info.LOCKS;
+  const lockRequest = String(lock?.HEADER?.TRKORR || '').toUpperCase();
+  const lockedName = String(lock?.OBJECT_KEY?.OBJ_NAME || '').toUpperCase();
+  const acceptedNames = new Set([resource.objectName, `SAPL${resource.objectName}`]);
+  if (resource.objectKind === 'FUNCTION_MODULE' && resource.parentName) acceptedNames.add(`L${resource.parentName}UXX`);
+  const requestNumber = details['tm:number'].toUpperCase();
+  const tasks = details.tasks || [];
+  const currentUserTasks = tasks.filter(task => user && normalizeUser(task['tm:owner']) === user
+    && String(task['tm:status'] || '').toUpperCase() === 'D');
+  const currentUserTaskProven = currentUserTasks.some(task => matches(task.objects || [])
+    || (lockRequest === requestNumber && acceptedNames.has(lockedName) && (lock?.TASKS || []).some(lockedTask => lockedTask.TRKORR === task['tm:number'])));
+  const currentUserRequest = Boolean(user && normalizeUser(details['tm:owner']) === user);
+  const registered = matches(details.objects || []) || tasks.some(task => matches(task.objects || []));
+  const exactRecoveryLock = recovery && lockRequest === requestNumber && keys.some(key => (
+    key.programId === lock?.OBJECT_KEY?.PGMID && key.objectType === lock?.OBJECT_KEY?.OBJECT
+    && key.objectName === lock?.OBJECT_KEY?.OBJ_NAME
+  ));
+  if (!acceptedNames.has(resource.transportObjectName) || (lockRequest && lockRequest !== requestNumber)
+    || (lockedName && !acceptedNames.has(lockedName)) || (!registered && !exactRecoveryLock)
+    || (!currentUserRequest && !currentUserTaskProven)) {
+    throw new SafeAbapError('TRANSPORT_INVALID', 'cleanup-transport',
+      'SAP could not verify the exact object in this request and ownership of the request or the object task by the current user.');
   }
 }
 
@@ -723,10 +829,12 @@ function transportLockKeyAlias(info: TransportInfo): Array<{ programId: string; 
   return [{ programId, objectType, objectName }];
 }
 
-function assertTransportOpen(details: TransportRequest): void {
-  const status = String(details['tm:status'] || '').toUpperCase();
-  if (status === 'R' || status.includes('RELEASE')) {
-    throw new SafeAbapError('TRANSPORT_INVALID', 'cleanup-transport', 'The validation transport is already released.');
+function assertCleanupTransport(details: TransportRequest, transportRequest: string): void {
+  if (String(details['tm:number'] || '').toUpperCase() !== transportRequest
+    || details['tm:parent'] || String(details['tm:type'] || '').toUpperCase() !== 'K'
+    || String(details['tm:status'] || '').toUpperCase() !== 'D') {
+    throw new SafeAbapError('TRANSPORT_INVALID', 'cleanup-transport',
+      'SAP did not return the supplied modifiable parent workbench request.');
   }
 }
 

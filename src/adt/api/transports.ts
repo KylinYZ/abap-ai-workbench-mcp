@@ -214,6 +214,8 @@ export interface TransportTask {
 }
 
 export interface TransportRequest extends TransportTask {
+  "tm:parent"?: string
+  "tm:type"?: string
   tasks: TransportTask[]
   detailsResponse?: {
     shape: "USER_WORKBENCH_TREE"

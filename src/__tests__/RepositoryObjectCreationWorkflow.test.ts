@@ -48,12 +48,12 @@ function verifiedProgramEvidence(): RepositoryCreationMaturityEvidenceManifest {
   };
 }
 
-function adapter(execute: RepositoryObjectCreationAdapter['execute'], targetName = 'ZTEST'): RepositoryObjectCreationAdapter {
+function adapter(execute: RepositoryObjectCreationAdapter['execute'], targetName = 'ZTEST', transportRequest = 'DEVK900001'): RepositoryObjectCreationAdapter {
   return {
     objectKind: 'PROGRAM',
     prepare: jest.fn().mockResolvedValue({
       target: { objectKind: 'PROGRAM', objectName: targetName, adtType: 'PROG/P', parentName: 'Z001', packageName: 'Z001' },
-      transportRequest: 'DEVK900001', summary: `Create ${targetName}`, payload: { source: 'REPORT ztest.' },
+      transportRequest, summary: `Create ${targetName}`, payload: { source: 'REPORT ztest.' },
       review: { source: 'REPORT ztest.' },
       compensationLimits: ['Only owned objects may be deleted.']
     }),
@@ -154,23 +154,23 @@ describe('RepositoryObjectCreationWorkflow', () => {
     expect(controlledAdapter.execute).not.toHaveBeenCalled();
   });
 
-  it('allows only an explicitly scoped REAL_DEV validation plan below verified maturity', async () => {
+  it.each(['DEVK900001', 'DEVK900009'])('allows scoped REAL_DEV creation with request %s below verified maturity', async transportRequest => {
     const execute = jest.fn().mockResolvedValue({ resultSummary: 'Created validation object', actualResources: [{ type: 'PROG/P', name: 'ZZMCP_VT_TEST' }] });
     const validationContext = {
       ...context,
       realDevValidationEnabled: true,
       realDevValidationObjects: ['PROGRAM'],
       realDevValidationPrefix: 'ZZMCP_VT_',
-      realDevValidationPackage: 'Z001',
-      realDevValidationTransport: 'DEVK900001'
+      realDevValidationPackage: 'Z001'
     };
     const workflow = new RepositoryObjectCreationWorkflow(
       unverifiedProgramRegistry(),
       validationContext,
       new RepositoryObjectCreationPlanStore(60_000, () => 1_000, () => 'plan-1'),
-      [adapter(execute, 'ZZMCP_VT_TEST')]
+      [adapter(execute, 'ZZMCP_VT_TEST', transportRequest)]
     );
-    await workflow.preview({ objectKind: 'PROGRAM', name: 'ZZMCP_VT_TEST', packageName: 'Z001', transportRequest: 'DEVK900001' });
+    await expect(workflow.preview({ objectKind: 'PROGRAM', name: 'ZZMCP_VT_TEST', packageName: 'Z001', transportRequest }))
+      .resolves.toMatchObject({ plan: { transportRequest } });
     await expect(workflow.apply('plan-1')).resolves.toMatchObject({ status: 'success', plan: { status: 'APPLIED' } });
     expect(execute).toHaveBeenCalledTimes(1);
   });
@@ -178,7 +178,7 @@ describe('RepositoryObjectCreationWorkflow', () => {
   it('rejects a REAL_DEV validation preview outside the configured prefix', async () => {
     const workflow = new RepositoryObjectCreationWorkflow(
       new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
-      { ...context, realDevValidationEnabled: true, realDevValidationObjects: ['PROGRAM'], realDevValidationPrefix: 'ZZMCP_VT_', realDevValidationPackage: 'Z001', realDevValidationTransport: 'DEVK900001' },
+      { ...context, realDevValidationEnabled: true, realDevValidationObjects: ['PROGRAM'], realDevValidationPrefix: 'ZZMCP_VT_', realDevValidationPackage: 'Z001' },
       new RepositoryObjectCreationPlanStore(60_000),
       [adapter(jest.fn())]
     );
@@ -203,7 +203,7 @@ describe('RepositoryObjectCreationWorkflow', () => {
     };
     const validationContext = {
       ...context, realDevValidationEnabled: true, realDevValidationObjects: ['DDIC_LOCK_OBJECT'],
-      realDevValidationPrefix: 'ZV', realDevValidationPackage: 'Z001', realDevValidationTransport: 'DEVK900001'
+      realDevValidationPrefix: 'ZV', realDevValidationPackage: 'Z001'
     };
     const workflow = new RepositoryObjectCreationWorkflow(
       new RepositoryObjectCreationRegistry([lockCapability], { schemaVersion: 2, records: [], unresolvedValidationIdentities: [] }),
@@ -239,8 +239,7 @@ describe('RepositoryObjectCreationWorkflow', () => {
       realDevValidationEnabled: true,
       realDevValidationObjects: ['FUNCTION_GROUP_INCLUDE'],
       realDevValidationPrefix: 'ZV',
-      realDevValidationPackage: 'Z001',
-      realDevValidationTransport: 'DEVK900001'
+      realDevValidationPackage: 'Z001'
     };
     const workflow = new RepositoryObjectCreationWorkflow(
       new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
@@ -265,7 +264,7 @@ describe('RepositoryObjectCreationWorkflow', () => {
       new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES),
       {
         ...context, realDevValidationEnabled: true, realDevValidationObjects: ['FUNCTION_GROUP_INCLUDE'],
-        realDevValidationPrefix: 'ZV', realDevValidationPackage: 'Z001', realDevValidationTransport: 'DEVK900001'
+        realDevValidationPrefix: 'ZV', realDevValidationPackage: 'Z001'
       },
       new RepositoryObjectCreationPlanStore(60_000),
       [includeAdapter]
