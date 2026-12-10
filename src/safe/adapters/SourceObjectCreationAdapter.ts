@@ -5,7 +5,7 @@ import type {
   ControlledSourceObjectKind,
   SearchResult
 } from '../../adt/index.js'
-import { ADTClient, controlledSourceObjectUrl, isClassStructure } from '../../adt/index.js'
+import { ADTClient, CONTRACTS, controlledSourceObjectUrl, isClassStructure } from '../../adt/index.js'
 import type { CompatibilityObservation } from '../../config/SapCompatibilityObservation.js'
 import {
   assertCdsCreationCompatibility,
@@ -26,7 +26,6 @@ import { compareAbapClassSources, compareSources, sourceHash } from '../sourceTo
 import type { ControlledCreationAdtClient } from './controlledCreationTools.js'
 import { readCreationPackageIdentity } from './creationPackageIdentity.js'
 import { creationPreviewRead } from './creationPreviewDiagnostic.js'
-import { CONTRACTS } from '../../adt/api/sourceObjectCreation.js'
 import {
   assertActivation,
   assertNoCheckErrors,
