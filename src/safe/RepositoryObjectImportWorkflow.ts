@@ -60,6 +60,8 @@ import type { ObjectActivationResultSummary } from './objectActivationTypes.js';
 import type { SafetyPolicy } from './SafetyPolicy.js';
 import type { AuditEvent } from './AuditLogger.js';
 import { assertActivation, controlledResponsible } from './adapters/creationAdapterTools.js';
+import { readCreationPackageIdentity } from './adapters/creationPackageIdentity.js';
+import type { ControlledCreationAdtClient } from './adapters/controlledCreationTools.js';
 import { compareAbapClassSources, compareSources, sourceHash } from './sourceTools.js';
 import {
   validateExistingTransportBatch,
@@ -633,7 +635,8 @@ export class RepositoryObjectImportWorkflow {
     if (candidates.some(candidate => candidate.action === 'create')) {
       let metadata;
       try {
-        metadata = await this.reads.readControlledPackage(packageName);
+        metadata = await readCreationPackageIdentity(
+          this.reads as ControlledCreationAdtClient, packageName, this.deps.policy.sapUser, basisRelease);
       } catch (error) {
         throw previewDiagnosticError(error, 'PACKAGE_METADATA', { operation: 'Import package identity read', objectName: packageName });
       }
@@ -764,7 +767,9 @@ export class RepositoryObjectImportWorkflow {
           // Long batches can outlive task changes. Refresh only compatibility evidence here.
           await revalidateExistingTransportTask(this.reads, {
             objectName: entry.objectName, objectType: entry.objectType, packageName: plan.packageName,
-            checkUri: plan.packageUrl, exists: entry.action === 'update', basisRelease: plan.basisRelease
+            checkUri: plan.basisRelease === 751 ? entry.objectUrl : plan.packageUrl,
+            importObjectRoot: plan.basisRelease === 751,
+            exists: entry.action === 'update', basisRelease: plan.basisRelease
           }, entry.transportValidation, this.deps.policy.sapUser, this.deps.parallelReads);
         }
         record(`DRIFT_RECHECKED:${entry.objectType} ${entry.objectName}`, true);
@@ -854,7 +859,8 @@ export class RepositoryObjectImportWorkflow {
   ): Promise<ExistingTransportEvidence[]> {
     return validateExistingTransportBatch(this.reads, entries.map(entry => ({
       objectName: entry.objectName, objectType: entry.objectType, packageName,
-      checkUri: packageUrl, exists: entry.action === 'update', basisRelease
+      checkUri: basisRelease === 751 ? entry.objectUrl : packageUrl,
+      importObjectRoot: basisRelease === 751, exists: entry.action === 'update', basisRelease
     })), transportRequest, this.deps.policy.sapUser,
     value => this.deps.policy.assertTransportablePackage(value), this.deps.parallelReads);
   }
@@ -1049,7 +1055,8 @@ export class RepositoryObjectImportWorkflow {
       try {
         await verifyExistingTransportRegistration(this.reads, {
           objectName: entry.objectName, objectType: entry.objectType, packageName: plan.packageName,
-          checkUri: plan.packageUrl, exists: true
+          checkUri: plan.basisRelease === 751 ? entry.objectUrl : plan.packageUrl,
+          importObjectRoot: plan.basisRelease === 751, exists: true, basisRelease: plan.basisRelease
         }, entry.transportValidation, this.deps.policy.sapUser, this.deps.parallelReads);
         entry.transportValidation = { ...entry.transportValidation, registrationReadback: 'CURRENT_USER_TASK_PROVEN' };
       } catch (error) {

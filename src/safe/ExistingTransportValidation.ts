@@ -24,6 +24,8 @@ export interface ExistingTransportTarget {
   checkUri: string;
   exists: boolean;
   basisRelease?: number;
+  /** BASIS 751 import object-root preflight with exact response identity validation. */
+  importObjectRoot?: boolean;
   /** Import-only: CTS explicitly listed the request for the exact target package. */
   importCreatePackageConfirmed?: boolean;
 }
@@ -77,7 +79,7 @@ export async function validateExistingTransport(
   return readTaskEvidence(client, target, transportRequest, sapUser, parallelReads);
 }
 
-/** One package check for a ZIP batch. Query snapshots live only for this invocation. */
+/** Package batches retain their shared check. Import roots are checked individually. */
 export async function validateExistingTransportBatch(
   client: ExistingTransportClient,
   targets: ExistingTransportTarget[],
@@ -87,8 +89,20 @@ export async function validateExistingTransportBatch(
   parallelReads = false
 ): Promise<ExistingTransportEvidence[]> {
   if (!targets.length) return [];
-  if (targets.some(target => target.checkUri !== targets[0].checkUri || target.packageName !== targets[0].packageName)) {
+  const objectRoots = targets.every(usesImportObjectRoot);
+  if (targets.some(target => target.packageName !== targets[0].packageName
+    || (!objectRoots && target.checkUri !== targets[0].checkUri))) {
     throw evidenceMissing('ONE_EXACT_PACKAGE_REFERENCE_REQUIRED');
+  }
+  if (objectRoots) {
+    const evidence: ExistingTransportEvidence[] = [];
+    for (const target of targets) {
+      evidence.push(await validateExistingTransport(client, target, transportRequest, sapUser, ['D'], assertPackage, parallelReads));
+    }
+    if (targets.length > 1 && evidence.some(item => item.reason === 'NEW_OBJECT_CREATE' && item.taskType === 'X')) {
+      throw evidenceMissing('SINGLE_NEW_PROGRAM_X_TASK_REQUIRED');
+    }
+    return evidence;
   }
   const creationTarget = targets.find(requiresCreationEvidence);
   const { compatibilityRequired, creationEvidenceRequired, packageConfirmed } =
@@ -128,13 +142,24 @@ async function validateAvailability(
   allowedStatuses: readonly string[],
   assertPackage?: (packageName?: string) => unknown
 ): Promise<{ compatibilityRequired: boolean; packageConfirmed: boolean; creationEvidenceRequired: boolean }> {
-  let compatibilityRequired = false;
+  let compatibilityRequired = usesImportObjectRoot(target);
   let packageConfirmed = false;
   const creationEvidenceRequired = requiresCreationEvidence(target);
   try {
     const info = await client.transportInfo(target.checkUri, target.packageName, 'I');
     if (!info || typeof info !== 'object') {
       throw new SafeAbapError('TRANSPORT_INVALID', 'CTS_PREFLIGHT', 'SAP returned no transport availability metadata.');
+    }
+    if (usesImportObjectRoot(target)) {
+      const objectType = R3TR_TYPES[target.objectType];
+      const root = importObjectRoot(target);
+      const programSource = objectType === 'PROG' && info.PGMID === 'LIMU' && info.OBJECT === 'REPS';
+      if (!root || target.checkUri !== root || info.URI !== root || info.RESULT !== 'S'
+        || info.OBJECTNAME !== target.objectName
+        || !(programSource || (info.PGMID === 'R3TR' && info.OBJECT === objectType))
+        || info.DEVCLASS !== target.packageName || info.TADIRDEVC !== target.packageName) {
+        throw evidenceMissing('EXACT_IMPORT_OBJECT_AND_PACKAGE_REQUIRED');
+      }
     }
     // Existing updates retain their resolved-package policy check. Creation needs
     // an independent package identity from SAP before that policy can run.
@@ -162,6 +187,10 @@ async function validateAvailability(
     packageConfirmed = Boolean(packageName && packageName === target.packageName?.toUpperCase());
   } catch (error) {
     if (error instanceof SafeAbapError && error.code === 'POLICY_DENIED') throw error;
+    // Exact root identity is a deterministic contract check, not a transport failure.
+    if (error instanceof SafeAbapError
+      && (error.details?.compatibilityEvidence as { reason?: string } | undefined)?.reason
+        === 'EXACT_IMPORT_OBJECT_AND_PACKAGE_REQUIRED') throw error;
     if (!routeUnavailable(error)) {
       const failure = previewDiagnosticError(error, error instanceof SafeAbapError ? 'CTS_VALIDATION' : 'CTS_PREFLIGHT', {
         operation: 'Existing-request object availability', objectName: target.objectName,
@@ -242,7 +271,21 @@ async function validateAvailability(
 
 function requiresCreationEvidence(target: ExistingTransportTarget): boolean {
   return !target.exists && target.basisRelease === 751 && ['PROG', 'CLAS'].includes(target.objectType)
-    && target.checkUri.toLowerCase() === `/sap/bc/adt/packages/${encodeURIComponent(String(target.packageName ?? '').trim().toLowerCase())}`;
+    && (usesImportObjectRoot(target) ? target.checkUri === importObjectRoot(target)
+      : target.checkUri.toLowerCase() === `/sap/bc/adt/packages/${encodeURIComponent(String(target.packageName ?? '').trim().toLowerCase())}`);
+}
+
+function usesImportObjectRoot(target: ExistingTransportTarget): boolean {
+  return target.basisRelease === 751 && target.importObjectRoot === true;
+}
+
+function importObjectRoot(target: ExistingTransportTarget): string | undefined {
+  const name = encodeURIComponent(target.objectName.toLowerCase());
+  switch (R3TR_TYPES[target.objectType]) {
+    case 'CLAS': return `/sap/bc/adt/oo/classes/${name}`;
+    case 'PROG': return `/sap/bc/adt/programs/programs/${name}`;
+    case 'INTF': return `/sap/bc/adt/oo/interfaces/${name}`;
+  }
 }
 
 /** A 404 can mean a missing target/request, so it never enables fallback. */
@@ -289,7 +332,8 @@ async function readTaskEvidence(
   const user = sapUser.trim().toUpperCase();
   const newImport = !target.exists && target.basisRelease === 751 && target.importCreatePackageConfirmed
     && ['PROG', 'CLAS'].includes(target.objectType)
-    && target.checkUri.toLowerCase() === `/sap/bc/adt/packages/${encodeURIComponent(packageName.toLowerCase())}`;
+    && (usesImportObjectRoot(target) ? target.checkUri === importObjectRoot(target)
+      : target.checkUri.toLowerCase() === `/sap/bc/adt/packages/${encodeURIComponent(packageName.toLowerCase())}`);
   if ((!target.exists && !newImport) || !r3trType) throw evidenceMissing('EXACT_EXISTING_R3TR_OBJECT_REQUIRED');
   if (!/^(?:\/[A-Z0-9_]+\/)?[A-Z][A-Z0-9_]*$/.test(packageName)
     || !/^(?:\/[A-Z0-9_]+\/)?[A-Z][A-Z0-9_]*$/.test(objectName)
@@ -302,7 +346,8 @@ async function readTaskEvidence(
   const type = quoteSqlToken(r3trType);
   const name = quoteSqlToken(objectName);
   const legacyProgram = target.basisRelease === 751 && r3trType === 'PROG'
-    && target.checkUri.toLowerCase() === `/sap/bc/adt/programs/programs/${encodeURIComponent(objectName.toLowerCase())}/source/main`;
+    && (usesImportObjectRoot(target) ? target.checkUri === importObjectRoot(target)
+      : target.checkUri.toLowerCase() === `/sap/bc/adt/programs/programs/${encodeURIComponent(objectName.toLowerCase())}/source/main`);
   if (requireClassifiedTask && !legacyProgram) throw evidenceMissing('EXACT_751_PROGRAM_MAIN_SOURCE_REQUIRED');
   if (legacyProgram && objectName.length > 40) throw evidenceMissing('EXACT_PROGRAM_MAIN_SOURCE_REQUIRED');
   try {
@@ -444,7 +489,10 @@ export async function verifyExistingTransportRegistration(
   try {
     if (evidence.reason === 'NEW_OBJECT_CREATE') {
       const registered = await readTaskEvidence(client, { ...target, exists: true }, evidence.transportRequest, sapUser, parallelReads, true);
-      assertTransportEvidenceUnchanged({ ...evidence, reason: undefined, taskType: undefined }, registered);
+      // Creation has no registration baseline. Pin the task while recording the
+      // first proven R3TR/REPS shape after the write.
+      assertTransportEvidenceUnchanged({ ...evidence, reason: undefined, taskType: undefined,
+        registrationKind: registered.registrationKind }, registered);
     } else {
       const registered = await readTaskEvidence(client, target, evidence.transportRequest, sapUser, parallelReads, false, evidence.taskType === 'X');
       // Successful readback consumes the preview's X marker only when the same

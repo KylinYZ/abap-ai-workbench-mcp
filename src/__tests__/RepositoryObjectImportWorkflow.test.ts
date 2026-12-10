@@ -77,6 +77,14 @@ function base64Zip(entries: ReadonlyArray<{ path: string; text: string }>): stri
   return writeZipStoredEntries(entries as Array<{ path: string; text: string }>).toString('base64');
 }
 
+function importTransportInfo(uri: string, packageName = 'Z001') {
+  const type = uri.includes('/oo/classes/') ? 'CLAS' : 'PROG';
+  return { URI: uri, DEVCLASS: packageName, TADIRDEVC: packageName, RESULT: 'S',
+    PGMID: type === 'PROG' ? 'LIMU' : 'R3TR', OBJECT: type === 'PROG' ? 'REPS' : type,
+    OBJECTNAME: decodeURIComponent(uri.split('/').pop()!).toUpperCase(),
+    TRANSPORTS: [{ TRKORR: 'S4DK900109' }] };
+}
+
 interface MockObject {
   adtType: string;
   sources: Record<string, string>;
@@ -167,7 +175,7 @@ function clientHarness(initial: MockObjectMap = {}) {
       if (packageName.startsWith('$')) return { language: 'EN', masterLanguage: 'EN', responsible: 'DEVEL' };
       return { language: 'EN', masterLanguage: 'EN', masterSystem: 'SAP', responsible: 'DEVEL' };
     }),
-    transportInfo: jest.fn(async () => ({ TRANSPORTS: [{ TRKORR: 'S4DK900109' }] })),
+    transportInfo: jest.fn(async (uri: string, packageName?: string) => importTransportInfo(uri, packageName)),
     transportDetails: jest.fn(async () => ({ 'tm:status': 'D' })),
     createImportShell: jest.fn(async (input: { objectType: string; name: string }) => {
       const adtType = input.objectType === 'CLAS' ? 'CLAS/OC' : input.objectType === 'INTF' ? 'INTF/OI' : 'PROG/P';
@@ -316,7 +324,7 @@ describe('RepositoryObjectImportWorkflow', () => {
     const task = 'S4DK900110';
     const classUrl = '/sap/bc/adt/oo/classes/zcl_hello';
     const sourceUrl = `${classUrl}/source/main`;
-    test.client.transportInfo.mockResolvedValue({ DEVCLASS: 'Z001', TRANSPORTS: [{ TRKORR: request }] } as never);
+    test.client.transportInfo.mockImplementation(async uri => ({ ...importTransportInfo(uri), TRANSPORTS: [{ TRKORR: request }] }));
     const evidence = transportEvidenceFixture({ request, task, objectName: 'ZCL_HELLO', objectType: 'CLAS', packageName: 'Z001' });
     evidence.header.AS4USER = 'DEVEL';
     if (!matches) evidence.registration.TRKORR = 'S4DK900111';
@@ -359,7 +367,7 @@ describe('RepositoryObjectImportWorkflow', () => {
     const preview = await test.workflow.preview({
       packageName: 'Z001', transportRequest: 'S4DK900109', zipBase64: base64Zip(sampleZipEntries())
     }) as any;
-    test.client.transportInfo.mockResolvedValueOnce({ TRANSPORTS: [] } as never);
+    test.client.transportInfo.mockResolvedValueOnce({ ...importTransportInfo('/sap/bc/adt/oo/classes/zcl_hello'), TRANSPORTS: [] } as never);
     await expect(test.workflow.applyConfirmed(preview.plan.importPlanId)).rejects.toMatchObject({
       code: 'TRANSPORT_INVALID', details: { plan: { status: 'FAILED', outcomes: [
         expect.objectContaining({ result: 'NOT_ATTEMPTED' }),
@@ -408,8 +416,10 @@ describe('RepositoryObjectImportWorkflow', () => {
     await expect(test.workflow.applyConfirmed(preview.plan.importPlanId)).rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
   });
 
-  it('checks modern ZIP CTS once per package in preview and once for the apply batch', async () => {
-    const test = harness();
+  it.each([undefined, 752, 816])('keeps BASIS %s on one package check per preview and apply batch', async basisRelease => {
+    const test = harness({ basisRelease });
+    // Older package responses need neither object identity nor TADIRDEVC.
+    test.client.transportInfo.mockResolvedValue({ TRANSPORTS: [{ TRKORR: 'S4DK900109' }] } as never);
     const preview = await test.workflow.preview({
       packageName: 'Z001', transportRequest: 'S4DK900109', zipBase64: base64Zip(sampleZipEntries())
     }) as any;
@@ -417,6 +427,98 @@ describe('RepositoryObjectImportWorkflow', () => {
     await test.workflow.applyConfirmed(preview.plan.importPlanId);
     expect(test.client.transportInfo).toHaveBeenCalledTimes(2);
     expect(test.client.transportDetails).toHaveBeenCalledTimes(2);
+    expect(test.client.transportInfo.mock.calls).toEqual([
+      ['/sap/bc/adt/packages/z001', 'Z001', 'I'],
+      ['/sap/bc/adt/packages/z001', 'Z001', 'I']
+    ]);
+  });
+
+  function rootCompatibilityHarness() {
+    const classUrl = '/sap/bc/adt/oo/classes/zcl_hello';
+    const test = harness({ basisRelease: 751, initial: {
+      [classUrl]: { adtType: 'CLAS/OC', activated: true,
+        sources: { [`${classUrl}/source/main`]: clasOnlyZipEntries()[0].text } }
+    } });
+    const evidence = transportEvidenceFixture({ request: 'S4DK900109', task: 'S4DK900110',
+      objectName: 'ZCL_HELLO', objectType: 'CLAS', packageName: 'Z001' });
+    Object.assign(test.client, { runQuery: evidence.query });
+    test.client.transportInfo.mockRejectedValue(new Error('No URI-Mapping defined for URI'));
+    return { ...test, evidence, classUrl,
+      preview: () => test.workflow.preview({ packageName: 'Z001', transportRequest: 'S4DK900109',
+        zipBase64: base64Zip(clasOnlyZipEntries()) }) as Promise<any> };
+  }
+
+  it('keeps the 751 update URI-mapping fallback scoped to exact locked evidence through apply', async () => {
+    const test = rootCompatibilityHarness();
+    const preview = await test.preview();
+    expect(preview.plan.objects[0]).toMatchObject({ action: 'update', transportValidation: {
+      channel: 'CURRENT_USER_TASK', task: 'S4DK900110'
+    } });
+    await expect(test.workflow.applyConfirmed(preview.plan.importPlanId)).resolves.toMatchObject({ plan: {
+      status: 'APPLIED', objects: [expect.objectContaining({ transportValidation:
+        expect.objectContaining({ registrationReadback: 'CURRENT_USER_TASK_PROVEN' }) })]
+    } });
+    expect(test.client.transportInfo.mock.calls).toEqual([
+      [test.classUrl, 'Z001', 'I'], [test.classUrl, 'Z001', 'I']
+    ]);
+    expect(test.evidence.query.mock.calls.some(([sql]) => /FROM tadir/.test(sql))).toBe(true);
+    expect(test.evidence.query.mock.calls.some(([sql]) => /FROM e070/.test(sql))).toBe(true);
+    expect(test.evidence.query.mock.calls.some(([sql]) => /FROM e071/.test(sql))).toBe(true);
+    expect(test.client.createImportShell).not.toHaveBeenCalled();
+  });
+
+  it.each(['released', 'other-owner', 'wrong-parent', 'unlocked', 'deletion', 'other-task', 'wrong-package'])
+    ('rejects unsafe 751 update URI-mapping fallback evidence: %s', async change => {
+      const test = rootCompatibilityHarness();
+      if (change === 'released') test.evidence.header.TRSTATUS = 'R';
+      if (change === 'other-owner') test.evidence.task.AS4USER = 'OTHER';
+      if (change === 'wrong-parent') test.evidence.task.STRKORR = 'S4DK900999';
+      if (change === 'unlocked') test.evidence.registration.LOCKFLAG = '';
+      if (change === 'deletion') test.evidence.registration.OBJFUNC = 'D';
+      if (change === 'other-task') test.evidence.registration.TRKORR = 'S4DK900999';
+      if (change === 'wrong-package') test.evidence.directory.DEVCLASS = 'ZOTHER';
+      await expect(test.preview()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
+      expect(test.client.lock).not.toHaveBeenCalled();
+      expect(test.client.setObjectSource).not.toHaveBeenCalled();
+    });
+
+  it('rejects a changed fallback task before any 751 update write and keeps the root URI', async () => {
+    const test = rootCompatibilityHarness();
+    const preview = await test.preview();
+    test.evidence.task.TRKORR = 'S4DK900111';
+    test.evidence.registration.TRKORR = 'S4DK900111';
+    await expect(test.workflow.applyConfirmed(preview.plan.importPlanId)).rejects.toMatchObject({ code: 'STATE_DRIFT' });
+    expect(test.client.transportInfo.mock.calls.map(call => call[0])).toEqual([test.classUrl, test.classUrl]);
+    expect(test.client.lock).not.toHaveBeenCalled();
+    expect(test.client.setObjectSource).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    new Error('Unknown backend failure'),
+    Object.assign(new Error('not authorized'), { status: 403 }),
+    Object.assign(new Error('request timeout'), { code: 'ETIMEDOUT' }),
+    Object.assign(new Error('Not found'), { status: 404 })
+  ])('keeps unknown, authorization, timeout and ordinary 404 failures out of the 751 update fallback %#', async error => {
+    const test = rootCompatibilityHarness();
+    test.client.transportInfo.mockRejectedValue(error);
+    await expect(test.preview()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID', stage: 'CTS_PREFLIGHT' });
+    // The batch existence lookup precedes CTS. No compatibility evidence query may follow it.
+    expect(test.evidence.query.mock.calls.some(([sql]) => /FROM e070|FROM e071/.test(sql))).toBe(false);
+    expect(test.client.setObjectSource).not.toHaveBeenCalled();
+  });
+
+  it('rejects 751 creation on missing object-root mapping even with a valid task available', async () => {
+    const test = rootCompatibilityHarness();
+    delete test.objects[test.classUrl];
+    const query = test.evidence.query.getMockImplementation()!;
+    test.evidence.query.mockImplementation(async sql => /FROM tadir/.test(sql)
+      ? { values: [] } : query(sql));
+    await expect(test.preview()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID', details: {
+      compatibilityEvidence: { reason: 'NEW_OBJECT_PACKAGE_APPLICABILITY_REQUIRED' }
+    } });
+    expect(test.client.transportInfo).toHaveBeenCalledWith(test.classUrl, 'Z001', 'I');
+    expect(test.evidence.query.mock.calls.some(([sql]) => /FROM e070|FROM e071/.test(sql))).toBe(false);
+    expect(test.client.createImportShell).not.toHaveBeenCalled();
   });
 
   let tempDir: string;
@@ -562,7 +664,10 @@ describe('RepositoryObjectImportWorkflow', () => {
         sources: { [`${classUrl}/source/main`]: 'CLASS zcl_hello DEFINITION PUBLIC FINAL.\nENDCLASS.\nCLASS zcl_hello IMPLEMENTATION.\nENDCLASS.' }
       }
     } });
-    test.client.transportInfo.mockResolvedValue({ DEVCLASS: 'Z001', TRANSPORTS: [{ TRKORR: 'S4DK900109' }] } as never);
+    test.client.transportInfo.mockImplementation(async uri => importTransportInfo(uri));
+    if (test.objects['/sap/bc/adt/oo/classes/zcl_hello']) {
+      Object.assign(test.client, { runQuery: transportEvidenceFixture({ request: 'S4DK900109', task: 'S4DK900110', objectName: 'ZCL_HELLO', objectType: 'CLAS', packageName: 'Z001' }).query });
+    }
     const preview = await test.workflow.preview({
       packageName: 'Z001', transportRequest: 'S4DK900109', zipBase64: base64Zip(clasOnlyZipEntries())
     }) as any;
@@ -608,7 +713,10 @@ describe('RepositoryObjectImportWorkflow', () => {
       } });
       lastClient = test.client;
       Object.assign(test.client, { activateBatch });
-      test.client.transportInfo.mockResolvedValue({ DEVCLASS: 'Z001', TRANSPORTS: [{ TRKORR: 'S4DK900109' }] } as never);
+      test.client.transportInfo.mockImplementation(async uri => importTransportInfo(uri));
+      if (test.objects['/sap/bc/adt/oo/classes/zcl_hello']) {
+        Object.assign(test.client, { runQuery: transportEvidenceFixture({ request: 'S4DK900109', task: 'S4DK900110', objectName: 'ZCL_HELLO', objectType: 'CLAS', packageName: 'Z001' }).query });
+      }
       const preview = await test.workflow.preview({
         packageName: 'Z001', transportRequest: 'S4DK900109',
         zipBase64: base64Zip(clasOnlyZipEntries()), activationMode: 'batch'
@@ -854,7 +962,7 @@ describe('RepositoryObjectImportWorkflow', () => {
     if (stage === 'CTS_PREFLIGHT') (client.transportInfo as jest.Mock).mockRejectedValueOnce(backendError);
     if (stage === 'CTS_DETAILS') (client.transportDetails as jest.Mock).mockRejectedValueOnce(backendError);
     if (category === 'REQUEST_RELEASED') (client.transportDetails as jest.Mock).mockResolvedValueOnce({ 'tm:status': 'R' });
-    if (category === 'REQUEST_UNAVAILABLE') (client.transportInfo as jest.Mock).mockResolvedValueOnce({ TRANSPORTS: [] });
+    if (category === 'REQUEST_UNAVAILABLE') (client.transportInfo as jest.Mock).mockResolvedValueOnce({ ...importTransportInfo('/sap/bc/adt/programs/programs/zprog'), TRANSPORTS: [] });
     const error = await workflow.preview({
       packageName: 'Z001', transportRequest: 'S4DK900109', zipBase64: base64Zip(progOnlyZipEntries())
     }).catch(value => value);

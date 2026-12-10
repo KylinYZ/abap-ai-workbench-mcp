@@ -295,6 +295,35 @@ describe('existing-request compatibility evidence', () => {
       diagnostic: { category: 'UNCLASSIFIED_FAILURE', compatibilityFallback: 'UNPROVEN_FOR_THIS_WORKFLOW' }
     } });
   });
+
+  it.each([undefined, 752, 816])('does not activate import-root identity checks on BASIS %s', async basisRelease => {
+    const test = harness();
+    test.client.transportInfo.mockResolvedValue({ TRANSPORTS: [{ TRKORR: 'DEVK900001' }] });
+    test.client.transportDetails.mockResolvedValue({ 'tm:status': 'D' });
+    const rootTarget: ExistingTransportTarget = {
+      ...target, basisRelease, importObjectRoot: true,
+      checkUri: '/sap/bc/adt/programs/programs/ztest'
+    };
+    await expect(validateExistingTransportBatch(
+      test.client, [rootTarget], 'DEVK900001', 'DEVEL', () => undefined
+    )).resolves.toEqual([{ channel: 'ADT', transportRequest: 'DEVK900001' }]);
+    expect(test.client.transportInfo).toHaveBeenCalledWith('/sap/bc/adt/programs/programs/ztest', 'ZPKG', 'I');
+    expect(test.query).not.toHaveBeenCalled();
+  });
+
+  it('requires exact root identity only for confirmed 751 import roots', async () => {
+    const test = harness();
+    test.client.transportInfo.mockResolvedValue({ TRANSPORTS: [{ TRKORR: 'DEVK900001' }] });
+    const rootTarget: ExistingTransportTarget = {
+      ...target, basisRelease: 751, importObjectRoot: true
+    };
+    await expect(validateExistingTransportBatch(
+      test.client, [rootTarget], 'DEVK900001', 'DEVEL', () => undefined
+    )).rejects.toMatchObject({ code: 'TRANSPORT_INVALID', details: {
+      compatibilityEvidence: { reason: 'EXACT_IMPORT_OBJECT_AND_PACKAGE_REQUIRED' }
+    } });
+    expect(test.client.transportDetails).not.toHaveBeenCalled();
+  });
 });
 
 describe('7.51 existing program main-source locks', () => {
