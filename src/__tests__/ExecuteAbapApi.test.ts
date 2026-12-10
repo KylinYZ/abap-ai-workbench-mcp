@@ -153,6 +153,8 @@ describe('executeAbapViaUnitTest（单次执行核）', () => {
       }
     });
     expect(result.message).toContain(warning.title);
+    expect(result.failure?.code).toBe('RISK_LEVEL_BLOCKED');
+    expect(result.failure?.details?.join(' ')).toContain('cannot override');
     expect(result.rawAlerts).toEqual([warning]);
     expect(calls.filter(call => call === 'RUNUNIT')).toHaveLength(1);
     expect(calls.filter(call => call === 'DELETE')).toHaveLength(1);
@@ -164,6 +166,62 @@ describe('executeAbapViaUnitTest（单次执行核）', () => {
     expect(result.success).toBe(false);
     expect(result.failure).toMatchObject({ kind: 'notRun', title: expect.stringContaining('no test method') });
     expect(result.rawAlerts).toEqual([]);
+    expect(result.failure?.code).toBeUndefined();
+  });
+
+  it.each([
+    'The risk level of test class exceeds upper limit',
+    '测试类风险级别超过上限',
+    '测试类风险等级超出最高级别'
+  ])('labels an explicit SAP risk ceiling without retrying: %s', async title => {
+    const { http, calls } = makeHttp({ testClasses: [testClass([{
+      kind: UnitTestAlertKind.warning, severity: UnitTestSeverity.tolerable,
+      title, details: [], stack: []
+    }])] });
+    const result = await executeAbapViaUnitTest(http, 'lv_result = 1.', { riskLevel: 'critical' });
+    expect(result.failure).toMatchObject({ kind: 'notRun', code: 'RISK_LEVEL_BLOCKED' });
+    expect(calls.filter(call => call === 'RUNUNIT')).toHaveLength(1);
+  });
+
+  it.each(['\n', '\r\n', '\r'])('rejects a 256-character source line before creating a program (%j)', async newline => {
+    const { http, calls } = makeHttp();
+    const result = await executeAbapViaUnitTest(http, `lv_result = 1.${newline}${'中'.repeat(256)}`);
+    expect(result.failure).toMatchObject({ kind: 'sourceLineTooLong', title: expect.stringContaining('line 2') });
+    expect(result.message).toContain('255');
+    expect(result.message).not.toContain('中');
+    expect(calls).toEqual([]);
+    expect(result.programName).toBe('');
+  });
+
+  it('accepts a 255-character line unchanged', async () => {
+    const { http } = makeHttp();
+    const source = `"${'x'.repeat(254)}`;
+    http.updateSource = jest.fn(async () => {});
+    await executeAbapViaUnitTest(http, source);
+    expect(http.updateSource).toHaveBeenCalledWith(expect.any(String), expect.stringContaining(source), 'L1', '');
+  });
+
+  it.each(['Duration exceeds upper limit', 'Risk level configuration unavailable'])('does not infer risk blocking from an unrelated warning: %s', async title => {
+    const { http } = makeHttp({ testClasses: [testClass([{
+      kind: UnitTestAlertKind.warning, severity: UnitTestSeverity.tolerable,
+      title, details: [], stack: []
+    }])] });
+    const result = await executeAbapViaUnitTest(http, 'lv_result = 1.');
+    expect(result.failure?.kind).toBe('notRun');
+    expect(result.failure?.code).toBeUndefined();
+  });
+
+  it.each(['create', 'updateSource', 'activate'] as const)('gives safe ST22 guidance for RABAX during %s', async stage => {
+    const { http, calls } = makeHttp();
+    http[stage] = jest.fn().mockRejectedValue({ response: {
+      status: 500, body: '<html>RABAX_STATE SECRET https://private-host</html>'
+    } });
+    const result = await executeAbapViaUnitTest(http, 'lv_result = 1.');
+    expect(result.failure?.kind).toBe('runtimeDump');
+    expect(result.message).toContain('ST22');
+    expect(result.message).toContain('Do not replay');
+    expect(JSON.stringify(result)).not.toMatch(/SECRET|private-host|<html>/);
+    expect(calls).not.toContain('RUNUNIT');
   });
 
   it.each(['RETURN.', 'CHECK 1 = 2.', 'EXIT.'])('preserves early-exit semantics for a listed method using %s', async code => {

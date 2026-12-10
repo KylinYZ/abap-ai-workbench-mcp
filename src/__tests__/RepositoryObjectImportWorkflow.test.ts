@@ -65,6 +65,14 @@ function progOnlyZipEntries() {
   ];
 }
 
+/** 仅 CLAS 的样例包（751 激活语义隔离验证；testclasses 拆分不参与）。 */
+function clasOnlyZipEntries() {
+  return [
+    { path: 'zcl_hello.clas.abap', text: 'CLASS zcl_hello DEFINITION PUBLIC FINAL.\nENDCLASS.\nCLASS zcl_hello IMPLEMENTATION.\nENDCLASS.' },
+    { path: 'package.devc.xml', text: '<?xml version="1.0"?><DEVC/>' }
+  ];
+}
+
 function base64Zip(entries: ReadonlyArray<{ path: string; text: string }>): string {
   return writeZipStoredEntries(entries as Array<{ path: string; text: string }>).toString('base64');
 }
@@ -197,11 +205,15 @@ function clientHarness(initial: MockObjectMap = {}) {
 
 function lower(value: string): string { return value.toLowerCase(); }
 
-function harness(options?: { initial?: MockObjectMap; ttlMs?: number; now?: () => number }) {
+function harness(options?: { initial?: MockObjectMap; ttlMs?: number; now?: () => number; basisRelease?: number }) {
   const { client, raw, objects, injectWriteFailure, injectActivationFailure } = clientHarness(options?.initial ?? {});
   const audit = { append: jest.fn().mockResolvedValue(undefined) } as unknown as AuditSink & { append: jest.Mock };
   const workflow = new RepositoryObjectImportWorkflow(
-    { client, policy: policy(), audit, ...(options?.now ? { now: options.now } : {}) },
+    {
+      client, policy: policy(), audit,
+      ...(options?.now ? { now: options.now } : {}),
+      ...(options?.basisRelease !== undefined ? { resolveBasisRelease: async () => options.basisRelease } : {})
+    },
     options?.ttlMs ?? 15 * 60 * 1000
   );
   return { workflow, client: raw, objects, audit, injectWriteFailure, injectActivationFailure };
@@ -296,6 +308,50 @@ describe('RepositoryObjectImportWorkflow', () => {
     expect(error.message).toContain('SE09/SE10');
     expect(test.client.createImportShell).not.toHaveBeenCalled();
     expect(test.client.setObjectSource).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('checks a new 751 class through activation and frozen task readback (task matches=%s)', async matches => {
+    const test = harness({ basisRelease: 751 });
+    const request = 'S4DK900109';
+    const task = 'S4DK900110';
+    const classUrl = '/sap/bc/adt/oo/classes/zcl_hello';
+    const sourceUrl = `${classUrl}/source/main`;
+    test.client.transportInfo.mockResolvedValue({ DEVCLASS: 'Z001', TRANSPORTS: [{ TRKORR: request }] } as never);
+    const evidence = transportEvidenceFixture({ request, task, objectName: 'ZCL_HELLO', objectType: 'CLAS', packageName: 'Z001' });
+    evidence.header.AS4USER = 'DEVEL';
+    if (!matches) evidence.registration.TRKORR = 'S4DK900111';
+    const query = evidence.query.getMockImplementation()!;
+    evidence.query.mockImplementation(async sql => {
+      const result = await query(sql);
+      if (/\bFROM tadir\b/i.test(sql) && !(classUrl in test.objects)) return { ...result, values: [] };
+      if (/\bFROM e071\b/i.test(sql)) expect(test.objects[classUrl]?.sources[sourceUrl]).toBeTruthy();
+      return result;
+    });
+    Object.assign(test.client, { runQuery: evidence.query });
+
+    const preview = await test.workflow.preview({
+      packageName: 'Z001', transportRequest: request, zipBase64: base64Zip(clasOnlyZipEntries())
+    }) as any;
+    expect(preview.plan.objects[0]).toMatchObject({
+      action: 'create', transportValidation: { channel: 'CURRENT_USER_TASK', task, reason: 'NEW_OBJECT_CREATE' }
+    });
+    expect(test.client.createImportShell).not.toHaveBeenCalled();
+    expect(evidence.query.mock.calls.some(([sql]) => /\bFROM e071\b/i.test(sql))).toBe(false);
+
+    const apply = test.workflow.applyConfirmed(preview.plan.importPlanId);
+    if (matches) {
+      await expect(apply).resolves.toMatchObject({ plan: { status: 'APPLIED', objects: [
+        expect.objectContaining({ transportValidation: expect.objectContaining({ registrationReadback: 'CURRENT_USER_TASK_PROVEN' }) })
+      ] } });
+    } else {
+      await expect(apply).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME', details: { plan: {
+        status: 'OUTCOME_UNKNOWN', primaryError: { stage: 'transport-registration' }
+      } } });
+    }
+    expect(test.client.createImportShell).toHaveBeenCalledTimes(1);
+    expect(test.client.activate).toHaveBeenCalledWith(expect.objectContaining({ 'adtcore:uri': classUrl }), false);
+    expect(test.client.getObjectSource).toHaveBeenCalledWith(sourceUrl, { version: 'active' });
+    expect(evidence.query.mock.calls.some(([sql]) => /\bFROM e071\b/i.test(sql))).toBe(true);
   });
 
   it('validates every frozen batch item before writing when a later registration loses eligibility', async () => {
@@ -498,6 +554,71 @@ describe('RepositoryObjectImportWorkflow', () => {
     expect(objects['/sap/bc/adt/oo/classes/zcl_hello'].activated).toBe(true);
   });
 
+  it('uses real CLAS activation without preaudit and active readback only on 751', async () => {
+    const classUrl = '/sap/bc/adt/oo/classes/zcl_hello';
+    const test = harness({ basisRelease: 751, initial: {
+      [classUrl]: {
+        adtType: 'CLAS/OC', activated: true,
+        sources: { [`${classUrl}/source/main`]: 'CLASS zcl_hello DEFINITION PUBLIC FINAL.\nENDCLASS.\nCLASS zcl_hello IMPLEMENTATION.\nENDCLASS.' }
+      }
+    } });
+    test.client.transportInfo.mockResolvedValue({ DEVCLASS: 'Z001', TRANSPORTS: [{ TRKORR: 'S4DK900109' }] } as never);
+    const preview = await test.workflow.preview({
+      packageName: 'Z001', transportRequest: 'S4DK900109', zipBase64: base64Zip(clasOnlyZipEntries())
+    }) as any;
+    expect(preview.plan.objects[0]).toMatchObject({ objectType: 'CLAS', objectName: 'ZCL_HELLO', action: 'update' });
+    const result = await test.workflow.applyConfirmed(preview.plan.importPlanId) as any;
+    expect((test.client.activate as jest.Mock).mock.calls
+      .filter(call => call[0]['adtcore:type'] === 'CLAS/OC')
+      .every(call => call[1] === false)).toBe(true);
+    expect(test.client.getObjectSource).toHaveBeenCalledWith(
+      '/sap/bc/adt/oo/classes/zcl_hello/source/main', { version: 'active' });
+    expect(result.plan.outcomes).toContainEqual(expect.objectContaining({
+      objectType: 'CLAS', objectName: 'ZCL_HELLO', result: 'APPLIED'
+    }));
+    expect(test.client.createImportShell).not.toHaveBeenCalled();
+  });
+
+  it('keeps preaudit activation and working-area readback for releases without the 751 evidence', async () => {
+    const test = harness();
+    const preview = await test.workflow.preview({
+      packageName: 'Z001', transportRequest: 'S4DK900109', zipBase64: base64Zip(sampleZipEntries())
+    }) as any;
+    await test.workflow.applyConfirmed(preview.plan.importPlanId);
+    const classCall = (test.client.activate as jest.Mock).mock.calls
+      .find(call => call[0]['adtcore:type'] === 'CLAS/OC');
+    expect(classCall?.[1]).toBe(true);
+    expect(test.client.getObjectSource).toHaveBeenCalledWith(
+      '/sap/bc/adt/oo/classes/zcl_hello/source/main', { version: 'workingArea' });
+  });
+
+  it('passes one non-preaudit flag only when a 751 batch contains CLAS', async () => {
+    let lastClient: any;
+    const activateBatch = jest.fn(async (references: any[], preauditRequested: boolean) => {
+      for (const ref of references) await lastClient.activate({ 'adtcore:objectUrl': ref['adtcore:uri'], ...ref }, preauditRequested);
+      return { success: true, messages: [] };
+    });
+    for (const basisRelease of [751, undefined]) {
+      const classUrl = '/sap/bc/adt/oo/classes/zcl_hello';
+      const test = harness({ basisRelease, initial: {
+        [classUrl]: {
+          adtType: 'CLAS/OC', activated: true,
+          sources: { [`${classUrl}/source/main`]: 'CLASS zcl_hello DEFINITION PUBLIC FINAL.\nENDCLASS.\nCLASS zcl_hello IMPLEMENTATION.\nENDCLASS.' }
+        }
+      } });
+      lastClient = test.client;
+      Object.assign(test.client, { activateBatch });
+      test.client.transportInfo.mockResolvedValue({ DEVCLASS: 'Z001', TRANSPORTS: [{ TRKORR: 'S4DK900109' }] } as never);
+      const preview = await test.workflow.preview({
+        packageName: 'Z001', transportRequest: 'S4DK900109',
+        zipBase64: base64Zip(clasOnlyZipEntries()), activationMode: 'batch'
+      }) as any;
+      expect(preview.plan.objects[0]).toMatchObject({ objectType: 'CLAS', objectName: 'ZCL_HELLO', action: 'update' });
+      await test.workflow.applyConfirmed(preview.plan.importPlanId);
+      expect(activateBatch.mock.calls.at(-1)?.[1]).toBe(basisRelease === 751 ? false : true);
+    }
+  });
+
   it('deploys update objects without shell creation and baselines existing sources', async () => {
     const objectUrl = '/sap/bc/adt/programs/programs/zprog';
     const sourceUrl = `${objectUrl}/source/main`;
@@ -543,6 +664,23 @@ describe('RepositoryObjectImportWorkflow', () => {
     expect(activateBatch.mock.calls[0][0]).toHaveLength(2);
     expect(client.getObjectSource).toHaveBeenCalledWith('/sap/bc/adt/programs/programs/zprog/source/main', { version: 'workingArea' });
     expect(client.getObjectSource).toHaveBeenCalledWith('/sap/bc/adt/programs/programs/zsecond/source/main', { version: 'workingArea' });
+  });
+
+  it('reports structured batch activation errors while retaining unknown individual outcomes', async () => {
+    const { workflow, client } = harness();
+    const activateBatch = jest.fn().mockResolvedValue({
+      success: false, messages: [{ type: 'E', shortText: 'Invalid statement', objDescr: 'ZPROG', line: 3 }]
+    });
+    Object.assign(client, { activateBatch });
+    const zipBase64 = base64Zip([...progOnlyZipEntries(), { path: 'zsecond.prog.abap', text: 'REPORT zsecond.' }]);
+    const preview = await workflow.preview({ packageName: '$IMPORT', zipBase64, activationMode: 'batch' }) as any;
+    await expect(workflow.applyConfirmed(preview.plan.importPlanId)).rejects.toMatchObject({
+      code: 'ACTIVATION_FAILED', details: {
+        activation: { messages: [{ type: 'E', shortText: 'Invalid statement', objDescr: 'ZPROG', line: 3 }] },
+        plan: { status: 'OUTCOME_UNKNOWN', primaryError: { code: 'ACTIVATION_FAILED' } }
+      }
+    });
+    expect(activateBatch).toHaveBeenCalledTimes(1);
   });
 
   it('fails fast with STATE_DRIFT when an update target changed after preview (no write issued)', async () => {

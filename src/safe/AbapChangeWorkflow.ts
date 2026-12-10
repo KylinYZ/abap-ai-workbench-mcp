@@ -1,5 +1,5 @@
 import { performance } from 'perf_hooks';
-import type { SyntaxCheckResult } from '../adt/index.js';
+import type { InactiveObjectRecord, SyntaxCheckResult } from '../adt/index.js';
 import { sourceCache } from '../lib/sourceCache.js';
 import { readPair } from '../lib/readOperations.js';
 import { summarizeActivation } from './ActivationDiagnostics.js';
@@ -286,7 +286,11 @@ export class AbapChangeWorkflow {
       }
       await this.recordStage(plan, 'OBJECT_UNLOCKED', true);
 
-      await this.activateOrThrow(plan.object);
+      try {
+        await this.activateOrThrow(plan.object);
+      } finally {
+        await this.recordClassInactiveScope(plan, 'CLASS_INACTIVE_SCOPE');
+      }
       await this.recordStage(plan, 'OBJECT_ACTIVATED', true);
 
       const verifiedSource = await this.client.getObjectSource(plan.object.sourceUrl);
@@ -371,7 +375,11 @@ export class AbapChangeWorkflow {
           }
           await this.recordStage(plan, 'ROLLBACK_OBJECT_UNLOCKED', true, undefined, false);
 
-          await this.activateOrThrow(plan.object);
+          try {
+            await this.activateOrThrow(plan.object);
+          } finally {
+            await this.recordClassInactiveScope(plan, 'ROLLBACK_CLASS_INACTIVE_SCOPE');
+          }
           await this.recordStage(plan, 'ROLLBACK_OBJECT_ACTIVATED', true, undefined, false);
 
           const restoredSource = await this.client.getObjectSource(plan.object.sourceUrl);
@@ -483,11 +491,14 @@ export class AbapChangeWorkflow {
       const activationMainProgram = object.objectType === 'FUNCTION_MODULE'
         ? undefined
         : object.mainProgram;
+      // ED1/751 CLAS preaudit returns an inactive feed instead of activating source.
+      // Both the new source and rollback restoration pass through this method.
+      const preauditRequested = !(object.objectType === 'CLASS' && await this.releaseResolver?.() === 751);
       const activation = await this.client.activate(
         object.activationName,
         object.activationUrl,
         activationMainProgram,
-        true
+        preauditRequested
       );
       if (!activation.success) {
         const diagnostic = summarizeActivation(activation);
@@ -507,6 +518,43 @@ export class AbapChangeWorkflow {
         'activate',
         `Failed to activate ${object.objectName}: ${errorMessage(error)}`
       );
+    }
+  }
+
+  /** Diagnostic reads must never initiate rollback writes or replace an existing activation failure. */
+  private async recordClassInactiveScope(plan: ChangePlan, stage: string): Promise<void> {
+    if (plan.object.objectType !== 'CLASS') return;
+    try {
+      if (await this.releaseResolver?.() !== 751) return;
+      const reader = this.readClient as SafeAdtClient & {
+        inactiveObjects?: () => Promise<InactiveObjectRecord[]>;
+      };
+      if (!reader.inactiveObjects) {
+        await this.recordStage(plan, stage, false, 'Inactive scope could not be checked: feed reader unavailable.', false);
+        return;
+      }
+      const records = await reader.inactiveObjects();
+      if (!Array.isArray(records)) throw new Error('Invalid inactive feed');
+      const key = (value: unknown) => String(value ?? '').trim().toLowerCase();
+      const scope = new Set([key(plan.object.activationUrl)]);
+      const selected = new Set<InactiveObjectRecord>();
+      // Follow explicit parent edges only. Package siblings and name-prefix matches stay outside this class.
+      for (const uri of scope) {
+        for (const record of records) {
+          const object = record.object;
+          if (!object) continue;
+          const objectUri = key(object['adtcore:uri']);
+          if (objectUri === uri || key(object['adtcore:parentUri']) === uri) {
+            selected.add(record);
+            if (objectUri) scope.add(objectUri);
+          }
+        }
+      }
+      await this.recordStage(plan, stage, selected.size === 0,
+        selected.size === 0 ? 'Target class inactive scope is clear; active source is verified separately.'
+          : `Target class has ${selected.size} inactive reference(s). Inspect this class in ADT before further changes.`, false);
+    } catch {
+      await this.recordStage(plan, stage, false, 'Target class inactive scope could not be verified. Inspect this class in ADT.', false);
     }
   }
 

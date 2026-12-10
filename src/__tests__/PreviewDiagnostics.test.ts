@@ -18,6 +18,21 @@ describe('PreviewDiagnostics', () => {
     expect(backendDiagnostic(error).httpStatus).toBe(httpStatus);
   });
 
+  it.each([
+    ['400', 'Session timed out', 'SESSION_EXPIRED', 400],
+    ['403', 'Session has expired', 'SESSION_EXPIRED', 403],
+    ['403', 'User is not authorized', 'AUTHORIZATION_DENIED', 403],
+    ['400', 'No URI-Mapping defined for URI', 'URI_MAPPING_MISSING', 400]
+  ] as const)('separates explicit session expiry from ordinary %s failures (%#)', (_status, message, category, httpStatus) => {
+    const error = new AdtErrorException(Number(_status), {}, '', message);
+    expect(backendDiagnostic(error)).toMatchObject({ category, httpStatus });
+    const failure = previewDiagnosticError(error, 'CTS_PREFLIGHT', {
+      operation: 'CTS preflight', objectName: 'ZPKG', endpoint: '/sap/bc/adt/cts/transportchecks'
+    });
+    expect(failure.cause).toBe(category === 'SESSION_EXPIRED' ? error : undefined);
+    expect(failure.message).toContain(category);
+  });
+
   it('reads nested ADT transport errors and emits only bounded diagnostic fields', () => {
     const secret = 'Authorization: Bearer secret-token password=plain-secret C:\\private\\source.abap WRITE confidential_source.';
     const error = Object.assign(new Error(secret), {

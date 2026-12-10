@@ -784,21 +784,7 @@ function buildJobKeyBatches(
     return Array.from({ length: Math.ceil(jobs.length / JOB_KEY_BATCH_SIZE) }, (_, index) =>
       jobs.slice(index * JOB_KEY_BATCH_SIZE, index * JOB_KEY_BATCH_SIZE + JOB_KEY_BATCH_SIZE).map(jobKeyPredicate))
   }
-  const batches: string[][] = []
-  let batch: string[] = []
-  for (const job of jobs) {
-    const predicate = jobKeyPredicate(job)
-    if (!fitsLegacyJobQuery(renderSql([predicate]))) {
-      throw new Error(`listJobs: a single job key query exceeds the ${LEGACY_MAX_SQL_LENGTH}-character datapreview limit.`)
-    }
-    if (batch.length && !fitsLegacyJobQuery(renderSql([...batch, predicate]))) {
-      batches.push(batch)
-      batch = []
-    }
-    batch.push(predicate)
-  }
-  if (batch.length > 0) batches.push(batch)
-  return batches
+  return buildSqlValueBatches(jobs.map(jobKeyPredicate), renderSql, 'listJobs')
 }
 
 async function boundedJobSteps(
@@ -906,7 +892,7 @@ export async function listJobs(
   }
   if (input?.status !== undefined && String(input.status).trim() !== '') {
     // 状态码白名单：只接受已知字母（防注入且防脏码）
-    const codes = String(input.status).toUpperCase().split(/[\s,]+/).filter(code => code in JOB_STATUS_TEXT)
+    const codes = [...new Set(String(input.status).toUpperCase().split(/[\s,]+/).filter(code => code in JOB_STATUS_TEXT))]
     if (codes.length > 0) {
       terms.push(`status IN ( ${codes.map(code => `'${code}'`).join(', ')} )`)
     }

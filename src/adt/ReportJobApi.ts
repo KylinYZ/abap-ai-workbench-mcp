@@ -158,17 +158,21 @@ export async function submitReportJob(
     `lv_report = '${report.replace(/'/g, "''")}'.`,
     ...rsparamsLines,
     `lv_jobname = '${jobName}'.`,
+    'CLEAR: sy-msgid, sy-msgno, sy-msgv1, sy-msgv2, sy-msgv3, sy-msgv4.',
     "CALL FUNCTION 'JOB_OPEN' EXPORTING jobname = lv_jobname IMPORTING jobcount = lv_jobcount",
     "  EXCEPTIONS cant_create_job = 1 invalid_job_data = 2 jobname_missing = 3 OTHERS = 4.",
     'IF sy-subrc <> 0.',
-    `  lv_result = |JOB_OPEN_FAILED={ sy-subrc }|.`,
+    '  lv_result = |JOB_OPEN_FAILED={ sy-subrc }; sy-msgid={ sy-msgid }; sy-msgno={ sy-msgno }; | &&',
+    '    |sy-msgv1={ sy-msgv1 }; sy-msgv2={ sy-msgv2 }; sy-msgv3={ sy-msgv3 }; sy-msgv4={ sy-msgv4 }|.',
     'ELSE.',
     submitLine,
+    '  CLEAR: sy-msgid, sy-msgno, sy-msgv1, sy-msgv2, sy-msgv3, sy-msgv4.',
     "  CALL FUNCTION 'JOB_CLOSE' EXPORTING jobname = lv_jobname jobcount = lv_jobcount strtimmed = 'X'",
     "    EXCEPTIONS cant_start_immediately = 1 invalid_startdate = 2 jobname_missing = 3 job_close_failed = 4",
     '    lock_failed = 5 invalid_job_data = 6 OTHERS = 7.',
     '  IF sy-subrc <> 0.',
-    `    lv_result = |JOB_CLOSE_FAILED={ sy-subrc }|.`,
+    '    lv_result = |JOB_CLOSE_FAILED={ sy-subrc }; sy-msgid={ sy-msgid }; sy-msgno={ sy-msgno }; | &&',
+    '      |sy-msgv1={ sy-msgv1 }; sy-msgv2={ sy-msgv2 }; sy-msgv3={ sy-msgv3 }; sy-msgv4={ sy-msgv4 }|.',
     '  ELSE.',
     `    lv_result = |JOB={ lv_jobname }/{ lv_jobcount }|.`,
     '  ENDIF.',
@@ -180,7 +184,7 @@ export async function submitReportJob(
   const outputText = execution.output.join(' ')
   const apiFailure = execution.output.find(o => /^(JOB_OPEN|JOB_CLOSE)_FAILED=/.test(o))
   if (apiFailure) {
-    throw new Error(`${capability}: job API failed: ${apiFailure.slice(0, 120)}`)
+    throw new Error(`${capability}: job API failed: ${apiFailure.slice(0, 512)}`)
   }
   const jobLine = execution.output.find(o => /^JOB=/.test(o))
   if (!execution.success || !jobLine) {

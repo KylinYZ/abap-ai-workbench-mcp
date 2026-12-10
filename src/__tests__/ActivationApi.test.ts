@@ -82,9 +82,16 @@ describe('inactiveObjects XML parsing (synthetic offline evidence)', () => {
   );
 
   it.each([
-    '<ioc:object/>',
     '<ioc:object/><ioc:transport/>',
-    '<ioc:object xmlns:ioc="http://www.sap.com/adt/activation/inactiveobjects"/><ioc:transport/>',
+    '<ioc:object xmlns:ioc="http://www.sap.com/adt/activation/inactiveobjects"/><ioc:transport/>'
+  ])('skips an item with two empty placeholders and preserves the other records (%#)', async placeholder => {
+    const xml = syntheticInactiveObjectsXml.replace('<ioc:entry>', `<ioc:entry>${placeholder}</ioc:entry><ioc:entry>`);
+    await expect(parseFeed(xml)).resolves.toEqual(await parseFeed(syntheticInactiveObjectsXml));
+  });
+
+  it.each([
+    '<ioc:object/>',
+    '<ioc:object/><ioc:transport/>unexpected text',
     '<ioc:object ioc:user="DEVUSER"/><ioc:transport/>',
     '<ioc:object><ioc:ref/></ioc:object><ioc:transport/>',
     '<ioc:object/><ioc:object/><ioc:transport/>'
@@ -143,6 +150,38 @@ describe('inactiveObjects XML parsing (synthetic offline evidence)', () => {
     expect(records).toHaveLength(8);
     expect(records.filter(record => record.object?.['adtcore:name'] === 'ZPROG_OK')).toHaveLength(1);
     expect(records.filter(record => record.object?.['adtcore:name'] === 'LZFG_ROOTTOP')).toHaveLength(1);
+  });
+
+  it('parses the observed ED1 7.51 class feed with empty owners, placeholders, and linked tasks', async () => {
+    const requestUri = '/sap/bc/adt/vit/wb/object_type/%20%20%20%20rq/object_name/ED1K925379';
+    const taskUri = '/sap/bc/adt/vit/wb/object_type/%20%20%20%20rq/object_name/ED1K925380';
+    const rootUri = '/sap/bc/adt/oo/classes/zed1v02d';
+    const ref = (uri: string, type: string, parentUri?: string) => `<ioc:ref adtcore:uri="${uri}" adtcore:type="${type}" adtcore:name="ZED1V02D"`
+      + (parentUri ? ` adtcore:parentUri="${parentUri}"` : '') + ' adtcore:packageName="Z001" xmlns:adtcore="http://www.sap.com/adt/core"/>';
+    const object = (uri: string, type: string, parentUri?: string) =>
+      `<ioc:object ioc:user="" ioc:deleted="false">${ref(uri, type, parentUri)}</ioc:object>`;
+    const taskTransport = `<ioc:transport ioc:user="DFD6397" ioc:linked="true"><ioc:ref adtcore:uri="${taskUri}" adtcore:type="/RQ" adtcore:name="ED1K925380" adtcore:parentUri="${requestUri}" adtcore:description="MCP DDIC handler ZCL_MCP_DDIC_HANDLER" xmlns:adtcore="http://www.sap.com/adt/core"/></ioc:transport>`;
+    const requestTransport = `<ioc:transport ioc:user="DFD6397" ioc:linked="false"><ioc:ref adtcore:uri="${requestUri}" adtcore:type="/RQ" adtcore:name="ED1K925379" adtcore:description="MCP DDIC handler ZCL_MCP_DDIC_HANDLER" xmlns:adtcore="http://www.sap.com/adt/core"/></ioc:transport>`;
+    const member = (type: string, uri: string) => `<ioc:entry>${object(uri, type, rootUri)}${taskTransport}</ioc:entry>`;
+    const xml = `<?xml version="1.0" encoding="utf-8"?><ioc:inactiveObjects xmlns:ioc="http://www.sap.com/abapxml/inactiveCtsObjects">`
+      + `<ioc:entry><ioc:object/>${requestTransport}</ioc:entry>`
+      + `<ioc:entry>${object(rootUri, 'CLAS/OC')}<ioc:transport/></ioc:entry>`
+      + member('CLAS/OCN/definitions', `${rootUri}/includes/definitions`)
+      + member('CLAS/OCN/implementations', `${rootUri}/includes/implementations`)
+      + member('CLAS/OCN/macros', `${rootUri}/includes/macros`)
+      + member('CLAS/OCN/testclasses', `${rootUri}/includes/testclasses`)
+      + member('CLAS/OSI', `${rootUri}/source/main#type=CLAS%2FOSI;name=ZED1V02D`)
+      + member('CLAS/OSO', `${rootUri}/source/main#type=CLAS%2FOSO;name=ZED1V02D`)
+      + member('CLAS/OSU', `${rootUri}/source/main#type=CLAS%2FOSU;name=ZED1V02D`)
+      + '</ioc:inactiveObjects>';
+
+    const records = await parseFeed(xml);
+    expect(records).toHaveLength(9);
+    expect(records[0]).toMatchObject({ object: undefined, transport: { user: 'DFD6397' } });
+    expect(records[0].transport).not.toHaveProperty('linked');
+    expect(records[1]).toMatchObject({ object: { user: '', 'adtcore:type': 'CLAS/OC' }, transport: undefined });
+    expect(records[2].transport).toMatchObject({ user: 'DFD6397', linked: true, 'adtcore:type': '/RQ' });
+    expect(records.filter(record => record.object?.['adtcore:parentUri'] === rootUri)).toHaveLength(7);
   });
 
   it('takes ownership only from the object wrapper and never from its ref or transport', async () => {

@@ -1,7 +1,10 @@
 import { AdtErrorException } from '../adt/index.js';
 import { DebugListenerRequestError } from '../adt/index.js';
+import { fromError } from '../adt/AdtException.js';
+import { HttpClientException } from '../adt/AdtHTTP.js';
 import { SessionSupervisor } from '../lib/SessionSupervisor.js';
 import { SafeAbapError } from '../safe/errors.js';
+import { previewDiagnosticError } from '../safe/PreviewDiagnostics.js';
 import type { ADTClient } from '../adt/index.js';
 import { ToolExecutionGate } from '../lib/ToolExecutionGate.js';
 
@@ -14,6 +17,15 @@ function fakeClient(reconnect: jest.Mock, loggedin = true): ADTClient {
 }
 
 describe('SessionSupervisor', () => {
+  function setup(enabled = true) {
+    const reconnect = jest.fn().mockResolvedValue(undefined);
+    const canRecover = jest.fn(() => true);
+    const supervisor = new SessionSupervisor(fakeClient(reconnect), {
+      enabled, writeSessionRecovery: { canRecover }
+    });
+    return { supervisor, reconnect, canRecover };
+  }
+
   test('reconnects once and replays a read operation once', async () => {
     const reconnect = jest.fn().mockResolvedValue(undefined);
     const supervisor = new SessionSupervisor(fakeClient(reconnect));
@@ -131,6 +143,144 @@ describe('SessionSupervisor', () => {
     expect(supervisor.snapshot().state).toBe('explicitly-logged-out');
   });
 
+  test('replays a read-only tool SafeAbapError wrapping explicit ADT expiry once', async () => {
+    const reconnect = jest.fn().mockResolvedValue(undefined);
+    const supervisor = new SessionSupervisor(fakeClient(reconnect));
+    const adtError = expired(400);
+    let attempts = 0;
+    await expect(supervisor.execute('searchObject', async () => {
+      attempts += 1;
+      if (attempts === 1) throw new SafeAbapError('VALIDATION_FAILED', 'CTS_PREFLIGHT', 'preview failed', {
+        diagnostic: { category: 'SESSION_EXPIRED', httpStatus: 403 }
+      });
+      return { ok: true };
+    })).rejects.toThrow(SafeAbapError);
+
+    expect(attempts).toBe(1);
+    expect(reconnect).not.toHaveBeenCalled();
+
+    const wrapped = new SafeAbapError('VALIDATION_FAILED', 'CTS_PREFLIGHT', 'preview failed');
+    Object.defineProperty(wrapped, 'cause', { value: adtError });
+    attempts = 0;
+    await expect(supervisor.execute('searchObject', async () => {
+      attempts += 1;
+      if (attempts === 1) throw wrapped;
+      return { ok: true };
+    })).resolves.toEqual({ ok: true });
+    expect(attempts).toBe(2);
+    expect(reconnect).toHaveBeenCalledTimes(1);
+  });
+
+  test('passes through a write SafeAbapError wrapping explicit ADT expiry', async () => {
+    const reconnect = jest.fn().mockResolvedValue(undefined);
+    const supervisor = new SessionSupervisor(fakeClient(reconnect));
+    const adtError = expired(400);
+    const wrapped = new SafeAbapError('REMOTE_WRITE_FAILED', 'apply', 'operation failed');
+    Object.defineProperty(wrapped, 'cause', { value: adtError });
+    let attempts = 0;
+    await expect(supervisor.execute('setObjectSource', async () => {
+      attempts += 1;
+      throw wrapped;
+    })).rejects.toMatchObject<Partial<SafeAbapError>>({ code: 'REMOTE_WRITE_FAILED' });
+    expect(attempts).toBe(1);
+    expect(reconnect).not.toHaveBeenCalled();
+  });
+
+  test('captures an explicit write expiry without wrapping the original error', async () => {
+    const { supervisor, reconnect, canRecover } = setup();
+    const error = expired(400);
+    await expect(supervisor.observeRequest(async () => { throw error; })).rejects.toBe(error);
+    expect(supervisor.snapshot()).toMatchObject({ state: 'degraded', writeRecoveryPending: true });
+    expect(reconnect).not.toHaveBeenCalled();
+
+    await expect(supervisor.recoverWriteSessionIfNeeded()).resolves.toBe(false);
+    expect(supervisor.writeRecoveryPending).toBe(true);
+
+    canRecover.mockReturnValue(false);
+    await expect(supervisor.recoverWriteSessionIfNeeded(true)).resolves.toBe(false);
+    expect(supervisor.snapshot().writeRecoveryPending).toBe(true);
+
+    canRecover.mockReturnValue(true);
+    await expect(supervisor.recoverWriteSessionIfNeeded(true)).resolves.toBe(true);
+    expect(reconnect).toHaveBeenCalledTimes(1);
+    expect(supervisor.snapshot()).toMatchObject({ generation: 1, writeRecoveryPending: false });
+  });
+
+  test('does not treat an ordinary 403 as write-session expiry', async () => {
+    const { supervisor, reconnect } = setup();
+    const error = fromError(new HttpClientException('Request failed with status code 403', undefined, 403,
+      undefined, { url: '/sap/bc/adt/repository/objects' },
+      { status: 403, statusText: 'Forbidden', headers: {}, body: 'Authorization denied' }));
+    await expect(supervisor.observeRequest(async () => { throw error; })).rejects.toBe(error);
+    expect(supervisor.snapshot()).toMatchObject({ state: 'disconnected', writeRecoveryPending: false });
+    expect(reconnect).not.toHaveBeenCalled();
+  });
+
+  test('ignores a late observed failure after another operation rotates the session', async () => {
+    const { supervisor, reconnect } = setup();
+    let reject!: (error: unknown) => void;
+    const lateFailure = supervisor.observeRequest(() => new Promise<never>((_resolve, failure) => { reject = failure; }));
+    await supervisor.execute('searchObject', jest.fn()
+      .mockRejectedValueOnce(expired(401))
+      .mockResolvedValue('read-after-recovery'));
+    expect(supervisor.snapshot().generation).toBe(1);
+
+    reject(expired(400));
+    await expect(lateFailure).rejects.toMatchObject({ message: 'Session timed out' });
+    expect(supervisor.snapshot()).toMatchObject({ generation: 1, writeRecoveryPending: false });
+    expect(reconnect).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    'previewAbapChange', 'previewRepositoryObjectImport', 'previewAbapObjectCreation',
+    'previewRepositoryObjectCreation'
+  ] as const)('recovers inside %s before its dispatch', async toolName => {
+    const { supervisor, reconnect } = setup();
+    supervisor.recordNonReplayableFailure(expired(400));
+    await expect(supervisor.recoverWriteSessionIfNeeded(true)).resolves.toBe(true);
+    const dispatch = jest.fn(async () => {
+      expect(supervisor.snapshot()).toMatchObject({ generation: 1, writeRecoveryPending: false });
+      return 'preflight';
+    });
+    await expect(supervisor.execute(toolName, dispatch)).resolves.toBe('preflight');
+    expect(reconnect).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  test('recovery evidence cannot be consumed by a rotated write session', async () => {
+    const { supervisor, reconnect } = setup();
+    supervisor.recordNonReplayableFailure(expired(400));
+    await supervisor.execute('searchObject', jest.fn()
+      .mockRejectedValueOnce(expired(401))
+      .mockResolvedValue('rotated'));
+    await expect(supervisor.recoverWriteSessionIfNeeded(true)).resolves.toBe(false);
+    expect(reconnect).toHaveBeenCalledTimes(1);
+    expect(supervisor.snapshot()).toMatchObject({ generation: 1, writeRecoveryPending: false });
+  });
+
+  test.each([
+    ['Forbidden', '<html>Session has expired</html>', true],
+    ['Session expired', 'Access denied', true],
+    ['Forbidden', '', false]
+  ] as const)('handles a non-ADT 403 from previewAbapChange (%#)', async (statusText, body, recover) => {
+    const reconnect = jest.fn().mockResolvedValue(undefined);
+    const supervisor = new SessionSupervisor(fakeClient(reconnect));
+    const url = '/sap/bc/adt/cts/transportchecks';
+    const error = fromError(new HttpClientException('Request failed with status code 403', undefined, 403,
+      undefined, { url }, { status: 403, statusText, headers: {}, body }));
+    const failure = previewDiagnosticError(error, 'CTS_PREFLIGHT', { operation: 'CTS preflight', endpoint: url });
+    const operation = jest.fn().mockRejectedValueOnce(failure).mockResolvedValue({ planId: 'fresh-plan' });
+    const result = supervisor.execute('previewAbapChange', operation);
+
+    if (recover) {
+      await expect(result).resolves.toEqual({ planId: 'fresh-plan' });
+    } else {
+      await expect(result).rejects.toThrow('AUTHORIZATION_DENIED');
+    }
+    expect(reconnect).toHaveBeenCalledTimes(recover ? 1 : 0);
+    expect(operation).toHaveBeenCalledTimes(recover ? 2 : 1);
+  });
+
   test('records keepalive degradation without exposing raw errors', () => {
     const supervisor = new SessionSupervisor(fakeClient(jest.fn()));
     supervisor.handleEvent({ type: 'keepalive-failure', status: 400, errorType: 'session-expired' });
@@ -141,7 +291,7 @@ describe('SessionSupervisor', () => {
     const reconnect = jest.fn().mockResolvedValue(undefined);
     const supervisor = new SessionSupervisor(fakeClient(reconnect));
     expect(supervisor.recordNonReplayableFailure(expired(400))).toBe(false);
-    await expect(supervisor.recoverWriteSessionIfNeeded()).resolves.toBe(false);
+    await expect(supervisor.recoverWriteSessionIfNeeded(true)).resolves.toBe(false);
     const error = expired(400);
     await expect(supervisor.execute('setObjectSource', async () => { throw error; }))
       .rejects.toMatchObject({ code: 'REMOTE_RESULT_UNKNOWN' });
@@ -169,15 +319,6 @@ describe('SessionSupervisor', () => {
   });
 
   describe('opt-in creation write-session recovery', () => {
-    function setup(enabled = true) {
-      const reconnect = jest.fn().mockResolvedValue(undefined);
-      const canRecover = jest.fn(() => true);
-      const supervisor = new SessionSupervisor(fakeClient(reconnect), {
-        enabled, writeSessionRecovery: { canRecover }
-      });
-      return { supervisor, reconnect, canRecover };
-    }
-
     test('requires explicit ADT expiry evidence and does not retain raw response text', async () => {
       const { supervisor, reconnect } = setup();
       const ordinary = AdtErrorException.create(400, {}, '', 'Syntax error in source');
@@ -185,7 +326,7 @@ describe('SessionSupervisor', () => {
       expect(supervisor.recordNonReplayableFailure(new Error('Session timed out'))).toBe(false);
       expect(supervisor.recordNonReplayableFailure(new SafeAbapError('REMOTE_WRITE_FAILED', 'apply', 'Session timed out'))).toBe(false);
       expect(supervisor.recordNonReplayableFailure({ status: 400, message: 'Bad Request' })).toBe(false);
-      await expect(supervisor.recoverWriteSessionIfNeeded()).resolves.toBe(false);
+      await expect(supervisor.recoverWriteSessionIfNeeded(true)).resolves.toBe(false);
       expect(supervisor.recordNonReplayableFailure(AdtErrorException.create(400, {}, '',
         'Session timed out sensitive-response-value'))).toBe(true);
       expect(supervisor.snapshot()).toMatchObject({ state: 'degraded', writeRecoveryPending: true });
@@ -197,7 +338,7 @@ describe('SessionSupervisor', () => {
       const { supervisor, reconnect } = setup();
       const operation = jest.fn(async () => {
         supervisor.recordNonReplayableFailure(expired(400));
-        await expect(supervisor.recoverWriteSessionIfNeeded()).resolves.toBe(false);
+        await expect(supervisor.recoverWriteSessionIfNeeded(true)).resolves.toBe(false);
         throw expired(400);
       });
       await expect(supervisor.execute('applyRepositoryObjectCreation', operation))
@@ -230,14 +371,14 @@ describe('SessionSupervisor', () => {
       fail();
       await failedApply;
       const preview = gate.run(() => supervisor.execute(toolName, async () => {
-        await expect(supervisor.recoverWriteSessionIfNeeded()).resolves.toBe(true);
+        await expect(supervisor.recoverWriteSessionIfNeeded(true)).resolves.toBe(true);
         stages.push('preview');
         return 'prepared';
       }));
       await expect(preview).resolves.toBe('prepared');
       expect(stages).toEqual(['cleanup', 'reconnect', 'preview']);
       expect(reconnect).toHaveBeenCalledTimes(1);
-      await expect(supervisor.recoverWriteSessionIfNeeded()).resolves.toBe(false);
+      await expect(supervisor.recoverWriteSessionIfNeeded(true)).resolves.toBe(false);
       expect(supervisor.snapshot()).toMatchObject({ generation: 1, writeRecoveryPending: false });
     });
 
@@ -246,18 +387,18 @@ describe('SessionSupervisor', () => {
       supervisor.recordNonReplayableFailure(expired());
       let finish!: () => void;
       const active = supervisor.execute('lock', () => new Promise<void>(resolve => { finish = resolve; }));
-      await expect(supervisor.recoverWriteSessionIfNeeded()).resolves.toBe(false);
+      await expect(supervisor.recoverWriteSessionIfNeeded(true)).resolves.toBe(false);
       await supervisor.execute('previewRepositoryObjectCreation', async () => {
-        await expect(supervisor.recoverWriteSessionIfNeeded()).resolves.toBe(false);
+        await expect(supervisor.recoverWriteSessionIfNeeded(true)).resolves.toBe(false);
       });
       finish();
       await active;
       canRecover.mockReturnValue(false);
-      await expect(supervisor.recoverWriteSessionIfNeeded()).resolves.toBe(false);
+      await expect(supervisor.recoverWriteSessionIfNeeded(true)).resolves.toBe(false);
       expect(supervisor.snapshot().writeRecoveryPending).toBe(true);
       expect(reconnect).not.toHaveBeenCalled();
       canRecover.mockReturnValue(true);
-      await expect(supervisor.recoverWriteSessionIfNeeded()).resolves.toBe(true);
+      await expect(supervisor.recoverWriteSessionIfNeeded(true)).resolves.toBe(true);
     });
 
     test('coalesces recovery and holds incoming operations until reconnect settles', async () => {
@@ -265,8 +406,8 @@ describe('SessionSupervisor', () => {
       supervisor.recordNonReplayableFailure(expired());
       let release!: () => void;
       reconnect.mockImplementation(() => new Promise<void>(resolve => { release = resolve; }));
-      const recovery = supervisor.recoverWriteSessionIfNeeded();
-      await expect(supervisor.recoverWriteSessionIfNeeded()).resolves.toBe(false);
+      const recovery = supervisor.recoverWriteSessionIfNeeded(true);
+      await expect(supervisor.recoverWriteSessionIfNeeded(true)).resolves.toBe(false);
       const operation = jest.fn().mockResolvedValue('next');
       const incoming = supervisor.execute('createObject', operation);
       expect(operation).not.toHaveBeenCalled();
@@ -281,13 +422,13 @@ describe('SessionSupervisor', () => {
       const { supervisor, reconnect } = setup();
       supervisor.recordNonReplayableFailure(expired());
       reconnect.mockRejectedValue(expired(400));
-      const preview = jest.fn(async () => { await supervisor.recoverWriteSessionIfNeeded(); });
+      const preview = jest.fn(async () => { await supervisor.recoverWriteSessionIfNeeded(true); });
       await expect(supervisor.execute('previewRepositoryObjectCreation', preview))
         .rejects.toMatchObject({ code: 'REMOTE_RESULT_UNKNOWN', stage: 'session' });
       expect(preview).toHaveBeenCalledTimes(1);
       expect(reconnect).toHaveBeenCalledTimes(1);
       expect(supervisor.snapshot().writeRecoveryPending).toBe(false);
-      await expect(supervisor.recoverWriteSessionIfNeeded()).resolves.toBe(false);
+      await expect(supervisor.recoverWriteSessionIfNeeded(true)).resolves.toBe(false);
     });
 
     test.each(['login', 'logout', 'drop-session', 'reconnect'])('clears evidence on %s', async event => {
@@ -297,9 +438,9 @@ describe('SessionSupervisor', () => {
       else supervisor.handleEvent({ type: event as 'logout' | 'drop-session' | 'reconnect' });
       expect(supervisor.snapshot().writeRecoveryPending).toBe(false);
       if (event === 'logout') {
-        await expect(supervisor.recoverWriteSessionIfNeeded()).rejects.toMatchObject({ code: 'SESSION_EXPLICITLY_LOGGED_OUT' });
+        await expect(supervisor.recoverWriteSessionIfNeeded(true)).rejects.toMatchObject({ code: 'SESSION_EXPLICITLY_LOGGED_OUT' });
         expect(supervisor.recordNonReplayableFailure(expired())).toBe(false);
-      } else await expect(supervisor.recoverWriteSessionIfNeeded()).resolves.toBe(false);
+      } else await expect(supervisor.recoverWriteSessionIfNeeded(true)).resolves.toBe(false);
       expect(reconnect).not.toHaveBeenCalled();
     });
 
@@ -308,7 +449,7 @@ describe('SessionSupervisor', () => {
       supervisor.recordNonReplayableFailure(expired());
       let release!: () => void;
       reconnect.mockImplementation(() => new Promise<void>(resolve => { release = resolve; }));
-      const recovery = supervisor.recoverWriteSessionIfNeeded();
+      const recovery = supervisor.recoverWriteSessionIfNeeded(true);
       const rejectedRecovery = expect(recovery).rejects.toMatchObject({ code: 'SESSION_EXPLICITLY_LOGGED_OUT' });
       const operation = jest.fn().mockResolvedValue('next');
       const incoming = supervisor.execute('createObject', operation);
@@ -324,7 +465,7 @@ describe('SessionSupervisor', () => {
     test('honors disabled recovery', async () => {
       const { supervisor, reconnect } = setup(false);
       expect(supervisor.recordNonReplayableFailure(expired())).toBe(false);
-      await expect(supervisor.recoverWriteSessionIfNeeded()).resolves.toBe(false);
+      await expect(supervisor.recoverWriteSessionIfNeeded(true)).resolves.toBe(false);
       expect(reconnect).not.toHaveBeenCalled();
     });
 
@@ -332,7 +473,7 @@ describe('SessionSupervisor', () => {
       const { supervisor, reconnect } = setup();
       supervisor.recordNonReplayableFailure(expired());
       await supervisor.execute('sap', () => supervisor.execute('previewRepositoryObjectCreation', async () => {
-        await expect(supervisor.recoverWriteSessionIfNeeded()).resolves.toBe(true);
+        await expect(supervisor.recoverWriteSessionIfNeeded(true)).resolves.toBe(true);
       }));
       expect(reconnect).toHaveBeenCalledTimes(1);
     });

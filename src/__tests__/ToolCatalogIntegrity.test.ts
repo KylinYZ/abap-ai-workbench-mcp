@@ -777,6 +777,85 @@ describe('tool catalog integrity and raw advanced role policy', () => {
     } finally { await server.close(); }
   });
 
+  it.each([
+    ['DEV', '751', true], ['DEV', '757', false], ['DEV', '', false], ['QAS', '751', false]
+  ])('routes pending preflights only in the applicable scope (%s/%s)', async (role, release, applicable) => {
+    const server = configureServer(role, 'development-workbench', {
+      SAP_MCP_STATELESS_READS: 'true', SAP_MCP_BASIS_RELEASE: release, SAP_MCP_SESSION_RECOVERY: 'true'
+    }) as any;
+    server.basisReleaseProbeResult = undefined;
+    try {
+      for (const name of ['previewAbapChange', 'previewRepositoryObjectImport']) {
+        expect(server.gateSelector(name)).toBe(server.readExecutionGate);
+      }
+      expect(server.sessionSupervisor.recordNonReplayableFailure(
+        AdtErrorException.create(400, {}, '', 'Session timed out'))).toBe(applicable);
+      for (const name of ['previewAbapChange', 'previewRepositoryObjectImport']) {
+        expect(server.gateSelector(name)).toBe(applicable ? server.executionGate : server.readExecutionGate);
+      }
+      server.sessionSupervisor.handleEvent({ type: 'drop-session' });
+      expect(server.gateSelector('previewAbapChange')).toBe(server.readExecutionGate);
+    } finally { await server.close(); }
+  });
+
+  it.each(['previewAbapChange', 'previewRepositoryObjectImport'])(
+    'reroutes a queued %s after pending appears and retains read supervision', async name => {
+    const server = configureServer('DEV', 'development-workbench', {
+      SAP_MCP_STATELESS_READS: 'true', SAP_MCP_BASIS_RELEASE: '751',
+      SAP_MCP_MAX_READ_CONCURRENT_TOOLS: '1', SAP_MCP_SESSION_RECOVERY: 'true'
+    }) as any;
+    const stages: string[] = [];
+    const reconnect = jest.spyOn(server.adtClient, 'reconnect').mockImplementation(async () => { stages.push('reconnect'); });
+    const writeRun = jest.spyOn(server.executionGate, 'run');
+    const readExecute = jest.spyOn(server.readSessionSupervisor, 'execute');
+    const dispatch = jest.fn(async () => { stages.push('dispatch'); return 'prepared'; });
+    let releaseRead!: () => void;
+    let releaseWrite!: () => void;
+    const occupiedRead = server.readExecutionGate.run(() => new Promise<void>(resolve => { releaseRead = resolve; }));
+    const occupiedWrite = server.executionGate.run(() => new Promise<void>(resolve => { releaseWrite = resolve; }));
+    try {
+      const preview = server.runSupervisedTool(name, dispatch);
+      server.sessionSupervisor.recordNonReplayableFailure(AdtErrorException.create(400, {}, '', 'Session timed out'));
+      releaseRead();
+      await occupiedRead;
+      // The queued preview releases its read slot before waiting for the write slot.
+      await server.readExecutionGate.run(async () => { stages.push('read-slot-free'); });
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(reconnect).not.toHaveBeenCalled();
+      releaseWrite();
+      await occupiedWrite;
+      await expect(preview).resolves.toBe('prepared');
+      expect(stages).toEqual(['read-slot-free', 'reconnect', 'dispatch']);
+      expect(writeRun).toHaveBeenCalledTimes(2);
+      expect(reconnect).toHaveBeenCalledTimes(1);
+      expect(readExecute).toHaveBeenCalledWith(name, dispatch);
+      expect(server.gateSelector(name)).toBe(server.readExecutionGate);
+    } finally { releaseRead(); releaseWrite(); await server.close(); }
+  });
+
+  it('does not recover through a read slot and rechecks cleared pending before dispatch', async () => {
+    const server = configureServer('DEV', 'development-workbench', {
+      SAP_MCP_STATELESS_READS: 'true', SAP_MCP_BASIS_RELEASE: '751', SAP_MCP_SESSION_RECOVERY: 'true'
+    }) as any;
+    const reconnect = jest.spyOn(server.adtClient, 'reconnect').mockResolvedValue(undefined);
+    const dispatch = jest.fn().mockResolvedValue('prepared');
+    let release!: () => void;
+    const occupied = server.executionGate.run(() => new Promise<void>(resolve => { release = resolve; }));
+    try {
+      server.sessionSupervisor.recordNonReplayableFailure(AdtErrorException.create(400, {}, '', 'Session timed out'));
+      await server.superviseTool('previewAbapChange', dispatch, server.readExecutionGate);
+      expect(reconnect).not.toHaveBeenCalled();
+      expect(server.sessionSupervisor.writeRecoveryPending).toBe(true);
+      const preview = server.runSupervisedTool('previewAbapChange', dispatch);
+      server.sessionSupervisor.handleEvent({ type: 'drop-session' });
+      release();
+      await occupied;
+      await expect(preview).resolves.toBe('prepared');
+      expect(reconnect).not.toHaveBeenCalled();
+      expect(dispatch).toHaveBeenCalledTimes(2);
+    } finally { release(); await server.close(); }
+  });
+
   it.each([true, false])('hands off release polling to the appropriate domain (stateless=%s)', async stateless => {
     const server = configureServer('DEV', 'development-workbench', { SAP_MCP_STATELESS_READS: String(stateless) }) as any;
     const primary = server.adtClient;

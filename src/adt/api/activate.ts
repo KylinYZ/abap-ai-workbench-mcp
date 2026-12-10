@@ -20,6 +20,7 @@ export interface InactiveObject {
 export interface InactiveObjectElement extends InactiveObject {
   user: string
   deleted: boolean
+  linked?: boolean
   "adtcore:description"?: string
 }
 export interface InactiveObjectRecord {
@@ -91,17 +92,9 @@ function toElement(source: any) {
     ...xmlNodeAttr(source["ioc:ref"]),
     // XML Schema boolean also permits 0/1. Unknown values fail closed.
     deleted: deleted === undefined ? false : ![false, "false", 0, "0"].includes(deleted),
-    user: source["@_ioc:user"]
+    user: source["@_ioc:user"],
+    ...([true, "true", 1, "1"].includes(source["@_ioc:linked"]) ? { linked: true } : {})
   } as InactiveObjectElement
-}
-
-function parseInactive(raw: any): InactiveObjectRecord[] {
-  return xmlArray(raw, "ioc:inactiveObjects", "ioc:entry").map((obj: any) => {
-    return {
-      object: toElement(xmlNode(obj, "ioc:object")),
-      transport: toElement(xmlNode(obj, "ioc:transport"))
-    }
-  })
 }
 
 /**
@@ -327,15 +320,17 @@ function decodeInactiveObjects(body: string): InactiveObjectRecord[] {
       || (["next", "nextpage", "nextlink", "nexttoken"].includes(localName) && marker !== "")
     if (incomplete) throw new InactiveObjectFeedDecodeError("INCOMPLETE_FEED", "Inactive object feed is incomplete or paginated; the complete inactive scope cannot be verified")
   }
+  const records: InactiveObjectRecord[] = []
   for (const entry of xmlArray<any>(raw, "ioc:inactiveObjects", "ioc:entry")) {
     if (!validInactiveNode(entry, ["ioc:object", "ioc:transport"])) {
       throw new InactiveObjectFeedDecodeError("INVALID_FEED_SCHEMA", "Unrecognized inactive object entry")
     }
+    if (Object.keys(entry).length === 2 && isEmptyInactivePlaceholder(entry["ioc:object"])
+      && isEmptyInactivePlaceholder(entry["ioc:transport"])) continue
     let validReferenceCount = 0
     for (const kind of ["ioc:object", "ioc:transport"]) {
       const element = entry[kind]
-      if (element === undefined || element === ""
-        || (validInactiveNode(element, []) && Object.keys(element).every(key => key === "#text"))) continue
+      if (element === undefined || isEmptyInactivePlaceholder(element)) continue
       if (!validInactiveNode(element, ["ioc:ref"]) || !element["ioc:ref"]) {
         throw new InactiveObjectFeedDecodeError("INVALID_FEED_SCHEMA", "Unrecognized inactive object reference schema")
       }
@@ -349,8 +344,16 @@ function decodeInactiveObjects(body: string): InactiveObjectRecord[] {
     if (validReferenceCount === 0) {
       throw new InactiveObjectFeedDecodeError("INVALID_FEED_SCHEMA", "Inactive object entry has no valid object or transport reference")
     }
+    records.push({
+      object: toElement(entry["ioc:object"]),
+      transport: toElement(entry["ioc:transport"])
+    })
   }
-  return parseInactive(raw)
+  return records
+}
+
+function isEmptyInactivePlaceholder(element: unknown): boolean {
+  return element === "" || (validInactiveNode(element, []) && Object.keys(element as object).every(key => key === "#text"))
 }
 
 /** Metadata attributes are allowed, while text, foreign elements and repeated singleton nodes are rejected. */

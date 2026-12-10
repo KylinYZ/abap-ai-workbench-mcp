@@ -127,6 +127,51 @@ describe('AbapChangeWorkflow', () => {
     objectType: 'PROGRAM', objectName: 'ZTEST', newSource: 'REPORT ztest.\nWRITE / test.', transportRequest: 'DEVK900001'
   };
 
+  it.each(['S', 'X', 'different-task'])('checks the frozen 751 X task through source write and %s readback', async outcome => {
+    const test = compatibilityHarness(751);
+    test.evidence.task.TRFUNCTION = 'X';
+    test.evidence.registration.PGMID = 'LIMU';
+    test.evidence.registration.OBJECT = 'REPS';
+    const preview = await test.workflow.preview(compatibilityInput) as any;
+    expect(preview.plan.transportValidation).toMatchObject({ task: 'DEVK900002', taskType: 'X', registrationKind: 'LIMU_REPS' });
+    expect(test.client.setObjectSource).not.toHaveBeenCalled();
+    jest.mocked(test.client.setObjectSource).mockImplementationOnce(async (_url, source) => {
+      test.setSource(source);
+      test.evidence.task.TRFUNCTION = outcome === 'X' ? 'X' : 'S';
+      if (outcome === 'different-task') {
+        test.evidence.task.TRKORR = 'DEVK900003';
+        test.evidence.registration.TRKORR = 'DEVK900003';
+      }
+    });
+    const applied = test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'auto-config' });
+    if (outcome === 'S') {
+      await expect(applied).resolves.toMatchObject({ plan: { status: 'APPLIED', transportValidation: {
+        task: 'DEVK900002', registrationReadback: 'CURRENT_USER_TASK_PROVEN'
+      } } });
+    } else {
+      await expect(applied).rejects.toMatchObject({ code: 'TRANSPORT_REGISTRATION_UNKNOWN', details: { plan: { status: 'OUTCOME_UNKNOWN' } } });
+      expect(test.workflow.status('plan-1').rollbackAttempted).not.toBe(true);
+      await expect(test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'auto-config' }))
+        .rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
+    }
+    expect(test.client.setObjectSource).toHaveBeenCalledTimes(1);
+    expect(test.getSource()).toBe(compatibilityInput.newSource);
+  });
+
+  it('rejects an unregistered 751 existing object even when its request has an X task', async () => {
+    const test = compatibilityHarness(751);
+    test.evidence.task.TRFUNCTION = 'X';
+    const query = test.evidence.query.getMockImplementation()!;
+    test.evidence.query.mockImplementation(async sql => {
+      const result = await query(sql);
+      if (/FROM e071/.test(sql)) result.values = [];
+      return result;
+    });
+    await expect(test.workflow.preview(compatibilityInput)).rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
+    expect(test.client.lock).not.toHaveBeenCalled();
+    expect(test.client.setObjectSource).not.toHaveBeenCalled();
+  });
+
   it('proves a 751 LIMU lock at preview, apply revalidation and post-write readback using the resolved main source', async () => {
     const test = compatibilityHarness(751);
     test.evidence.registration.PGMID = 'LIMU';
@@ -590,6 +635,148 @@ describe('AbapChangeWorkflow', () => {
     await test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'elicitation' });
     expect(test.workflow.status('plan-1').status).toBe('APPLIED');
     expect(test.client.getObjectSource).toHaveBeenLastCalledWith('/sap/bc/adt/oo/classes/zcl_test/source/definitions');
+  });
+
+  it.each([751, 816, undefined])('uses the expected CLAS activation mode for source and rollback on BASIS %s', async release => {
+    const test = harness({ activationResults: [false, true], releaseResolver: async () => release });
+    const classObject: ResolvedAbapObject = {
+      ...object, objectType: 'CLASS', objectName: 'ZCL_TEST', adtType: 'CLAS/OC',
+      activationName: 'ZCL_TEST', activationUrl: '/sap/bc/adt/oo/classes/zcl_test'
+    };
+    (test.workflow as any).resolver.resolve.mockResolvedValue(classObject);
+    await test.workflow.preview({ objectType: 'CLASS', objectName: 'ZCL_TEST',
+      newSource: '* changed class source', transportRequest: 'DEVK900001' });
+    await expect(test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'elicitation' }))
+      .rejects.toMatchObject({ code: 'ACTIVATION_FAILED', details: { plan: { status: 'ROLLED_BACK', rollbackSucceeded: true } } });
+    expect(test.client.activate).toHaveBeenCalledTimes(2);
+    for (const call of jest.mocked(test.client.activate).mock.calls) {
+      expect(call).toEqual(['ZCL_TEST', classObject.activationUrl, undefined, release !== 751]);
+    }
+    expect(test.getSource()).toBe('REPORT ztest.');
+  });
+
+  function classScopeHarness(release: number | undefined, records: unknown, readerError?: Error) {
+    const test = harness({ releaseResolver: async () => release });
+    const classObject: ResolvedAbapObject = {
+      ...object, objectType: 'CLASS', objectName: 'ZCL_TEST', adtType: 'CLAS/OC',
+      activationName: 'ZCL_TEST', activationUrl: '/sap/bc/adt/oo/classes/zcl_test'
+    };
+    (test.workflow as any).resolver.resolve.mockResolvedValue(classObject);
+    const inactiveObjects = jest.fn(readerError ? async () => { throw readerError; } : async () => records);
+    (test.client as SafeAdtClient & { inactiveObjects?: unknown }).inactiveObjects = inactiveObjects;
+    return { test, classObject, inactiveObjects };
+  }
+
+  function classScopeRecords() {
+    const rootUri = '/sap/bc/adt/oo/classes/zcl_test';
+    return [
+      { object: { 'adtcore:uri': rootUri, 'adtcore:type': 'CLAS/OC', 'adtcore:name': 'ZCL_TEST',
+        'adtcore:parentUri': '/sap/bc/adt/packages/zpkg', user: 'DEVEL', deleted: false } },
+      { object: { 'adtcore:uri': `${rootUri}/source/main#type=CLAS%2FOM;name=HELLO`, 'adtcore:type': 'CLAS/OM/public',
+        'adtcore:name': 'ZCL_TEST                      HELLO', 'adtcore:parentUri': rootUri, user: 'DEVEL', deleted: false } },
+      { object: { 'adtcore:uri': '/sap/bc/adt/oo/classes/zcl_other', 'adtcore:type': 'CLAS/OC',
+        'adtcore:name': 'ZCL_OTHER', 'adtcore:parentUri': '/sap/bc/adt/packages/zpkg', user: 'DEVEL', deleted: false } }
+    ];
+  }
+
+  it('records residual 751 class inactive evidence without treating successful activation as failed', async () => {
+    const { test, inactiveObjects } = classScopeHarness(751, classScopeRecords());
+    await test.workflow.preview({ objectType: 'CLASS', objectName: 'ZCL_TEST',
+      newSource: '* changed class source', transportRequest: 'DEVK900001' });
+    await expect(test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'elicitation' }))
+      .resolves.toMatchObject({ status: 'success', plan: { status: 'APPLIED' } });
+    expect(test.workflow.status('plan-1').stages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ stage: 'CLASS_INACTIVE_SCOPE', success: false,
+        message: expect.stringContaining('2 inactive reference(s)') })
+    ]));
+    expect(inactiveObjects).toHaveBeenCalledTimes(1);
+    expect(test.client.setObjectSource).toHaveBeenCalledTimes(1);
+    expect(test.getSource()).toBe('* changed class source');
+  });
+
+  it.each([751, 816, undefined])('checks class inactive scope only on BASIS 751 (%s)', async release => {
+    const { test, inactiveObjects } = classScopeHarness(release, []);
+    await test.workflow.preview({ objectType: 'CLASS', objectName: 'ZCL_TEST',
+      newSource: '* changed class source', transportRequest: 'DEVK900001' });
+    await expect(test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'elicitation' }))
+      .resolves.toMatchObject({ plan: { status: 'APPLIED' } });
+    expect(inactiveObjects).toHaveBeenCalledTimes(release === 751 ? 1 : 0);
+    if (release === 751) {
+      expect(test.workflow.status('plan-1').stages).toContainEqual(expect.objectContaining({
+        stage: 'CLASS_INACTIVE_SCOPE', success: true
+      }));
+    }
+  });
+
+  it('reports unavailable inactive scope diagnostics without changing write outcome', async () => {
+    const { test, inactiveObjects } = classScopeHarness(751, [], new Error('feed unavailable'));
+    await test.workflow.preview({ objectType: 'CLASS', objectName: 'ZCL_TEST',
+      newSource: '* changed class source', transportRequest: 'DEVK900001' });
+    await expect(test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'elicitation' }))
+      .resolves.toMatchObject({ plan: { status: 'APPLIED' } });
+    expect(test.workflow.status('plan-1').stages).toContainEqual(expect.objectContaining({
+      stage: 'CLASS_INACTIVE_SCOPE', success: false,
+      message: expect.stringContaining('could not be verified')
+    }));
+    expect(inactiveObjects).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a rollback failure primary and records residual class diagnostics after compensation', async () => {
+    const failed = harness({ activationResults: [false, false], releaseResolver: async () => 751 });
+    const classObject = {
+      ...object, objectType: 'CLASS' as const, objectName: 'ZCL_TEST', adtType: 'CLAS/OC',
+      activationName: 'ZCL_TEST', activationUrl: '/sap/bc/adt/oo/classes/zcl_test'
+    };
+    (failed.workflow as any).resolver.resolve.mockResolvedValue(classObject);
+    const rollbackScope = jest.fn(async () => classScopeRecords().slice(0, 2));
+    (failed.client as SafeAdtClient & { inactiveObjects?: unknown }).inactiveObjects = rollbackScope;
+    await failed.workflow.preview({ objectType: 'CLASS', objectName: 'ZCL_TEST',
+      newSource: '* changed class source', transportRequest: 'DEVK900001' });
+    await expect(failed.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'elicitation' }))
+      .rejects.toMatchObject({ code: 'ACTIVATION_FAILED', details: { plan: { status: 'ROLLBACK_FAILED' } } });
+    const stages = failed.workflow.status('plan-1').stages;
+    expect(stages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ stage: 'CLASS_INACTIVE_SCOPE', success: false }),
+      expect.objectContaining({ stage: 'ROLLBACK_CLASS_INACTIVE_SCOPE', success: false,
+        message: expect.stringContaining('2 inactive reference(s)') }),
+      expect.objectContaining({ stage: 'ROLLBACK_FAILED', success: false })
+    ]));
+    expect(failed.client.activate).toHaveBeenCalledTimes(2);
+    expect(rollbackScope).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores same-package and name-prefix siblings in the class inactive scope', async () => {
+    const records = classScopeRecords().slice(2);
+    records.push({ object: { ...records[0].object,
+      'adtcore:uri': '/sap/bc/adt/oo/classes/zcl_test_other', 'adtcore:name': 'ZCL_TEST_OTHER' } });
+    const { test } = classScopeHarness(751, records);
+    await test.workflow.preview({ objectType: 'CLASS', objectName: 'ZCL_TEST',
+      newSource: '* changed class source', transportRequest: 'DEVK900001' });
+    await test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'elicitation' });
+    expect(test.workflow.status('plan-1').stages).toContainEqual(expect.objectContaining({
+      stage: 'CLASS_INACTIVE_SCOPE', success: true
+    }));
+  });
+
+  it('records a residual method after successful rollback without dispatching additional compensation', async () => {
+    const test = harness({ activationResults: [false, true], releaseResolver: async () => 751 });
+    (test.workflow as any).resolver.resolve.mockResolvedValue({
+      ...object, objectType: 'CLASS', objectName: 'ZCL_TEST', adtType: 'CLAS/OC',
+      activationName: 'ZCL_TEST', activationUrl: '/sap/bc/adt/oo/classes/zcl_test'
+    });
+    const inactiveObjects = jest.fn(async () => classScopeRecords().slice(1, 2));
+    (test.client as SafeAdtClient & { inactiveObjects?: unknown }).inactiveObjects = inactiveObjects;
+    await test.workflow.preview({ objectType: 'CLASS', objectName: 'ZCL_TEST',
+      newSource: '* changed class source', transportRequest: 'DEVK900001' });
+    await expect(test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'elicitation' }))
+      .rejects.toMatchObject({ code: 'ACTIVATION_FAILED', details: { plan: { status: 'ROLLED_BACK', rollbackSucceeded: true } } });
+    expect(test.workflow.status('plan-1').stages).toContainEqual(expect.objectContaining({
+      stage: 'ROLLBACK_CLASS_INACTIVE_SCOPE', success: false, message: expect.stringContaining('1 inactive reference(s)')
+    }));
+    expect(inactiveObjects).toHaveBeenCalledTimes(2);
+    expect(test.client.activate).toHaveBeenCalledTimes(2);
+    expect(test.client.setObjectSource).toHaveBeenCalledTimes(2);
+    expect(test.getSource()).toBe('REPORT ztest.');
   });
 
   it('does not reject a WARNING severity label during syntax validation', async () => {

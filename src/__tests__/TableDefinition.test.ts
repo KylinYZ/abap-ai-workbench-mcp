@@ -1,6 +1,11 @@
 import { buildDatabaseTableDdl } from '../safe/tableDefinition'
 
 describe('controlled database table DDL', () => {
+  it.each(['Z_V12X', 'ZA_V12X'])('rejects the DT101 table name %s before backend access', name => {
+    expect(() => buildDatabaseTableDdl({ name, description: 'Test', fields: [{ name: 'CLIENT', key: true, type: 'CLNT' }] }))
+      .toThrow('position 2 or 3')
+  })
+
   it('renders fixed safety annotations, built-ins, data elements, CURR and QUAN references', () => {
     const ddl = buildDatabaseTableDdl({
       name: 'ZZIF_MCP_TEST',

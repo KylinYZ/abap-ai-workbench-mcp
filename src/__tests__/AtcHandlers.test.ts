@@ -19,9 +19,18 @@ describe('AtcHandlers raw ADT additions', () => {
 });
 
 describe('AtcHandlers ADT diagnostics', () => {
+  it('reports worklist allocation failure before submitting an ATC run', async () => {
+    const request = jest.fn().mockRejectedValue(Object.assign(new Error('SECRET'), { response: { status: 500 } }));
+    const client = { createAtcRun: jest.fn(() => createAtcRun({ request } as never, 'DEFAULT', '/object')) };
+    const handlers = new AtcHandlers(client as unknown as ADTClient);
+    await expect(handlers.handle('createAtcRun', { variant: 'DEFAULT', mainUrl: '/object' })).rejects.toMatchObject({
+      data: { stage: 'ATC_VARIANT', endpoint: '/sap/bc/adt/atc/worklists', method: 'POST', httpStatus: 500 }
+    });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
   it('includes the actual start endpoint and HTTP category for a failed ATC run', async () => {
     const client = {
-      createAtcRun: jest.fn(() => createAtcRun({ request: jest.fn().mockRejectedValue(
+      createAtcRun: jest.fn(() => createAtcRun({ request: jest.fn().mockResolvedValueOnce({ body: 'ABCD' }).mockRejectedValue(
         Object.assign(new Error('SECRET'), { response: { status: 400 } })
       ) } as never, 'DEFAULT', '/object'))
     };

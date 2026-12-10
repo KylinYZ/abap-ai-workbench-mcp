@@ -66,6 +66,13 @@ export class RepositoryObjectCreationWorkflow {
     if (this.context.realDevValidationEnabled) {
       assertValidationTarget(this.context, prepared.target, prepared.transportRequest);
     }
+    if (prepared.previewBlocker) {
+      return {
+        status: 'unsupported', executable: false, confirmationRequired: false,
+        target: prepared.target, transportRequest: prepared.transportRequest,
+        review: prepared.review, blocker: prepared.previewBlocker
+      };
+    }
     const serialized = JSON.stringify(prepared.payload);
     const plan = this.plans.create(this.context, prepared, {
       payloadHash: createHash('sha256').update(serialized).digest('hex'),

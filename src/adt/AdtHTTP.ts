@@ -73,7 +73,6 @@ export interface ClientOptions {
   keepAlive?: boolean
   restrictToConfiguredTarget?: boolean
   sessionEventCallback?: (event: SessionEvent) => void
-  statefulRequestFailure?: (error: unknown) => void
   statelessLimiter?: StatelessConcurrencyLimiter
 }
 
@@ -223,7 +222,6 @@ export class AdtHTTP {
   private readonly statelessLimiter?: StatelessConcurrencyLimiter
   private readonly singleflight = new Singleflight()
   private sessionEventCallback?: (event: SessionEvent) => void
-  private statefulRequestFailure?: (error: unknown) => void
   get isStateful(): boolean {
     return (
       this.stateful === session_types.stateful ||
@@ -280,7 +278,6 @@ export class AdtHTTP {
       : baseURLOrClient
     this.debugCallback = config?.debugCallback
     this.sessionEventCallback = config?.sessionEventCallback
-    this.statefulRequestFailure = config?.statefulRequestFailure
     this.statelessLimiter = config?.statelessLimiter
     if (config?.keepAlive) {
       const timer = setInterval(() => this.keep_session(), 120000)
@@ -399,11 +396,6 @@ export class AdtHTTP {
     try {
       return await this._request(url, options)
     } catch (error) {
-      // A listener can report expiry even when the main ADT session still works.
-      if (this.isStateful && !this.isClone && /^\/sap\/bc\/adt\//i.test(url)
-        && !/^\/sap\/bc\/adt\/debugger\/listeners(?:[/?#]|$)/i.test(url)) {
-        this.statefulRequestFailure?.(error)
-      }
       if (this.isStateful || this.authenticationPaused || !readOnly) throw error
       const adtErr = fromException(error, options)
       const expired = !autologin && isLoginError(adtErr)

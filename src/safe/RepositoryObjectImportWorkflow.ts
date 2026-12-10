@@ -56,6 +56,7 @@ import { mapReadOperations } from '../lib/readOperations.js';
 import { splitWhereToOptions } from '../config/SapReleaseCapability.js';
 import { SafeAbapError, errorMessage } from './errors.js';
 import { previewDiagnosticError } from './PreviewDiagnostics.js';
+import type { ObjectActivationResultSummary } from './objectActivationTypes.js';
 import type { SafetyPolicy } from './SafetyPolicy.js';
 import type { AuditEvent } from './AuditLogger.js';
 import { assertActivation, controlledResponsible } from './adapters/creationAdapterTools.js';
@@ -132,7 +133,7 @@ export interface RepositoryImportAdtClient {
     object: { 'adtcore:uri': string; 'adtcore:type': string; 'adtcore:name': string; 'adtcore:parentUri': string },
     preauditRequested?: boolean
   ): Promise<ActivationResult>;
-  activateBatch?(objects: Array<Parameters<RepositoryImportAdtClient['activate']>[0]>): Promise<ActivationResult>;
+  activateBatch?(objects: Array<Parameters<RepositoryImportAdtClient['activate']>[0]>, preauditRequested?: boolean): Promise<ActivationResult>;
   /** 目标包元数据（建壳需要的 language/masterSystem/responsible 身份）。 */
   readControlledPackage(packageName: string): Promise<{
     language?: string;
@@ -240,6 +241,7 @@ interface ImportObjectInternal extends ImportObjectView {
 
 interface ImportPlanInternal extends RepositoryObjectImportPlanView {
   packageUrl: string
+  basisRelease?: number
   expiresAtMs: number
   objects: ImportObjectInternal[]
   context: { systemHost: string; client: string; sapUser: string; systemRole: string; toolProfile: string }
@@ -335,6 +337,7 @@ export class RepositoryObjectImportWorkflow {
       client: RepositoryImportAdtClient
       readClient?: Pick<RepositoryImportAdtClient, 'searchObject' | 'getObjectSource' | 'readControlledPackage' | 'transportInfo' | 'transportDetails' | 'runQuery'>
       parallelReads?: boolean
+      resolveBasisRelease?: () => Promise<number | undefined>
       policy: SafetyPolicy
       audit: RepositoryImportAuditSink
       now?: () => number
@@ -618,8 +621,9 @@ export class RepositoryObjectImportWorkflow {
       }
     }, this.deps.parallelReads === true);
 
+    const basisRelease = await this.deps.resolveBasisRelease?.();
     if (!isLocalMode) {
-      const validation = await this.validateTransports(candidates, packageName, packageUrl, transportRequest);
+      const validation = await this.validateTransports(candidates, packageName, packageUrl, transportRequest, basisRelease);
       candidates.forEach((candidate, index) => { candidate.transportValidation = validation[index]; });
     }
 
@@ -666,6 +670,7 @@ export class RepositoryObjectImportWorkflow {
       ...this.context(),
       packageName,
       packageUrl,
+      basisRelease,
       mode: importMode,
       ...(batchActivation ? { activationMode: 'batch' as const } : {}),
       ...(isLocalMode ? {} : { transportRequest }),
@@ -729,7 +734,7 @@ export class RepositoryObjectImportWorkflow {
     // Validate the whole frozen CTS batch before any shell or source write.
     if (plan.transportRequest) {
       try {
-        const current = await this.validateTransports(plan.objects, plan.packageName, plan.packageUrl, plan.transportRequest);
+        const current = await this.validateTransports(plan.objects, plan.packageName, plan.packageUrl, plan.transportRequest, plan.basisRelease);
         plan.objects.forEach((entry, index) => assertTransportEvidenceUnchanged(entry.transportValidation, current[index]));
         record('CTS_BATCH_REVALIDATED', true);
       } catch (error) {
@@ -759,7 +764,7 @@ export class RepositoryObjectImportWorkflow {
           // Long batches can outlive task changes. Refresh only compatibility evidence here.
           await revalidateExistingTransportTask(this.reads, {
             objectName: entry.objectName, objectType: entry.objectType, packageName: plan.packageName,
-            checkUri: plan.packageUrl, exists: entry.action === 'update'
+            checkUri: plan.packageUrl, exists: entry.action === 'update', basisRelease: plan.basisRelease
           }, entry.transportValidation, this.deps.policy.sapUser, this.deps.parallelReads);
         }
         record(`DRIFT_RECHECKED:${entry.objectType} ${entry.objectName}`, true);
@@ -789,7 +794,7 @@ export class RepositoryObjectImportWorkflow {
           primaryError: { code, stage: 'apply', message: `${entry.objectType} ${entry.objectName}: ${errorMessage(error)}` }
         });
         await this.auditSafe(plan, 'REPO_IMPORT_FAILED', false, { errorSummary: `${entry.objectName}: ${errorMessage(error)}` });
-        if (error instanceof SafeAbapError) throw new SafeAbapError(error.code, error.stage, error.message, { plan: view });
+        if (error instanceof SafeAbapError) throw new SafeAbapError(error.code, error.stage, error.message, { ...error.details, plan: view });
         throw new SafeAbapError('REMOTE_WRITE_FAILED', 'APPLY', `${entry.objectType} ${entry.objectName}: ${errorMessage(error)}`, { plan: view });
       }
     }
@@ -797,7 +802,8 @@ export class RepositoryObjectImportWorkflow {
     if (prepared.length) {
       try {
         try {
-          assertActivation(await this.deps.client.activateBatch!(prepared.map(entry => this.activationReference(plan, entry))), 'ACTIVATE_OBJECT');
+          assertActivation(await this.deps.client.activateBatch!(prepared.map(entry => this.activationReference(plan, entry)),
+            !prepared.some(entry => this.legacyClassActivation(plan, entry))), 'ACTIVATE_OBJECT');
         } finally {
           sourceCache.clear();
         }
@@ -808,12 +814,20 @@ export class RepositoryObjectImportWorkflow {
         }
       } catch (error) {
         const message = errorMessage(error);
+        const activation = error instanceof SafeAbapError && error.code === 'ACTIVATION_FAILED'
+          ? error.details?.activation as ObjectActivationResultSummary | undefined
+          : undefined;
+        const code = activation?.messages?.some(item => /^[EAX]$/.test(item.type))
+          ? 'ACTIVATION_FAILED' : 'UNKNOWN_OUTCOME';
         record('BATCH_ACTIVATION_OR_READBACK', false, message);
+        // A failed batch can still leave individual objects written or activated.
         const view = this.settle(plan, 'OUTCOME_UNKNOWN', {
-          outcomes, primaryError: { code: 'UNKNOWN_OUTCOME', stage: 'batch-activation', message }
+          outcomes, primaryError: { code, stage: 'batch-activation', message }
         });
         await this.auditSafe(plan, 'REPO_IMPORT_UNKNOWN', false, { unknownOutcome: true, errorSummary: message });
-        throw new SafeAbapError('UNKNOWN_OUTCOME', 'batch-activation', message, { plan: view });
+        throw new SafeAbapError(code, 'batch-activation', message, {
+          ...(error instanceof SafeAbapError ? error.details : {}), plan: view
+        });
       }
     }
     const view = this.settle(plan, 'APPLIED', {
@@ -835,11 +849,12 @@ export class RepositoryObjectImportWorkflow {
     entries: ImportObjectInternal[],
     packageName: string,
     packageUrl: string,
-    transportRequest: string
+    transportRequest: string,
+    basisRelease?: number
   ): Promise<ExistingTransportEvidence[]> {
     return validateExistingTransportBatch(this.reads, entries.map(entry => ({
       objectName: entry.objectName, objectType: entry.objectType, packageName,
-      checkUri: packageUrl, exists: entry.action === 'update'
+      checkUri: packageUrl, exists: entry.action === 'update', basisRelease
     })), transportRequest, this.deps.policy.sapUser,
     value => this.deps.policy.assertTransportablePackage(value), this.deps.parallelReads);
   }
@@ -980,10 +995,9 @@ export class RepositoryObjectImportWorkflow {
     if (plan.activationMode === 'batch') return;
 
     try {
-      // preauditRequested=true：受控创建链/VSP 同款激活形态。objectReference
-      // 必须带 adtcore:type 与 adtcore:parentUri（父=目标包）——字符串简写
-      // body 缺这两字段时激活器无法定位非活动版本（双系统真机实证）。
-      const activation = await this.deps.client.activate(this.activationReference(plan, entry), true);
+      // ED1 的非活动类在 preaudit 模式下可只返回清单。保留 typed reference，
+      // 在该版本的 CLAS 导入中单次请求真实激活。
+      const activation = await this.deps.client.activate(this.activationReference(plan, entry), !this.legacyClassActivation(plan, entry));
       assertActivation(activation, 'ACTIVATE_OBJECT');
     } catch (error) {
       if (error instanceof SafeAbapError && error.code === 'ACTIVATION_FAILED') throw error;
@@ -994,6 +1008,10 @@ export class RepositoryObjectImportWorkflow {
     }
 
     await this.verifyObject(plan, entry);
+  }
+
+  private legacyClassActivation(plan: ImportPlanInternal, entry: ImportObjectInternal): boolean {
+    return plan.basisRelease === 751 && entry.objectType === 'CLAS';
   }
 
   private activationReference(plan: ImportPlanInternal, entry: ImportObjectInternal) {
@@ -1010,7 +1028,7 @@ export class RepositoryObjectImportWorkflow {
       const url = fixedPartSourceUrl(entry.objectType, entry.objectUrl, part.part);
       let actual: string;
       try {
-        actual = await readSourceWithRetry(this.deps.client, url, 'workingArea');
+        actual = await readSourceWithRetry(this.deps.client, url, this.legacyClassActivation(plan, entry) ? 'active' : 'workingArea');
       } catch (error) {
         throw new SafeAbapError('VERIFICATION_FAILED', 'readback',
           `${entry.objectType} ${entry.objectName} does not expose source for part ${part.part} after activation: ${errorMessage(error)}`);

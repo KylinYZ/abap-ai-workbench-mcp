@@ -125,6 +125,29 @@ describe('submitReportJob', () => {
       .rejects.toThrow(/job API failed: JOB_OPEN_FAILED=1/);
   });
 
+  it('keeps distinct existing exception mappings and captures fresh sy-msg fields in bounded source lines', async () => {
+    const executor = makeExecutor(['JOB=J/1']);
+    await submitReportJob(executor, {}, { report: 'Z' });
+    const code = (executor.executeAbap as jest.Mock).mock.calls[0]![0] as string;
+    expect(code).toContain('cant_create_job = 1 invalid_job_data = 2 jobname_missing = 3 OTHERS = 4');
+    expect(code).toContain('lock_failed = 5 invalid_job_data = 6 OTHERS = 7');
+    expect(code).not.toMatch(/OTHERS = 1\./);
+    for (const field of ['msgid', 'msgno', 'msgv1', 'msgv2', 'msgv3', 'msgv4']) {
+      expect(code.match(new RegExp(`sy-${field}=`, 'g'))).toHaveLength(2);
+    }
+    expect(code.match(/CLEAR: sy-msgid/g)).toHaveLength(2);
+    expect(Math.max(...code.split('\n').map(line => line.length))).toBeLessThanOrEqual(255);
+    expect(executor.executeAbap).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['JOB_OPEN', 'JOB_CLOSE'])('retains all diagnostic fields for %s while bounding the failure output', async fm => {
+    const diagnostic = `${fm}_FAILED=2; sy-msgid=BT; sy-msgno=123; sy-msgv1=${'x'.repeat(50)}; sy-msgv2=${'y'.repeat(50)}; sy-msgv3=third; sy-msgv4=fourth`;
+    const executor = makeExecutor([diagnostic]);
+    await expect(submitReportJob(executor, {}, { report: 'Z' })).rejects.toThrow(diagnostic);
+    const oversized = makeExecutor([`${diagnostic}${'x'.repeat(1000)}END_MARKER`]);
+    await expect(submitReportJob(oversized, {}, { report: 'Z' })).rejects.not.toThrow('END_MARKER');
+  });
+
   it('rejects invalid param names and overlong values', async () => {
     const executor = makeExecutor(['JOB=J/1']);
     await expect(submitReportJob(executor, { runQuery: makeRunner() }, {

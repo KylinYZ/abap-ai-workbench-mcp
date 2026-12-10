@@ -120,6 +120,33 @@ describe('ExecuteAbapHandlers', () => {
     expect(calls).toHaveLength(0);
   });
 
+  it('rejects overlong source lines before the client and explains how to split them', async () => {
+    const { client, calls } = makeClient();
+    await expect(new ExecuteAbapHandlers(client).handle('executeAbap', {
+      code: `lv_result = 1.\r\n${'x'.repeat(256)}`
+    })).rejects.toMatchObject({ code: ErrorCode.InvalidParams, message: expect.stringMatching(/line 2.*255.*Split/) });
+    expect(calls).toEqual([]);
+  });
+
+  it('preserves RISK_LEVEL_BLOCKED as a notRun soft failure', async () => {
+    const failure = { kind: 'notRun', code: 'RISK_LEVEL_BLOCKED', title: 'Risk ceiling blocked execution' };
+    const { client } = makeClient({ result: fakeResult({ success: false, failure }) });
+    const result = await new ExecuteAbapHandlers(client).handle('executeAbap', { code: 'lv_result = 1.' });
+    expect(result.structuredContent.result.failure).toEqual(failure);
+  });
+
+  it('replaces RABAX HTML with bounded dump guidance on infrastructure errors', async () => {
+    const error = Object.assign(new Error('SECRET https://private-host'), {
+      parent: { response: { status: 500, body: '<html>RABAX_STATE SECRET</html>' } }
+    });
+    const { client, calls } = makeClient({ error });
+    await expect(new ExecuteAbapHandlers(client).handle('executeAbap', { code: 'lv_result = 1.' }))
+      .rejects.toMatchObject({ code: ErrorCode.InternalError, data: {
+        diagnostic: { category: 'SAP_RUNTIME_DUMP', guidance: expect.stringContaining('ST22') }
+      }, message: expect.not.stringMatching(/SECRET|private-host|<html>/) });
+    expect(calls).toHaveLength(1);
+  });
+
   it.each([
     ['1bad', 'digit-first'],
     ['has space', 'space'],

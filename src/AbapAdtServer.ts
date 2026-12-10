@@ -217,7 +217,7 @@ import { RuntimeDumpReader } from './read/RuntimeDumpReader.js';
 import { ClassicTableInspector } from './read/ClassicTableInspector.js';
 import { SystemInspector } from './read/SystemInspector.js';
 import { AbapMemberSourceReader } from './read/AbapMemberSourceReader.js';
-import { SessionSupervisor } from './lib/SessionSupervisor.js';
+import { SessionSupervisor, isWriteSessionRecoveryBoundary } from './lib/SessionSupervisor.js';
 import { sessionResilienceConfigFromEnvironment, type SessionResilienceConfig } from './config/SessionResilienceConfig.js';
 import { FocusedTaskHandlers } from './handlers/FocusedTaskHandlers.js';
 import type { WorkerCall } from './multi/SystemWorkerProtocol.js';
@@ -238,7 +238,7 @@ if (!systemWorker && !multiSystemFile) {
   }
 }
 
-const SERVER_VERSION = '0.13.0';
+const SERVER_VERSION = '0.13.2';
 
 function describeCdsDiscovery(
   discovery: unknown,
@@ -444,7 +444,9 @@ export class AbapAdtServer extends Server {
     this.readExecutionGate = this.sessionResilience.statelessReads
       ? new ToolExecutionGate(this.guardrails.maxReadConcurrentTools, this.guardrails.maxQueuedTools)
       : this.executionGate;
-    this.gateSelector = createGateSelector(this.readExecutionGate, this.executionGate);
+    const selectGate = createGateSelector(this.readExecutionGate, this.executionGate);
+    this.gateSelector = name => isWriteSessionRecoveryBoundary(name) && this.sessionSupervisor?.writeRecoveryPending
+      ? this.executionGate : selectGate(name);
     sourceCache.configure({
       maxEntries: this.guardrails.sourceCacheMaxEntries,
       maxItemBytes: this.guardrails.sourceCacheMaxItemBytes,
@@ -481,7 +483,6 @@ export class AbapAdtServer extends Server {
         statelessLimiter: this.sessionResilience.statelessReads
           ? new StatelessConcurrencyLimiter(this.guardrails.maxReadConcurrentTools) : undefined,
         restrictToConfiguredTarget: systemWorker,
-        statefulRequestFailure: error => { this.sessionSupervisor?.recordNonReplayableFailure(error); },
         sessionEventCallback: event => {
           if (event.type === 'drop-session' || event.type === 'logout') this.objectLockHandlers?.clearOutstandingLocks();
           if (event.type === 'drop-session' || event.type === 'logout' || event.type === 'reconnect') {
@@ -500,6 +501,16 @@ export class AbapAdtServer extends Server {
         canRecover: () => !this.objectLockHandlers?.hasOutstandingLocks
       }
     });
+    // Observe only the primary client, before workflows sanitize ADT failures.
+    // Stateless clones keep their own request method and recovery domain.
+    const primaryHttp = this.adtClient.httpClient;
+    const primaryRequest = primaryHttp.request.bind(primaryHttp);
+    primaryHttp.request = (url, options) => {
+      const request = () => primaryRequest(url, options);
+      // The listener endpoint can report expiry independently of the primary ADT session.
+      if (/^\/sap\/bc\/adt\/debugger\/listeners(?:[/?#]|$)/i.test(url)) return request();
+      return this.sessionSupervisor!.observeRequest(request);
+    };
     this.safetyPolicy = SafetyPolicy.fromEnvironment();
     const sm21Config = sm21ConfigFromEnvironment();
 
@@ -835,7 +846,7 @@ export class AbapAdtServer extends Server {
     // （this.adtClient.httpClient），与读域 stateless client 分离；filestore 写
     // 不走 workbench 对象锁，事务边界由 preview 冻结 + apply 漂移复核/readback 补齐。
     this.deferHandler('ui5WriteHandlers', () => this.createUi5WriteHandlers(readClient, auditLogger));
-    this.deferHandler('repositoryObjectImportHandlers', () => this.createRepositoryImportHandlers(readClient, auditLogger));
+    this.deferHandler('repositoryObjectImportHandlers', () => this.createRepositoryImportHandlers(readClient, auditLogger, knownBasisRelease));
 
     const creationWorkflow = lazy(() => new AbapObjectCreationWorkflow(
       this.adtClient,
@@ -863,7 +874,7 @@ export class AbapAdtServer extends Server {
     this.deferHandler('safeDebugHandlers', () => this.createSafeDebugHandlers(sapUrl, sapUser, sapPassword, sapClient, sapLanguage, auditLogger));
     this.deferHandler('safeAdvancedHandlers', () => this.createSafeAdvancedHandlers(objectResolver, auditLogger));
     this.deferHandler('safeQualityHandlers', () => this.createSafeQualityHandlers(objectResolver, readClient, readObjectResolver, auditLogger));
-    this.deferHandler('safeActivationHandlers', () => this.createSafeActivationHandlers(auditLogger));
+    this.deferHandler('safeActivationHandlers', () => this.createSafeActivationHandlers(auditLogger, knownBasisRelease));
     this.deferHandler('safeTransportCreationHandlers', () => this.createSafeTransportHandlers(readClient, auditLogger, knownBasisRelease));
 
     this.focusedTaskHandlers = new FocusedTaskHandlers(
@@ -921,7 +932,9 @@ export class AbapAdtServer extends Server {
     });
   }
 
-  private createRepositoryImportHandlers(readClient: ADTClient, auditLogger: AuditLogger): RepositoryObjectImportHandlers {
+  private createRepositoryImportHandlers(
+    readClient: ADTClient, auditLogger: AuditLogger, knownBasisRelease: () => Promise<number | undefined>
+  ): RepositoryObjectImportHandlers {
     // 受控对象导入链（deploy-zip/fileio.import-export 关缺口）：abapGit ZIP →
     // $ 本地包批量受控导入（preview 冻结逐对象存在性/漂移基线 → 原生确认 →
     // 逐对象建/改+锁链+语法检查+激活+readback）。锁/写/激活是 stateful 专属，
@@ -936,7 +949,7 @@ export class AbapAdtServer extends Server {
       lock: (objectUrl, accessMode) => this.adtClient.lock(objectUrl, accessMode),
       unLock: (objectUrl, lockHandle) => this.adtClient.unLock(objectUrl, lockHandle),
       activate: (object, preauditRequested) => this.adtClient.activate(object, preauditRequested),
-      activateBatch: objects => this.adtClient.activate(objects, true),
+      activateBatch: (objects, preauditRequested) => this.adtClient.activate(objects, preauditRequested),
       readControlledPackage: packageName => this.adtClient.readControlledPackage(packageName),
       transportInfo: (objectUrl, devClass, operation) => this.adtClient.transportInfo(objectUrl, devClass, operation),
       transportDetails: transportNumber => this.adtClient.transportDetails(transportNumber),
@@ -947,6 +960,7 @@ export class AbapAdtServer extends Server {
       client: repositoryImportClient,
       readClient,
       parallelReads: this.sessionResilience.statelessReads,
+      resolveBasisRelease: knownBasisRelease,
       policy: this.safetyPolicy,
       audit: auditLogger
     }, this.safetyPolicy.planTtlMs);
@@ -1277,7 +1291,7 @@ export class AbapAdtServer extends Server {
 
   }
 
-  private createSafeActivationHandlers(auditLogger: AuditLogger): SafeActivationHandlers {
+  private createSafeActivationHandlers(auditLogger: AuditLogger, knownBasisRelease: () => Promise<number | undefined>): SafeActivationHandlers {
     // 受控对象激活工作流（关闭矩阵缺口 devtools.activate）：
     // preview 只读收集未激活对象并冻结 plan；apply 经原生确认后在执行门内单次激活。
     const activationPlans = new ObjectActivationPlanStore(
@@ -1290,7 +1304,8 @@ export class AbapAdtServer extends Server {
       this.adtClient,
       this.safetyPolicy,
       activationPlans,
-      auditLogger
+      auditLogger,
+      knownBasisRelease
     );
     return new SafeActivationHandlers(activationWorkflow, {
       supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
@@ -1519,9 +1534,23 @@ export class AbapAdtServer extends Server {
       signal?.throwIfAborted();
       return this.dispatchTool(toolName, limited, signal, this.toolCatalog);
     };
-    const gate = this.gateSelector(toolName);
-    const supervised = () => this.superviseTool(toolName, dispatch);
-    return gate ? gate.run(supervised) : supervised();
+    return this.runSupervisedTool(toolName, dispatch);
+  }
+
+  private async runSupervisedTool<T>(name: string, dispatch: () => Promise<T>): Promise<T> {
+    const gate = this.gateSelector(name);
+    const enter = async () => {
+      // Pending evidence may arrive while this preview waits in the read queue.
+      // Release the read slot before acquiring the write slot to avoid cross-gate waits.
+      if (gate !== this.executionGate && isWriteSessionRecoveryBoundary(name) &&
+          this.sessionSupervisor?.writeRecoveryPending) return { reroute: true as const };
+      return { reroute: false as const, result: await this.superviseTool(name, dispatch, gate) };
+    };
+    const outcome = await (gate ? gate.run(enter) : enter());
+    if (outcome.reroute) {
+      return this.executionGate.run(() => this.superviseTool(name, dispatch, this.executionGate));
+    }
+    return outcome.result;
   }
 
   private async isDelegatedToolAvailable(name: string): Promise<boolean> {
@@ -1529,7 +1558,7 @@ export class AbapAdtServer extends Server {
       (!Object.hasOwn(TOOL_MIN_BASIS_RELEASE, name) || isToolAvailableForBasisRelease(name, await this.resolveBasisRelease()));
   }
 
-  private superviseTool<T>(name: string, dispatch: () => Promise<T>): Promise<T> {
+  private superviseTool<T>(name: string, dispatch: () => Promise<T>, heldGate?: ToolExecutionGate): Promise<T> {
     if (name === 'login' || name === 'logout') {
       const operation = async () => {
         const readHttp = this.readSessionSupervisor ? this.adtClient.statelessClone.httpClient : undefined;
@@ -1548,17 +1577,19 @@ export class AbapAdtServer extends Server {
       const execute = () => this.sessionSupervisor?.execute(name, operation) ?? operation();
       return this.readSessionSupervisor?.execute(name, execute) ?? execute();
     }
-    const readDomain = this.readSessionSupervisor && this.gateSelector(name) === this.readExecutionGate;
+    const readDomain = this.readSessionSupervisor && (heldGate === this.readExecutionGate ||
+      name === 'previewAbapChange' || name === 'previewRepositoryObjectImport');
     const supervisor = readDomain ? this.readSessionSupervisor : this.sessionSupervisor;
-    const operation = name === 'previewAbapObjectCreation' || name === 'previewRepositoryObjectCreation'
+    const execute = () => supervisor?.execute(name, dispatch) ?? dispatch();
+    const operation = isWriteSessionRecoveryBoundary(name) && heldGate === this.executionGate
       ? async () => {
-          await this.sessionSupervisor?.recoverWriteSessionIfNeeded();
-          return dispatch();
+          await this.sessionSupervisor?.recoverWriteSessionIfNeeded(true);
+          return execute();
         }
-      : dispatch;
+      : execute;
     return sourceCacheScope.run(this.cacheIdentity, () =>
       cacheableReadRequest.run(Boolean(readDomain && toolOperationClass(name) === 'read-only' && !name.startsWith('preview')),
-        () => supervisor?.execute(name, operation) ?? operation()));
+        operation));
   }
 
   executeToolRequest(call: WorkerCall, signal?: AbortSignal) {
@@ -1574,13 +1605,13 @@ export class AbapAdtServer extends Server {
           name,
           callArguments,
           this.guardrails,
-          (toolName: string) => this.gateSelector(toolName),
+          () => undefined,
           dispatchArgs => {
             const dispatch = () => {
               if (!shared) signal?.throwIfAborted();
               return this.dispatchTool(name, dispatchArgs, shared ? undefined : signal);
             };
-            return this.superviseTool(name, dispatch);
+            return this.runSupervisedTool(name, dispatch);
           },
           result => this.serializeResult(name, result) as import("@modelcontextprotocol/server").CallToolResult,
           error => this.handleError(error) as import("@modelcontextprotocol/server").CallToolResult

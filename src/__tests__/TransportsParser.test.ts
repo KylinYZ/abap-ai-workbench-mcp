@@ -60,6 +60,8 @@ describe('transportDetails 解析（tm:all_objects 真机形态回归）', () =>
 });
 
 describe('transportDetails user workbench tree classification', () => {
+  const modifiableMatch = { number: 'DEVK900001', status: 'D', type: 'K', released: false, owner: 'DEVEL',
+    tasks: [{ number: 'DEVK900002', owner: 'DEVEL', status: 'D' }] };
   function parseDetails(body: string) {
     const http = { request: jest.fn().mockResolvedValue({ body }) } as unknown as Parameters<typeof transportDetails>[0];
     return transportDetails(http, 'DEVK900001');
@@ -71,7 +73,7 @@ describe('transportDetails user workbench tree classification', () => {
       objects: [], links: [], tasks: [],
       detailsResponse: {
         shape: 'USER_WORKBENCH_TREE', requestedNumber: 'DEVK900001',
-        matchingRequests: [{ number: 'DEVK900001', status: 'D', type: 'K', released: false }]
+        matchingRequests: [modifiableMatch]
       }
     });
     expect(details).not.toHaveProperty('tm:number');
@@ -82,6 +84,21 @@ describe('transportDetails user workbench tree classification', () => {
     const details = await parseDetails(TARGET_WORKBENCH_TREE_XML.replace(/DEVK900001/g, 'DEVK900097'));
     expect(details.detailsResponse).toMatchObject({ shape: 'USER_WORKBENCH_TREE', matchingRequests: [] });
     expect(details.objects).toEqual([]);
+  });
+
+  it('keeps creation readback evidence scoped to its matching request without promoting tree fields', async () => {
+    const xml = DIRECT_WORKBENCH_TREE_XML
+      .replace('tm:owner="OTHER"/>', 'tm:owner="OTHER" tm:desc="Other request"><tm:task tm:number="DEVK900098" tm:owner="OTHER" tm:status="D"/></tm:request>')
+      .replace('tm:owner="DEVEL">', 'tm:owner="DEVEL" tm:desc="New &amp; verified request">');
+    const details = await parseDetails(xml);
+    expect(details.detailsResponse?.matchingRequests).toEqual([{
+      ...modifiableMatch, description: 'New & verified request'
+    }]);
+    expect(details.tasks).toEqual([]);
+    expect(details.objects).toEqual([]);
+    for (const field of ['tm:number', 'tm:owner', 'tm:desc', 'tm:status']) {
+      expect(details).not.toHaveProperty(field);
+    }
   });
 
   it.each([
@@ -104,7 +121,7 @@ describe('transportDetails user workbench tree classification', () => {
       </tm:released></tm:target>`);
     const details = await parseDetails(xml);
     expect(details.detailsResponse?.matchingRequests).toEqual([
-      { number: 'DEVK900001', status: 'D', type: 'K', released: false },
+      modifiableMatch,
       { number: 'DEVK900001', status: 'R', type: 'K', released: true }
     ]);
   });

@@ -315,7 +315,7 @@ describe('RepositoryObjectCreationHandlers release gating（M2-A：kind × BASIS
     );
   }
 
-  it.each(['MESSAGE_CLASS', 'DDIC_DOMAIN', 'DATA_ELEMENT', 'CDS_DATA_DEFINITION', 'DATABASE_TABLE', 'DDIC_STRUCTURE'])('751 exposes target uncertainty for %s through the existing release resolver', async objectKind => {
+  it.each(['ABAP_CLASS', 'MESSAGE_CLASS', 'DDIC_DOMAIN', 'DATA_ELEMENT', 'CDS_DATA_DEFINITION', 'DATABASE_TABLE', 'DDIC_STRUCTURE'])('751 exposes target uncertainty for %s through the existing release resolver', async objectKind => {
     const handlers = gatedHandlers(751);
     const listed = await handlers.handle('listRepositoryObjectCreationCapabilities');
     const described = await handlers.handle('describeRepositoryObjectCreation', { objectKind });
@@ -333,7 +333,7 @@ describe('RepositoryObjectCreationHandlers release gating（M2-A：kind × BASIS
   it.each([undefined, 750, 752, 755, 757])('preserves capability output for BASIS %s', async basisRelease => {
     const listed = await gatedHandlers(basisRelease).handle('listRepositoryObjectCreationCapabilities');
     const capabilities = (listed.structuredContent as any).capabilities;
-    for (const objectKind of ['MESSAGE_CLASS', 'DATABASE_TABLE']) {
+    for (const objectKind of ['ABAP_CLASS', 'MESSAGE_CLASS', 'DATABASE_TABLE']) {
       const capability = capabilities.find((item: any) => item.objectKind === objectKind);
       expect(capability).toMatchObject({ available: true, writable: true });
       expect(capability).not.toHaveProperty('currentTargetReleaseState');

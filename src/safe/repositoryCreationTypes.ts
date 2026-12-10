@@ -138,6 +138,8 @@ export interface PreparedRepositoryCreation {
   payload: unknown;
   review: Record<string, unknown>;
   compensationLimits: string[];
+  /** A read-only review on a release where this adapter cannot prepare an executable plan. */
+  previewBlocker?: { code: string; message: string };
 }
 
 export interface RepositoryCreationExecutionResult {

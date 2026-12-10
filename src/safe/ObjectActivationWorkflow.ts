@@ -18,6 +18,7 @@
  * 显式名称的预览冻结根对象身份及全部有非激活证据的关联引用。
  * apply 派发前只读复查归属与范围，激活后复查该范围的非激活残留。
  */
+import { createHash } from 'crypto';
 import type { ActivationResult, InactiveObject, InactiveObjectRecord, SearchResult } from '../adt/index.js';
 import type { AuditEvent } from './AuditLogger.js';
 import { SafeAbapError } from './errors.js';
@@ -82,7 +83,8 @@ export class ObjectActivationWorkflow {
     private readonly client: ObjectActivationClient,
     private readonly policy: SafetyPolicy,
     private readonly plans: ObjectActivationPlanStore,
-    private readonly audit: ActivationAuditSink
+    private readonly audit: ActivationAuditSink,
+    private readonly resolveBasisRelease?: () => Promise<number | undefined>
   ) {}
 
   /**
@@ -100,10 +102,10 @@ export class ObjectActivationWorkflow {
     const objectNames = parseObjectNames(input?.objectNames);
     const objectType = parseObjectType(input.objectType, objectNames);
     // preauditRequested 缺省为 true：与 legacy activate 的默认安全行为保持一致
-    const preauditRequested = input?.preauditRequested === undefined ? true : Boolean(input.preauditRequested);
+    const legacyClassRoots = await this.resolveBasisRelease?.() === 751;
 
     // 只读收集：inactiveObjects 是纯读 ADT 报表
-    const { candidates, diagnostics, targets } = await this.collectInactiveRecords(objectNames, objectType);
+    const { candidates, diagnostics, targets, legacyClassScopeHashes } = await this.collectInactiveRecords(objectNames, objectType, legacyClassRoots);
     const diagnosticResult = objectNames.length > 0 ? { diagnostics } : {};
     if (candidates.length === 0) {
       return {
@@ -131,7 +133,9 @@ export class ObjectActivationWorkflow {
         'adtcore:name': candidate.objectName,
         'adtcore:parentUri': candidate.parentUri
       })),
-      preauditRequested,
+      preauditRequested: resolvePreauditRequested(input, targets, legacyClassRoots),
+      ...(legacyClassRoots ? { legacyClassRoots } : {}),
+      ...(legacyClassScopeHashes ? { legacyClassScopeHashes } : {}),
       ...(objectNames.length > 0 ? { targets } : {})
     };
     const plan = this.plans.create({
@@ -207,7 +211,10 @@ export class ObjectActivationWorkflow {
     if (payload.targets) {
       try {
         const records = await this.readInactiveRecords('DRIFT_CHECK');
-        const current = this.selectTargetCandidates(records, payload.targets);
+        if (payload.legacyClassScopeHashes) {
+          verifyLegacyClassScope(records, payload.targets!, payload.legacyClassScopeHashes);
+        }
+        const current = this.selectTargetCandidates(records, payload.targets, payload.legacyClassRoots);
         const expectedKeys = previewed.objects.map(candidateKey).sort();
         if (current.incomplete || JSON.stringify(current.candidates.map(candidateKey).sort()) !== JSON.stringify(expectedKeys)) {
           throw new SafeAbapError(
@@ -232,7 +239,7 @@ export class ObjectActivationWorkflow {
       result = await this.client.activate(frozenObjects, payload.preauditRequested);
     } catch (error) {
       // 请求异常：远端结果未知（连接中断/超时都可能导致部分激活已生效）
-      return this.failWithUnknownOutcome(activationPlanId, plan, new SafeAbapError(
+      return this.failAfterDispatch(activationPlanId, plan, new SafeAbapError(
         'UNKNOWN_OUTCOME',
         'EXECUTE',
         'The activation request outcome is unknown. Do not create or run a replacement plan until read-only evidence is reviewed.'
@@ -242,19 +249,24 @@ export class ObjectActivationWorkflow {
     }
     const summary = summarizeActivation(result);
     if (!result?.success) {
-      // ADT 明确返回失败：批量激活可能部分生效（部分对象已激活、部分仍失败），
-      // 本地无法判定真实系统状态，因此同样按 RESULT_UNKNOWN 保守处理并停止。
-      return this.failWithUnknownOutcome(activationPlanId, plan, new SafeAbapError(
-        'UNKNOWN_OUTCOME',
+      // ADT 明确返回失败：chkl:messages 含 E/A/X 时是确定性失败证据（V-03），
+      // 报 ACTIVATION_FAILED；其余（无错误清单的失败）仍按结果未知保守处理。
+      // 单对象明确失败有独立终态；批量仍可能部分成功，两者均禁止重放。
+      const deterministicFailure = summary.messages.some(message => /^[EAX]$/i.test(message.type));
+      const failureCode = deterministicFailure ? 'ACTIVATION_FAILED' : 'UNKNOWN_OUTCOME';
+      const failureStatus = deterministicFailure && frozenObjects.length === 1 ? 'ACTIVATION_FAILED' : 'UNKNOWN_OUTCOME';
+      return this.failAfterDispatch(activationPlanId, plan, new SafeAbapError(
+        failureCode,
         'EXECUTE',
-        'ADT reported activation failure. '
+        (deterministicFailure ? 'ADT reported a deterministic activation failure. ' : 'ADT reported activation failure. ')
           + summary.messages.filter(message => /^[EAX]$/i.test(message.type)).map(message => message.shortText).join(' ').slice(0, 1000)
           + ' Review the inactive list before any further activation; individual objects may already have been activated.'
       ), undefined, summary, {
-        category: result?.messages?.some(message => /^[EAX]$/i.test(String(message.type).trim()))
-          ? 'BACKEND_VALIDATION_FAILED' : 'ACTIVATION_INCOMPLETE',
+        category: deterministicFailure ? 'BACKEND_VALIDATION_FAILED'
+          : payload.preauditRequested && result.inactive.length > 0 && result.messages.length === 0
+            ? 'PREAUDIT_INACTIVE_FEED' : 'ACTIVATION_INCOMPLETE',
         phase: 'RESPONSE_RECEIVED'
-      });
+      }, failureStatus);
     }
 
     this.plans.recordStage(activationPlanId, { stage: 'EXECUTE', success: true });
@@ -265,7 +277,7 @@ export class ObjectActivationWorkflow {
           throw new Error('Inactive target records remain.');
         }
       } catch (error) {
-        return this.failWithUnknownOutcome(activationPlanId, plan, new SafeAbapError(
+        return this.failAfterDispatch(activationPlanId, plan, new SafeAbapError(
           'UNKNOWN_OUTCOME', 'VERIFY',
           'Activation was dispatched, but the target inactive scope could not be proven clear. Review read-only evidence before any further activation.'
         ), error instanceof ActivationFeedValidationError ? error : undefined, summary);
@@ -280,24 +292,28 @@ export class ObjectActivationWorkflow {
   }
 
   /**
-   * RESULT_UNKNOWN 终止路径：记录阶段失败、写错误、置 UNKNOWN_OUTCOME、
+   * 请求派发后的终止路径：记录阶段失败、写错误、清除执行载荷、
    * 尽力补一条审计（审计失败不掩盖主错误），最后抛出带 plan 视图的错误。
    */
-  private async failWithUnknownOutcome(
+  private async failAfterDispatch(
     activationPlanId: string,
     plan: ObjectActivationPlan,
     error: SafeAbapError,
     feedFailure?: ActivationFeedValidationError,
     result?: ObjectActivationResultSummary,
-    diagnostic?: Record<string, unknown>
+    diagnostic?: Record<string, unknown>,
+    status: 'UNKNOWN_OUTCOME' | 'ACTIVATION_FAILED' = 'UNKNOWN_OUTCOME'
   ): Promise<never> {
-    this.plans.recordStage(activationPlanId, { stage: error.stage, success: false, message: 'Remote outcome unknown.' });
+    const unknownOutcome = status === 'UNKNOWN_OUTCOME';
+    this.plans.recordStage(activationPlanId, { stage: error.stage, success: false,
+      message: unknownOutcome ? 'Remote outcome unknown.' : 'ADT reported a deterministic single-object activation failure.' });
     this.plans.recordResult(activationPlanId, result, { code: error.code, stage: error.stage, message: error.message });
-    this.plans.setStatus(activationPlanId, 'UNKNOWN_OUTCOME');
+    this.plans.setStatus(activationPlanId, status);
     try {
-      await this.audit.append(activationAuditEvent(plan, this.policy, 'OBJECT_ACTIVATION_UNKNOWN', false, undefined, true));
+      await this.audit.append(activationAuditEvent(plan, this.policy,
+        unknownOutcome ? 'OBJECT_ACTIVATION_UNKNOWN' : 'OBJECT_ACTIVATION_FAILED', false, undefined, unknownOutcome));
     } catch {
-      // 审计失败不掩盖主错误；plan 上保留的 UNKNOWN_OUTCOME 状态是首要重放安全信号。
+      // 审计失败不掩盖主错误；plan 的终态仍阻止重放。
     }
     throw new SafeAbapError(error.code, error.stage, error.message, {
       ...feedFailure?.details, ...(diagnostic ? { diagnostic } : {}), plan: this.status(activationPlanId)
@@ -305,10 +321,11 @@ export class ObjectActivationWorkflow {
   }
 
   /** 清单提供非激活与归属证据，仓库搜索仅用于定位根对象身份。 */
-  private async collectInactiveRecords(objectNames: string[], objectType?: string): Promise<{
+  private async collectInactiveRecords(objectNames: string[], objectType?: string, legacyClassRoots = false): Promise<{
     candidates: InactiveObjectCandidate[];
     diagnostics: ObjectActivationSelectionDiagnostics;
     targets: ObjectActivationTarget[];
+    legacyClassScopeHashes?: Record<string, string>;
   }> {
     const records = await this.readInactiveRecords();
     const diagnostics: ObjectActivationSelectionDiagnostics = {
@@ -353,15 +370,17 @@ export class ObjectActivationWorkflow {
     }
 
     const selected = objectNames.length > 0
-      ? this.selectTargetCandidates(records, targets)
+      ? this.selectTargetCandidates(records, targets, legacyClassRoots)
       : { candidates: [] as InactiveObjectCandidate[], incomplete: false };
     const related = new Set(targets.flatMap(target => targetRecords(records, target)));
+    const legacyClassRecords = this.legacyClassRecords(records, targets, legacyClassRoots);
     for (const record of records) {
       const name = normalizedName(record?.object?.['adtcore:name']);
       const transportName = normalizedName(record?.transport?.['adtcore:name']);
       if (objectNames.length > 0 && !objectNames.includes(name) && !objectNames.includes(transportName) && !related.has(record)) continue;
       diagnostics.matchingRecordCount += 1;
       const target = targets.find(target => uriKey(record.object?.['adtcore:uri']) === uriKey(target.objectUri));
+      if (legacyClassRecords.has(record)) continue;
       const reasons = this.exclusionReasons(record, target);
       if (objectNames.length === 0 && reasons.length === 0) selected.candidates.push(candidateFrom(record.object!));
       if (reasons.length > 0) {
@@ -375,7 +394,8 @@ export class ObjectActivationWorkflow {
       const scoped = targetRecords(records, target);
       if (scoped.length === 0) {
         diagnostics.targetIssues.push({ objectName: target.objectName, code: 'INACTIVE_EVIDENCE_MISSING', message: 'Repository identity exists, but this feed provides no inactive target evidence.' });
-      } else if (scoped.some(record => this.exclusionReasons(record, target).length > 0 || !matchesRootIdentity(record, target))) {
+      } else if (!(legacyClassRoots && this.legacyClassCandidate(scoped, target))
+        && scoped.some(record => this.exclusionReasons(record, target).length > 0 || !matchesRootIdentity(record, target))) {
         diagnostics.targetIssues.push({ objectName: target.objectName, code: 'INCOMPLETE_OBJECT_TREE', message: 'At least one inactive reference in this object scope is ineligible. The entire target scope was excluded.' });
       }
     }
@@ -387,7 +407,27 @@ export class ObjectActivationWorkflow {
     }
     diagnostics.candidateCount = selected.candidates.length;
     diagnostics.truncated = diagnostics.excludedCount > diagnostics.excludedObjects.length;
-    return { candidates: selected.candidates, diagnostics, targets };
+    return {
+      candidates: selected.candidates, diagnostics, targets,
+      legacyClassScopeHashes: legacyClassScopeHashes(records, targets, legacyClassRoots)
+    };
+  }
+
+  /** 751 CLAS 兼容候选经过验证后，其整棵 feed 子树不再参与普通排除诊断。 */
+  private legacyClassRecords(
+    records: InactiveObjectRecord[],
+    targets: ObjectActivationTarget[],
+    legacyClassRoots: boolean
+  ): Set<InactiveObjectRecord> {
+    const selected = new Set<InactiveObjectRecord>();
+    if (!legacyClassRoots) return selected;
+    for (const target of targets) {
+      const scoped = targetRecords(records, target);
+      if (this.legacyClassCandidate(scoped, target)) {
+        for (const record of scoped) selected.add(record);
+      }
+    }
+    return selected;
   }
 
   private async readInactiveRecords(stage: 'PREVIEW' | 'DRIFT_CHECK' | 'VERIFY' = 'PREVIEW'): Promise<InactiveObjectRecord[]> {
@@ -405,11 +445,16 @@ export class ObjectActivationWorkflow {
   }
 
   /** 不因排除某个 include 而生成不完整的对象激活计划。 */
-  private selectTargetCandidates(records: InactiveObjectRecord[], targets: ObjectActivationTarget[]) {
+  private selectTargetCandidates(records: InactiveObjectRecord[], targets: ObjectActivationTarget[], legacyClassRoots = false) {
     const candidates = new Map<string, InactiveObjectCandidate>();
     let incomplete = false;
     for (const target of targets) {
       const scoped = targetRecords(records, target);
+      const root = legacyClassRoots ? this.legacyClassCandidate(scoped, target) : undefined;
+      if (root) {
+        candidates.set(candidateKey(root), root);
+        continue;
+      }
       if (scoped.length === 0 || scoped.some(record => this.exclusionReasons(record, target).length > 0 || !matchesRootIdentity(record, target))) {
         incomplete = true;
         continue;
@@ -420,6 +465,39 @@ export class ObjectActivationWorkflow {
       }
     }
     return { candidates: [...candidates.values()], incomplete };
+  }
+
+  private legacyClassCandidate(scoped: InactiveObjectRecord[], target: ObjectActivationTarget): InactiveObjectCandidate | undefined {
+    if (target.objectType !== 'CLAS/OC') return undefined;
+    const roots = scoped.filter(record => uriKey(record.object?.['adtcore:uri']) === uriKey(target.objectUri));
+    if (roots.length !== 1 || !matchesRootIdentity(roots[0], target)) return undefined;
+    const root = candidateFrom(roots[0].object!);
+    const members = scoped.filter(record => record !== roots[0]);
+    if (!isVerifiedRootReference(root, target) || !members.length || !members.every(record => isLegacyClassMember(record, target))) return undefined;
+    const user = normalizedName(this.policy.sapUser);
+    const owners = new Set(members.map(record => normalizedName(record.object?.user)).filter(Boolean));
+    if (!user || [...owners].some(owner => owner !== user) || (root.user && normalizedName(root.user) !== user)) return undefined;
+    if (!root.user || members.some(record => !normalizedName(record.object?.user) || record.transport)) {
+      // Older feeds omit the object user and attach a linked CTS task to the class members.
+      const tasks = new Set<string>();
+      const requests = new Set<string>();
+      for (const record of members) {
+        const task = record.transport;
+        if (!task?.linked || task.deleted || task['adtcore:type'] !== '/RQ' || normalizedName(task.user) !== user
+          || !/^[A-Z0-9]{10}$/.test(task['adtcore:name'])
+          || !/^\/sap\/bc\/adt\/vit\/wb\/object_type\/%20%20%20%20rq\/object_name\/[a-z0-9]{10}$/i.test(task['adtcore:uri'])
+          || !uriKey(task['adtcore:uri']).endsWith(`/${task['adtcore:name'].toLowerCase()}`)) return undefined;
+        const request = task['adtcore:parentUri'];
+        if (!request) return undefined;
+        const requestIdentity = /^\/sap\/bc\/adt\/vit\/wb\/object_type\/%20%20%20%20rq\/object_name\/([a-z0-9]{10})$/i.exec(uriKey(request));
+        if (!requestIdentity || !/^[A-Z0-9]{10}$/.test(normalizedName(requestIdentity[1]))) return undefined;
+        requests.add(normalizedName(requestIdentity[1]));
+        tasks.add(task['adtcore:name']);
+      }
+      if (tasks.size !== 1 || requests.size !== 1) return undefined;
+    }
+    const attributed = { ...roots[0], object: { ...roots[0].object!, user } };
+    return this.exclusionReasons(attributed, target).length ? undefined : candidateFrom(attributed.object);
   }
 
   private exclusionReasons(record: InactiveObjectRecord, target?: ObjectActivationTarget): Array<{ code: string; message: string }> {
@@ -453,6 +531,50 @@ export class ObjectActivationWorkflow {
     }
     return reasons;
   }
+}
+
+function resolvePreauditRequested(
+  input: PreviewObjectActivationInput,
+  targets: ObjectActivationTarget[],
+  legacyClassRoots: boolean
+): boolean {
+  const requiresPlainActivation = legacyClassRoots && targets.some(target => target.objectType === 'CLAS/OC');
+  if (requiresPlainActivation && input.preauditRequested === undefined) {
+    // ED1 实证：7.51 上 true 只返回清单。缺省自动降级，避免用户再次踩 V-02。
+    return false;
+  }
+  if (requiresPlainActivation && input.preauditRequested === true) {
+    // 显式 true 与 751 语义冲突，拒绝而不是静默改写调用方意图。
+    throw new SafeAbapError(
+      'VALIDATION_FAILED', 'PREVIEW',
+      'SAP Basis 7.51 treats preauditRequested=true as an inactive-object listing instead of activation; request preauditRequested=false for this class target.'
+    );
+  }
+  return input.preauditRequested ?? true;
+}
+
+function isLegacyClassMember(record: InactiveObjectRecord, target: ObjectActivationTarget): boolean {
+  const object = record.object;
+  if (target.objectType !== 'CLAS/OC' || !object || object.deleted
+    || uriKey(object['adtcore:parentUri']) !== uriKey(target.objectUri)) return false;
+  const candidate = candidateFrom(object);
+  const root = uriKey(target.objectUri);
+  const uri = uriKey(candidate.objectUri);
+  if (candidate.objectType === 'CLAS/OM/PUBLIC') {
+    // ED1 V-02 identifies a method by a 30-character class field plus method name.
+    const name = String(object['adtcore:name'] || '');
+    const method = name.slice(30);
+    return name.slice(0, 30) === target.objectName.padEnd(30, ' ')
+      && /^[A-Z_][A-Z0-9_]*$/.test(method)
+      && uri === `${root}/source/main#type=clas%2fom;name=${encodeURIComponent(method).toLowerCase()}`;
+  }
+  const include = /^CLAS\/OCN\/(DEFINITIONS|IMPLEMENTATIONS|MACROS|TESTCLASSES)$/.exec(candidate.objectType);
+  if (include) return candidate.objectName === target.objectName && uri === `${root}/includes/${include[1].toLowerCase()}`;
+  if (['CLAS/OSI', 'CLAS/OSO', 'CLAS/OSU'].includes(candidate.objectType)) {
+    return candidate.objectName === target.objectName
+      && uri === `${root}/source/main#type=${encodeURIComponent(candidate.objectType).toLowerCase()};name=${encodeURIComponent(target.objectName).toLowerCase()}`;
+  }
+  return false;
 }
 
 class ActivationFeedValidationError extends SafeAbapError {
@@ -504,6 +626,61 @@ function targetKey(target: ObjectActivationTarget): string {
 
 function candidateKey(candidate: InactiveObjectCandidate): string {
   return JSON.stringify([targetKey(candidate), uriKey(candidate.parentUri), normalizedName(candidate.user)]);
+}
+
+/**
+ * 751 CLAS 只发送类根，但兼容选择验证了整棵 feed 子树；owner/task/引用形状
+ * 变化都属于漂移。按目标身份冻结完整子树指纹，apply 前重新比对。
+ */
+/** 只冻结已通过 751 CLAS 兼容验证的目标子树；未验证目标没有兼容计划。 */
+function legacyClassScopeHashes(
+  records: InactiveObjectRecord[],
+  targets: ObjectActivationTarget[],
+  legacyClassRoots: boolean
+): Record<string, string> | undefined {
+  if (!legacyClassRoots || targets.length === 0) return undefined;
+  const result: Record<string, string> = {};
+  for (const target of targets) {
+    const scoped = targetRecords(records, target);
+    if (!scoped.length) continue;
+    result[targetKey(target)] = createHash('sha256').update(JSON.stringify(
+      scoped.map(legacyScopeRecordKey).sort()
+    )).digest('hex');
+  }
+  return result;
+}
+
+function legacyScopeRecordKey(record: InactiveObjectRecord): string {
+  const object = record.object;
+  return JSON.stringify([
+    object ? normalizedName(object['adtcore:type']) : '', object ? normalizedName(object['adtcore:name']) : '',
+    object ? uriKey(object['adtcore:uri']) : '', object ? uriKey(object['adtcore:parentUri']) : '',
+    object ? normalizedName(object.user) : '', object ? object.deleted : false,
+    record.transport ? normalizedName(record.transport['adtcore:type']) : '',
+    record.transport ? normalizedName(record.transport['adtcore:name']) : '',
+    record.transport ? uriKey(record.transport['adtcore:uri']) : '',
+    record.transport ? uriKey(record.transport['adtcore:parentUri']) : '',
+    record.transport ? normalizedName(record.transport.user) : '',
+    record.transport ? record.transport.deleted : false,
+    record.transport?.linked === true
+  ]);
+}
+
+/** apply 前重建完整子树指纹；缺失、新增、归属或任务链变化一律视为漂移。 */
+function verifyLegacyClassScope(
+  records: InactiveObjectRecord[],
+  targets: ObjectActivationTarget[],
+  expected: Record<string, string>
+): void {
+  const current = legacyClassScopeHashes(records, targets, true) || {};
+  for (const [targetKey, expectedHash] of Object.entries(expected)) {
+    if (current[targetKey] !== expectedHash) {
+      throw new SafeAbapError(
+        'STATE_DRIFT', 'DRIFT_CHECK',
+        'The current inactive class compatibility scope differs from the preview. Create a new preview before activation.'
+      );
+    }
+  }
 }
 
 function isVerifiedRootReference(candidate: InactiveObjectCandidate, target?: ObjectActivationTarget): boolean {

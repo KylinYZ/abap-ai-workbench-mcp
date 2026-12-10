@@ -142,6 +142,24 @@ describe('controlled repository creation adapters', () => {
     expect(client.validateControlledTableShell).toHaveBeenCalledTimes(1)
   })
 
+  it('returns 751 table review evidence after an unavailable native validation route', async () => {
+    const client = tableClient()
+    client.validateControlledTableShell.mockRejectedValue({ status: 404 })
+    client.runQuery = jest.fn().mockResolvedValueOnce({ values: [] }).mockResolvedValueOnce({ values: [{ OBJ_NAME: 'ZZIF_MCP_TEST' }] })
+    const adapter = new DatabaseTableCreationAdapter(client, policy)
+    const prepared = await adapter.prepare({
+      name: 'ZZIF_MCP_TEST', description: 'Test table', packageName: 'Z001', transportRequest: 'S4HK900009',
+      fields: [{ name: 'CLIENT', key: true, type: 'CLNT' }]
+    }, { ...plan({} as PreparedRepositoryCreation).context, basisRelease: 751 })
+    expect(prepared).toMatchObject({
+      previewBlocker: { code: 'TABLE_CREATION_LIFECYCLE_UNVERIFIED' },
+      review: { absenceEvidence: { DD02L: { state: 'ABSENT' }, TADIR: { state: 'PRESENT' } } }
+    })
+    expect(prepared.payload).toBeUndefined()
+    expect(client.runQuery).toHaveBeenCalledTimes(2)
+    expect(client.createControlledTableShell).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['OBJECT_SEARCH', 'searchObject', '/sap/bc/adt/repository/informationsystem/search'],
     ['PACKAGE_METADATA', 'readControlledPackage', '/sap/bc/adt/packages/z001'],

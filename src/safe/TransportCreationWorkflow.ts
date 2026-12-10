@@ -201,7 +201,6 @@ export class TransportCreationWorkflow {
     if (!payload) {
       throw new SafeAbapError('PLAN_NOT_EXECUTABLE', 'transport-creation-plan', 'Transport creation plan payload is unavailable.');
     }
-
     // 进入 RUNNING：同一 plan 从此不可再次 apply；确认方式由确认层如实传入
     const plan = this.plans.beginRun(transportCreationPlanId, context, confirmationMode);
     if (payload.compatibilityTransportLayer !== undefined) {
@@ -266,9 +265,9 @@ export class TransportCreationWorkflow {
     this.plans.recordStage(transportCreationPlanId, { stage: 'EXECUTE', success: true });
 
     // 创建已完成：后续只按已知号码读取，任何失败均不重放创建。
-    let readback: TransportRequest;
+    let summary: TransportCreationResultSummary;
     try {
-      readback = await this.readCreatedTransport(createdNumber, plan);
+      summary = await this.readCreatedTransport(createdNumber, plan);
     } catch (error) {
       const failure = error instanceof SafeAbapError && error.code === 'UNKNOWN_OUTCOME' && error.stage === 'READBACK'
         ? error : new SafeAbapError(
@@ -282,16 +281,6 @@ export class TransportCreationWorkflow {
         { ...failure.details, transportNumber: createdNumber }
       ));
     }
-    const readbackNumber = String(readback?.['tm:number'] || '').trim();
-
-    const summary: TransportCreationResultSummary = {
-      kind: 'TRANSPORT_CREATION',
-      transportNumber: readbackNumber,
-      owner: String(readback?.['tm:owner'] || '').trim(),
-      description: String(readback?.['tm:desc'] || '').trim(),
-      status: String(readback?.['tm:status'] || '').trim(),
-      taskCount: Array.isArray(readback?.tasks) ? readback.tasks.length : 0
-    };
     this.plans.recordStage(transportCreationPlanId, { stage: 'READBACK', success: true });
     this.plans.recordResult(transportCreationPlanId, summary);
     this.plans.setStatus(transportCreationPlanId, 'SUCCEEDED');
@@ -301,7 +290,7 @@ export class TransportCreationWorkflow {
     return { status: 'success', plan: this.status(transportCreationPlanId) };
   }
 
-  private async readCreatedTransport(createdNumber: string, plan: TransportCreationPlan): Promise<TransportRequest> {
+  private async readCreatedTransport(createdNumber: string, plan: TransportCreationPlan): Promise<TransportCreationResultSummary> {
     const expected = {
       'tm:number': createdNumber,
       'tm:owner': plan.context.sapUser,
@@ -320,6 +309,9 @@ export class TransportCreationWorkflow {
           || !isRetryableRegistrationReadError(error)) throw error;
         continue;
       }
+      if (!String(readback?.['tm:number'] ?? '').trim() && readback?.detailsResponse?.shape === 'USER_WORKBENCH_TREE') {
+        return this.verifyWorkbenchTree(readback.detailsResponse, createdNumber, plan);
+      }
       missingFields = [];
       for (const [field, expectedValue] of Object.entries(expected)) {
         const actual = String(readback?.[field as keyof typeof expected] ?? '').trim();
@@ -331,11 +323,41 @@ export class TransportCreationWorkflow {
             + 'Inspect the request read-only in SE09/SE10 before any further action.');
         }
       }
-      if (missingFields.length === 0) return readback;
+      if (missingFields.length === 0) {
+        return {
+          kind: 'TRANSPORT_CREATION', transportNumber: createdNumber,
+          owner: expected['tm:owner'], description: expected['tm:desc'], status: expected['tm:status'],
+          taskCount: Array.isArray(readback.tasks) ? readback.tasks.length : 0
+        };
+      }
     }
     throw new SafeAbapError('UNKNOWN_OUTCOME', 'READBACK',
       `Transport ${createdNumber} read-back is incomplete after ${READBACK_ATTEMPTS} attempts `
       + `(${missingFields.join(', ')}). Inspect the request read-only in SE09/SE10 before any further action.`);
+  }
+
+  private verifyWorkbenchTree(
+    response: NonNullable<TransportRequest['detailsResponse']>,
+    createdNumber: string,
+    plan: TransportCreationPlan
+  ): TransportCreationResultSummary {
+    const match = response.requestedNumber === createdNumber && response.matchingRequests.length === 1
+      ? response.matchingRequests[0] : undefined;
+    const owner = plan.context.sapUser.trim().toUpperCase();
+    const tasks = match?.tasks ?? [];
+    if (match?.number === createdNumber && !match.released && match.status === 'D'
+      && (match.type === undefined || match.type === 'K') && owner && match.owner?.toUpperCase() === owner
+      && match.description === plan.target.requestText
+      && new Set(tasks.map(task => task.number)).size === tasks.length
+      && tasks.every(task => /^[A-Z0-9]{10}$/.test(task.number) && task.number !== createdNumber)
+      && tasks.some(task => task.owner.toUpperCase() === owner && task.status === 'D')) {
+      return {
+        kind: 'TRANSPORT_CREATION', transportNumber: createdNumber,
+        owner: match.owner, description: match.description, status: match.status, taskCount: tasks.length
+      };
+    }
+    throw new SafeAbapError('UNKNOWN_OUTCOME', 'READBACK',
+      `The workbench tree does not verify transport ${createdNumber}. Inspect the request read-only in SE09/SE10 before any further action.`);
   }
 
   /**

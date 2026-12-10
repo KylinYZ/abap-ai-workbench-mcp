@@ -1,3 +1,4 @@
+import { isSessionExpiredError } from '../adt/index.js';
 import { SafeAbapError, type SafeErrorCode } from './errors.js';
 
 export type PreviewDiagnosticStage =
@@ -24,7 +25,9 @@ export function previewDiagnosticError(
     if (/already released/i.test(error.message)) diagnostic.category = 'REQUEST_RELEASED';
     else if (/not available for this package/i.test(error.message)) diagnostic.category = 'REQUEST_UNAVAILABLE';
   }
-  const guidance = isCts
+  const guidance = diagnostic.category === 'SESSION_EXPIRED'
+    ? 'Restore the SAP session and create a fresh preview.'
+    : isCts
     ? 'Inspect the package and request in SE09/SE10. If a new workbench request is needed, create it manually there. '
       + 'An existing request still requires proof that it is modifiable and applicable to the target object. '
       + 'Ask the administrator to verify the ADT endpoint and authorizations before creating a fresh preview.'
@@ -33,7 +36,7 @@ export function previewDiagnosticError(
     ? context.objectName : undefined;
   const sourcePart = context.sourcePart && /^[a-z_]{1,32}$/.test(context.sourcePart)
     ? context.sourcePart : undefined;
-  return new SafeAbapError(code, stage,
+  const failure = new SafeAbapError(code, stage,
     `${context.operation} failed${objectName ? ` for ${objectName}` : ''} (${diagnostic.category}). ${guidance}`,
     {
       diagnostic: {
@@ -46,6 +49,8 @@ export function previewDiagnosticError(
         ...(isCts ? { existingRequestValidation: 'REQUIRED', compatibilityFallback: 'UNPROVEN_FOR_THIS_WORKFLOW' } : {})
       }
     });
+  if (diagnostic.category === 'SESSION_EXPIRED') Object.defineProperty(failure, 'cause', { value: error });
+  return failure;
 }
 
 export function backendDiagnostic(error: unknown): { category: string; httpStatus?: number; backendCode?: string } {
@@ -67,7 +72,8 @@ export function backendDiagnostic(error: unknown): { category: string; httpStatu
   }
   const text = signals.join(' ');
   let category = 'UNCLASSIFIED_FAILURE';
-  if (httpStatus === 401 || httpStatus === 403 || /\b(?:not authorized|unauthorized|forbidden|no authorization|insufficient authorizations?|permission denied)\b/i.test(text)) {
+  if (isSessionExpiredError(error) && (httpStatus === 400 || httpStatus === 403)) category = 'SESSION_EXPIRED';
+  else if (httpStatus === 401 || httpStatus === 403 || /\b(?:not authorized|unauthorized|forbidden|no authorization|insufficient authorizations?|permission denied)\b/i.test(text)) {
     category = 'AUTHORIZATION_DENIED';
   }
   else if (httpStatus === 408 || httpStatus === 504 || ['ETIMEDOUT', 'ECONNABORTED'].includes(backendCode ?? '')
