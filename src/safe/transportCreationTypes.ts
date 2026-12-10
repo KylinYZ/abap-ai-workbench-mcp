@@ -65,6 +65,7 @@ export interface TransportCreationPayload {
   requestText: string;      // REQUEST_TEXT
   devClass: string;         // DEVCLASS
   transportLayer?: string;  // 可选 transportLayer 查询参数
+  compatibilityTransportLayer?: string; // 751 TDEVC 兼容预检的包层基线，仅供写前复查
 }
 
 /** 单个执行阶段记录（时间戳由 store 写入）。 */
@@ -131,6 +132,11 @@ export interface TransportCreationPreviewResult {
   status: 'preview';
   plan: TransportCreationPlanView;
   confirmationRequired: true;
+  compatibilityPreflight?: {
+    channel: 'TDEVC';
+    transportLayer: string;
+    sapRouteCheck: 'DEFERRED_TO_CREATE';
+  };
 }
 
 /**

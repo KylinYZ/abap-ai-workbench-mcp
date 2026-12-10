@@ -10,7 +10,7 @@
  * - 安全规则：
  *   - 仅接受 server 生成 plan 的 id，不接受调用方拼装的任意对象引用（ADT URI、
  *     XML、JSON 均不可作为输入），杜绝 legacy 原子工具的任意 URL 攻击面。
- *   - 激活失败或远端结果未知时，plan 置 UNKNOWN_OUTCOME 并停止：
+ *   - 单对象明确失败置 ACTIVATION_FAILED，批量或远端结果未知置 UNKNOWN_OUTCOME：
  *     不自动重试、不自动删除、不得创建替代 plan 前不先人工只读取证。
  */
 import type { ActivationResult, InactiveObject } from '../adt/index.js';
@@ -21,13 +21,14 @@ import type { ToolProfile } from './types.js';
  * - PREVIEWED：preview 已冻结目标集合，等待原生确认与 apply。
  * - RUNNING：已确认，激活请求正在执行（同一 plan 不允许并发/重复 apply）。
  * - SUCCEEDED：ADT 明确返回 success=true，激活完成。
- * - UNKNOWN_OUTCOME：激活请求异常或 ADT 返回 success=false；此时部分对象可能
+ * - ACTIVATION_FAILED：单对象收到 E/A/X checklist，终结且禁止重放。
+ * - UNKNOWN_OUTCOME：激活请求异常或批量/无明确错误的失败；此时部分对象可能
  *   已激活，本地无法判定真实状态，plan 终结且禁止重试（RESULT_UNKNOWN 语义）。
  * - FAILED：本地前置步骤（审计写入等）失败，远端从未被调用。
  * - EXPIRED：plan 超过 TTL 未被 apply，自动终结。
  */
 export type ObjectActivationStatus =
-  | 'PREVIEWED' | 'RUNNING' | 'SUCCEEDED' | 'UNKNOWN_OUTCOME' | 'FAILED' | 'EXPIRED';
+  | 'PREVIEWED' | 'RUNNING' | 'SUCCEEDED' | 'ACTIVATION_FAILED' | 'UNKNOWN_OUTCOME' | 'FAILED' | 'EXPIRED';
 
 /**
  * plan 绑定的 SAP 上下文。apply/status 时会重新校验当前会话上下文与
@@ -60,6 +61,8 @@ export interface InactiveObjectCandidate {
 export interface ObjectActivationPayload {
   objects: InactiveObject[];      // 精确 ADT 对象引用集合
   preauditRequested: boolean;     // 是否请求 ADT 预审计（与 legacy activate 语义一致）
+  legacyClassRoots?: boolean;
+  legacyClassScopeHashes?: Record<string, string>; // 751 CLAS 完整 feed 子树指纹，按目标身份冻结
   targets?: ObjectActivationTarget[]; // 显式目标的服务端身份，供范围漂移与激活后复查使用
 }
 

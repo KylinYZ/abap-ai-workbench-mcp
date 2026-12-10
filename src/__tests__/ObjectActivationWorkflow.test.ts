@@ -13,6 +13,7 @@ import { ObjectActivationPlanStore } from '../safe/ObjectActivationPlanStore';
 import { ObjectActivationWorkflow } from '../safe/ObjectActivationWorkflow';
 import type { InactiveObjectRecord } from '../adt/index.js';
 import type { ObjectActivationPreviewResult, PreviewObjectActivationInput } from '../safe/objectActivationTypes.js';
+import type { ObjectActivationSelectionDiagnostics } from '../safe/ObjectActivationWorkflow.js';
 import { inactiveObjects, InactiveObjectFeedDecodeError } from '../adt/api/activate';
 import { SafeAbapError } from '../safe/errors';
 import type { AdtHTTP } from '../adt/AdtHTTP';
@@ -25,7 +26,8 @@ import { parseOfflineActivation } from './fixtures/activation';
  * no_inactive_objects 分支由专门用例断言。
  */
 async function expectPreview(workflow: ObjectActivationWorkflow, input: PreviewObjectActivationInput = {}) {
-  const result: ObjectActivationPreviewResult | { status: 'no_inactive_objects' } = await workflow.preview(input);
+  const result: ObjectActivationPreviewResult & { diagnostics?: ObjectActivationSelectionDiagnostics } |
+    { status: 'no_inactive_objects'; diagnostics?: ObjectActivationSelectionDiagnostics } = await workflow.preview(input);
   if (result.status !== 'preview') throw new Error(`Expected a preview plan but got ${result.status}`);
   return result;
 }
@@ -131,10 +133,118 @@ function setup(overrides: Record<string, unknown> = {}, ttlMs = 60_000) {
   const audit = { append: jest.fn(async event => { auditEvents.push(event); }) };
   const store = new ObjectActivationPlanStore(ttlMs, () => clock.now, () => 'activation-1');
   const workflow = new ObjectActivationWorkflow(client as never, policy, store, audit);
-  return { workflow, client, auditEvents, store, policy, clock };
+  const workflow751 = new ObjectActivationWorkflow(client as never, policy, store, audit, async () => 751);
+  return { workflow, workflow751, client, auditEvents, store, policy, clock };
+}
+
+/** 与 ED1 V-02 原始 7.51 feed 对应的条目形状：空 owner 根、members 带 linked CTS 任务。 */
+function legacyClassTree(): InactiveObjectRecord[] {
+  const rootUri = '/sap/bc/adt/oo/classes/zed1v02d';
+  const requestUri = '/sap/bc/adt/vit/wb/object_type/%20%20%20%20rq/object_name/ED1K925379';
+  const taskUri = '/sap/bc/adt/vit/wb/object_type/%20%20%20%20rq/object_name/ED1K925380';
+  const task = {
+    'adtcore:uri': taskUri, 'adtcore:type': '/RQ', 'adtcore:name': 'ED1K925380',
+    'adtcore:parentUri': requestUri, 'adtcore:description': 'MCP DDIC handler ZCL_MCP_DDIC_HANDLER'
+  };
+  const transport = { ...task, user: 'DEVUSER', deleted: false, linked: true };
+  const object = (uri: string, type: string, parentUri?: string): InactiveObjectRecord['object'] => ({
+    'adtcore:uri': uri, 'adtcore:type': type, 'adtcore:name': 'ZED1V02D', 'adtcore:parentUri': parentUri ?? '',
+    user: '', deleted: false
+  });
+  const member = (uri: string, type: string): InactiveObjectRecord => ({ object: object(uri, type, rootUri), transport });
+  return [
+    { object: object(rootUri, 'CLAS/OC') },
+    member(`${rootUri}/includes/definitions`, 'CLAS/OCN/definitions'),
+    member(`${rootUri}/includes/implementations`, 'CLAS/OCN/implementations'),
+    member(`${rootUri}/includes/macros`, 'CLAS/OCN/macros'),
+    member(`${rootUri}/includes/testclasses`, 'CLAS/OCN/testclasses'),
+    member(`${rootUri}/source/main#type=CLAS%2FOSI;name=ZED1V02D`, 'CLAS/OSI'),
+    member(`${rootUri}/source/main#type=CLAS%2FOSO;name=ZED1V02D`, 'CLAS/OSO'),
+    member(`${rootUri}/source/main#type=CLAS%2FOSU;name=ZED1V02D`, 'CLAS/OSU')
+  ];
 }
 
 describe('ObjectActivationWorkflow', () => {
+  async function ed1MethodRecords() {
+    // Minimal V-02 feed shape, with only the SAP user anonymized.
+    const body = `<ioc:inactiveObjects xmlns:ioc="http://www.sap.com/abapxml/inactiveCtsObjects" xmlns:adtcore="http://www.sap.com/adt/core">
+      <ioc:entry><ioc:object ioc:user="DEVUSER" ioc:deleted="false">
+        <ioc:ref adtcore:uri="/sap/bc/adt/oo/classes/zed1v04n" adtcore:type="CLAS/OC" adtcore:name="ZED1V04N"/>
+      </ioc:object><ioc:transport/></ioc:entry>
+      <ioc:entry><ioc:object ioc:user="DEVUSER" ioc:deleted="false">
+        <ioc:ref adtcore:uri="/sap/bc/adt/oo/classes/zed1v04n/source/main#type=CLAS%2FOM;name=HELLO"
+          adtcore:type="CLAS/OM/public" adtcore:name="ZED1V04N                      HELLO" adtcore:parentUri="/sap/bc/adt/oo/classes/zed1v04n"/>
+      </ioc:object><ioc:transport ioc:user="DEVUSER" ioc:linked="true">
+        <ioc:ref adtcore:uri="/sap/bc/adt/vit/wb/object_type/%20%20%20%20rq/object_name/ED1K925380" adtcore:type="/RQ"
+          adtcore:name="ED1K925380" adtcore:parentUri="/sap/bc/adt/vit/wb/object_type/%20%20%20%20rq/object_name/ED1K925379"/>
+      </ioc:transport></ioc:entry>
+    </ioc:inactiveObjects>`;
+    return inactiveObjects({ request: jest.fn().mockResolvedValue({ body }) } as unknown as AdtHTTP);
+  }
+
+  it('activates only the class root from the actual V02 public-method feed', async () => {
+    const records = await ed1MethodRecords();
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue(records) });
+    const preview = await expectPreview(test.workflow751, { objectNames: ['ZED1V04N'], objectType: 'CLAS/OC' });
+    expect(preview.plan.objects).toHaveLength(1);
+    await test.workflow751.apply('activation-1');
+    expect(test.client.activate).toHaveBeenCalledWith([{
+      'adtcore:uri': '/sap/bc/adt/oo/classes/zed1v04n', 'adtcore:type': 'CLAS/OC',
+      'adtcore:name': 'ZED1V04N', 'adtcore:parentUri': ''
+    }], false);
+  });
+
+  it.each(['name', 'fragment', 'owner', 'type'])('excludes the whole 751 class on invalid method %s evidence', async change => {
+    const records = await ed1MethodRecords();
+    const member = records.find(record => record.object?.['adtcore:type'] === 'CLAS/OM/public')!.object!;
+    if (change === 'name') member['adtcore:name'] = 'ZOTHER'.padEnd(30) + 'HELLO';
+    if (change === 'fragment') member['adtcore:uri'] += ';other=1';
+    if (change === 'owner') member.user = 'OTHER';
+    if (change === 'type') member['adtcore:type'] = 'CLAS/OM/unknown';
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue(records) });
+    await expect(test.workflow751.preview({ objectNames: ['ZED1V04N'], objectType: 'CLAS/OC' }))
+      .resolves.toMatchObject({ status: 'no_inactive_objects' });
+    expect(test.client.activate).not.toHaveBeenCalled();
+  });
+
+  it('checks the actual method fragment for drift before activation', async () => {
+    const records = await ed1MethodRecords();
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue(records) });
+    await expectPreview(test.workflow751, { objectNames: ['ZED1V04N'], objectType: 'CLAS/OC' });
+    const changed = structuredClone(records);
+    changed.find(record => record.object?.['adtcore:type'] === 'CLAS/OM/public')!.object!['adtcore:uri'] += ';changed=1';
+    test.client.inactiveObjects.mockResolvedValue(changed);
+    await expect(test.workflow751.apply('activation-1')).rejects.toMatchObject({ code: 'STATE_DRIFT' });
+    expect(test.client.activate).not.toHaveBeenCalled();
+  });
+
+  it('keeps fragment-bearing method references excluded outside the 751 branch', async () => {
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue(await ed1MethodRecords()) });
+    await expect(test.workflow.preview({ objectNames: ['ZED1V04N'], objectType: 'CLAS/OC' }))
+      .resolves.toMatchObject({ status: 'no_inactive_objects' });
+  });
+
+  it.each(['E', 'A', 'X'])('records a single-object %s checklist failure consistently and consumes its plan', async severity => {
+    const test = setup({ activate: jest.fn().mockResolvedValue({ success: false,
+      messages: [{ type: severity, shortText: 'Object activation failed' }], inactive: [] }) });
+    await expectPreview(test.workflow, { objectNames: ['ZCL_ALPHA'] });
+    await expect(test.workflow.apply('activation-1')).rejects.toMatchObject({ code: 'ACTIVATION_FAILED',
+      details: { plan: { status: 'ACTIVATION_FAILED', primaryError: { code: 'ACTIVATION_FAILED' } } } });
+    const plan = test.store.get('activation-1');
+    expect(plan.payload).toBeUndefined();
+    expect(plan.terminalAt).toBeDefined();
+    expect(plan.stages.at(-1)).toMatchObject({ stage: 'EXECUTE', success: false });
+    expect(test.auditEvents.at(-1)).toMatchObject({ eventType: 'OBJECT_ACTIVATION_FAILED', success: false, unknownOutcome: false });
+    await expect(test.workflow.apply('activation-1')).rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
+    expect(test.client.activate).toHaveBeenCalledTimes(1);
+  });
+
+  it('classifies a preaudit inactive feed without inventing checklist errors', async () => {
+    const test = setup({ activate: jest.fn(() => parseOfflineActivation(syntheticInactiveObjectsXml)) });
+    await expectPreview(test.workflow, { objectNames: ['ZCL_ALPHA'] });
+    await expect(test.workflow.apply('activation-1')).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME',
+      details: { diagnostic: { category: 'PREAUDIT_INACTIVE_FEED' }, plan: { status: 'UNKNOWN_OUTCOME', result: { messages: [] } } } });
+  });
   it('previews from inactive objects only, freezes a bounded plan, and never activates during preview', async () => {
     const test = setup();
     const result = await expectPreview(test.workflow);
@@ -228,6 +338,67 @@ describe('ObjectActivationWorkflow', () => {
     expect(applied).toMatchObject({ plan: { status: 'SUCCEEDED', result: { verification: 'inactive-feed-clear' } } });
     expect(test.client.activate).toHaveBeenCalledWith(payload.objects, true);
     expect(test.client.inactiveObjects).toHaveBeenCalledTimes(3);
+  });
+
+  it('selects the verified 751 class root with linked task evidence and freezes the complete feed scope', async () => {
+    const records = legacyClassTree();
+    const searchObject = jest.fn().mockResolvedValue([{
+      'adtcore:name': 'ZED1V02D', 'adtcore:type': 'CLAS/OC', 'adtcore:uri': records[0].object!['adtcore:uri']
+    }]);
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue(records), searchObject });
+    const result = await expectPreview(test.workflow751, { objectNames: ['ZED1V02D'], objectType: 'CLAS/OC' });
+
+    expect(result.plan.objects).toEqual([expect.objectContaining({
+      objectType: 'CLAS/OC', objectName: 'ZED1V02D', objectUri: records[0].object!['adtcore:uri'], user: 'DEVUSER'
+    })]);
+    expect(result.diagnostics).toMatchObject({
+      candidateCount: 1, excludedCount: 0, targetIssues: [],
+      excludedObjects: []
+    });
+    const payload = test.store.get('activation-1').payload!;
+    expect(payload.preauditRequested).toBe(false);
+    expect(payload.legacyClassRoots).toBe(true);
+    expect(Object.keys(payload.legacyClassScopeHashes!)).toHaveLength(1);
+    expect(payload.legacyClassScopeHashes![Object.keys(payload.legacyClassScopeHashes!)[0]]).toMatch(/^[0-9a-f]{64}$/);
+
+    await test.workflow751.apply('activation-1');
+    expect(test.client.activate).toHaveBeenCalledWith([expect.objectContaining({
+      'adtcore:uri': records[0].object!['adtcore:uri'], 'adtcore:type': 'CLAS/OC', 'adtcore:name': 'ZED1V02D', 'adtcore:parentUri': ''
+    })], false);
+    expect(test.client.inactiveObjects).toHaveBeenCalledTimes(3);
+  });
+
+  it('rejects a 751 class target with incomplete task evidence, malformed members, or a plain preaudit request', async () => {
+    const records = legacyClassTree();
+    delete (records[1].transport! as Partial<NonNullable<InactiveObjectRecord['transport']>>)['adtcore:parentUri'];
+    const searchObject = jest.fn().mockResolvedValue([{
+      'adtcore:name': 'ZED1V02D', 'adtcore:type': 'CLAS/OC', 'adtcore:uri': records[0].object!['adtcore:uri']
+    }]);
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue(records), searchObject });
+    await expect(test.workflow751.preview({ objectNames: ['ZED1V02D'], objectType: 'CLAS/OC' })).resolves.toMatchObject({
+      status: 'no_inactive_objects', diagnostics: { targetIssues: [{ code: 'INCOMPLETE_OBJECT_TREE' }] }
+    });
+
+    const plainRequest = setup({ inactiveObjects: jest.fn().mockResolvedValue(legacyClassTree()), searchObject });
+    await expect(plainRequest.workflow751.preview({ objectNames: ['ZED1V02D'], objectType: 'CLAS/OC', preauditRequested: true }))
+      .rejects.toMatchObject({ code: 'VALIDATION_FAILED', stage: 'PREVIEW' });
+    expect(plainRequest.client.activate).not.toHaveBeenCalled();
+  });
+
+  it('treats ownership, task chain, member shape, and extra member changes as 751 scope drift', async () => {
+    const records = legacyClassTree();
+    const searchObject = jest.fn().mockResolvedValue([{
+      'adtcore:name': 'ZED1V02D', 'adtcore:type': 'CLAS/OC', 'adtcore:uri': records[0].object!['adtcore:uri']
+    }]);
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue(records), searchObject });
+    await expectPreview(test.workflow751, { objectNames: ['ZED1V02D'], objectType: 'CLAS/OC' });
+
+    const current = structuredClone(records);
+    current[1].transport!.linked = false;
+    test.client.inactiveObjects.mockResolvedValue(current);
+    await expect(test.workflow751.apply('activation-1')).rejects.toMatchObject({ code: 'STATE_DRIFT', stage: 'DRIFT_CHECK' });
+    expect(test.client.activate).not.toHaveBeenCalled();
+    expect(test.workflow751.status('activation-1')).toMatchObject({ status: 'FAILED', primaryError: { stage: 'DRIFT_CHECK' } });
   });
 
   it('discovers an exact repository root absent from the feed while requiring inactive owned child references', async () => {
@@ -821,7 +992,7 @@ describe('ObjectActivationWorkflow', () => {
     const test = setup({ activate: jest.fn(() => parseOfflineActivation()) });
     await test.workflow.preview({});
     const failure = await test.workflow.apply('activation-1').catch(error => error);
-    expect(failure).toMatchObject({ code: 'UNKNOWN_OUTCOME', details: {
+    expect(failure).toMatchObject({ code: 'ACTIVATION_FAILED', details: {
       diagnostic: { category: 'BACKEND_VALIDATION_FAILED' }, plan: { status: 'UNKNOWN_OUTCOME', result: {
         messageCount: 3, messages: [
           { objDescr: 'ZINCOMPLETE', type: 'E', line: 12, shortText: '未定义域或数据类型' },
@@ -862,7 +1033,7 @@ describe('ObjectActivationWorkflow', () => {
     const failure = await test.workflow.apply('activation-1').catch(error => error);
     const serialized = JSON.stringify(failure.toResponse());
     expect(failure).toMatchObject({
-      code: 'UNKNOWN_OUTCOME',
+      code: 'ACTIVATION_FAILED',
       details: { diagnostic: { category: 'BACKEND_VALIDATION_FAILED', phase: 'RESPONSE_RECEIVED' } }
     });
     expect(failure.toResponse()).toMatchObject({ error: { details: { plan: {
@@ -889,6 +1060,17 @@ describe('ObjectActivationWorkflow', () => {
       details: { plan: { status: 'UNKNOWN_OUTCOME' } }
     });
     expect(test.client.activate).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes preauditRequested=true through for PROG targets on 751 per V-01', async () => {
+    const records = [inactiveRecords()[1]];
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue(records) });
+    const result = await expectPreview(test.workflow751, { objectNames: ['ZPROG_BETA'], preauditRequested: true });
+    expect(test.store.get('activation-1').payload!.preauditRequested).toBe(true);
+
+    await test.workflow751.apply('activation-1');
+    expect(test.client.activate).toHaveBeenCalledWith([expect.objectContaining({ 'adtcore:name': 'ZPROG_BETA' })], true);
+    expect(result.plan.objects).toHaveLength(1);
   });
 
   it('keeps the execution payload out of every view and enforces the preview context', async () => {

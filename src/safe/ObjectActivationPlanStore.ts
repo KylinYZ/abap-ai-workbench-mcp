@@ -54,6 +54,8 @@ export class ObjectActivationPlanStore {
     const payload = {
       objects: structuredClone(input.payload.objects),
       preauditRequested: input.payload.preauditRequested,
+      ...(input.payload.legacyClassRoots ? { legacyClassRoots: true } : {}),
+      ...(input.payload.legacyClassScopeHashes ? { legacyClassScopeHashes: structuredClone(input.payload.legacyClassScopeHashes) } : {}),
       ...(input.payload.targets ? { targets: structuredClone(input.payload.targets) } : {})
     };
     const plan: ObjectActivationPlan = {

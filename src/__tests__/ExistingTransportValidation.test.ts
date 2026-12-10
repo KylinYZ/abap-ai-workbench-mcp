@@ -17,6 +17,7 @@ const target: ExistingTransportTarget = {
 
 function harness() {
   const fixture = transportEvidenceFixture();
+  fixture.header.AS4USER = 'DEVEL';
   const client = {
     transportInfo: jest.fn().mockRejectedValue(new Error('No URI-Mapping defined for URI')),
     transportDetails: jest.fn().mockRejectedValue(new Error('No URI-Mapping defined for URI')),
@@ -253,6 +254,47 @@ describe('existing-request compatibility evidence', () => {
     await expect(batch()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
     expect(test.query).toHaveBeenCalledTimes(5);
   });
+
+  it('requires strict new-object evidence when the first batch item is an update', async () => {
+    const test = harness();
+    const createTarget: ExistingTransportTarget = {
+      objectName: 'ZNEW', objectType: 'CLAS', packageName: 'ZPKG',
+      checkUri: '/sap/bc/adt/packages/zpkg', exists: false, basisRelease: 751
+    };
+    const scopedTarget = { ...target, checkUri: '/sap/bc/adt/packages/zpkg' };
+    test.client.transportInfo.mockResolvedValue({ DEVCLASS: 'ZPKG', TRANSPORTS: [{ TRKORR: 'DEVK900001' }] });
+    test.client.transportDetails.mockResolvedValueOnce({ 'tm:status': 'D' });
+    const query = test.query.getMockImplementation()!;
+    test.query.mockImplementation(async sql => {
+      const result = await query(sql);
+      if (/FROM tadir/.test(sql) && /ZNEW/.test(sql)) result.values = [];
+      return result;
+    });
+    await expect(validateExistingTransportBatch(
+      test.client, [scopedTarget, createTarget], 'DEVK900001', 'DEVEL', () => undefined
+    )).resolves.toEqual([
+      { channel: 'ADT', transportRequest: 'DEVK900001' },
+      { channel: 'CURRENT_USER_TASK', transportRequest: 'DEVK900001', task: 'DEVK900002', reason: 'NEW_OBJECT_CREATE' }
+    ]);
+    expect(test.query).toHaveBeenCalledTimes(3);
+    expect(test.query.mock.calls.filter(([sql]) => /FROM tadir/.test(sql)).length).toBe(1);
+
+    test.client.transportInfo.mockResolvedValueOnce({ DEVCLASS: 'ZPKG', TRANSPORTS: [{ TRKORR: 'DEVK900001' }] });
+    test.client.transportDetails.mockRejectedValueOnce(new Error('No URI-Mapping defined for URI'));
+    test.registration.LOCKFLAG = '';
+    await expect(validateExistingTransportBatch(
+      test.client, [scopedTarget, { ...createTarget }], 'DEVK900001', 'DEVEL', () => undefined
+    )).rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
+    expect(test.query.mock.calls.filter(([sql]) => /FROM tadir/.test(sql)).length).toBe(2);
+
+    test.client.transportInfo.mockResolvedValueOnce({ TRANSPORTS: [{ TRKORR: 'DEVK900001' }] });
+    test.client.transportDetails.mockResolvedValueOnce({ 'tm:status': 'D' });
+    await expect(validateExistingTransportBatch(
+      test.client, [scopedTarget, { ...createTarget }], 'DEVK900001', 'DEVEL', () => undefined
+    )).rejects.toMatchObject({ code: 'TRANSPORT_INVALID', stage: 'CTS_VALIDATION', details: {
+      diagnostic: { category: 'UNCLASSIFIED_FAILURE', compatibilityFallback: 'UNPROVEN_FOR_THIS_WORKFLOW' }
+    } });
+  });
 });
 
 describe('7.51 existing program main-source locks', () => {
@@ -376,13 +418,94 @@ describe('7.51 existing program main-source locks', () => {
     await expect(test.validate()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
   });
 
-  it.each(['empty', 'unclassified', 'other-user', 'released'])('fails closed for %s tasks or requests', async change => {
+  it.each(['empty', 'other-user', 'released'])('fails closed for %s tasks or requests', async change => {
     const test = legacyHarness();
     if (change === 'empty') test.limu.length = 0;
-    if (change === 'unclassified') test.task.TRFUNCTION = 'X';
     if (change === 'other-user') test.task.AS4USER = 'OTHER';
     if (change === 'released') test.task.TRSTATUS = 'R';
     await expect(test.validate()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
+  });
+
+  it.each(['r3tr', 'limu'] as const)('pins the unique 751 X task with its locked %s registration and verifies same-task X→S', async kind => {
+    const test = legacyHarness();
+    if (kind === 'r3tr') {
+      test.r3tr.push({ ...test.registration });
+      test.limu.length = 0;
+    }
+    test.task.TRFUNCTION = 'X';
+    const evidence = await test.validate();
+    expect(evidence).toMatchObject({ task: 'DEVK900002', taskType: 'X' });
+    await expect(revalidateExistingTransportTask(test.client, test.candidate, evidence, 'DEVEL')).resolves.toBeUndefined();
+    await expect(verifyExistingTransportRegistration(test.client, test.candidate, evidence, 'DEVEL'))
+      .rejects.toMatchObject({ code: 'TRANSPORT_REGISTRATION_UNKNOWN' });
+    test.task.TRFUNCTION = 'S';
+    await expect(revalidateExistingTransportTask(test.client, test.candidate, evidence, 'DEVEL'))
+      .rejects.toMatchObject({ code: 'STATE_DRIFT' });
+    await expect(verifyExistingTransportRegistration(test.client, test.candidate, evidence, 'DEVEL')).resolves.toBeUndefined();
+    test.task.TRKORR = 'DEVK900003';
+    test[kind][0].TRKORR = 'DEVK900003';
+    await expect(verifyExistingTransportRegistration(test.client, test.candidate, evidence, 'DEVEL'))
+      .rejects.toMatchObject({ code: 'TRANSPORT_REGISTRATION_UNKNOWN' });
+    expect(test.query.mock.calls.every(([sql]) => sql.length < 255 && !/\b(?:UPDATE|INSERT|DELETE|CALL)\b/i.test(sql))).toBe(true);
+  });
+
+  it.each(['X', 'S'])('rejects ambiguous current-user tasks alongside X (%s)', async taskType => {
+    const test = legacyHarness();
+    test.task.TRFUNCTION = 'X';
+    const query = test.query.getMockImplementation()!;
+    test.query.mockImplementation(async sql => {
+      const result = await query(sql);
+      if (/FROM e070 WHERE strkorr/.test(sql)) result.values!.push({ ...test.task, TRKORR: 'DEVK900003', TRFUNCTION: taskType });
+      return result;
+    });
+    await expect(test.validate()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID', details: {
+      compatibilityEvidence: { reason: 'UNIQUE_MODIFIABLE_CURRENT_USER_WORKBENCH_TASK_REQUIRED' }
+    } });
+  });
+
+  it.each(['empty', 'unlocked', 'deletion', 'other-task'])('never relaxes locked existing registration for X (%s)', async change => {
+    const test = legacyHarness();
+    test.task.TRFUNCTION = 'X';
+    if (change === 'empty') test.limu.length = 0;
+    if (change === 'unlocked') test.limu[0].LOCKFLAG = '';
+    if (change === 'deletion') test.limu[0].OBJFUNC = 'D';
+    if (change === 'other-task') test.limu[0].TRKORR = 'DEVK900099';
+    await expect(test.validate()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
+  });
+
+  it.each([undefined, 750, 752, 757])('does not accept X tasks on release %s', async basisRelease => {
+    const test = harness();
+    test.task.TRFUNCTION = 'X';
+    await expect(validateExistingTransport(test.client, { ...target, basisRelease }, 'DEVK900001', 'DEVEL'))
+      .rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
+  });
+
+  it.each([
+    { objectType: 'CLASS' }, { exists: false },
+    { checkUri: '/sap/bc/adt/programs/programs/ztest' },
+    { checkUri: '/sap/bc/adt/programs/programs/other/source/main' }
+  ])('keeps X compatibility scoped to the existing exact program main source %#', async changes => {
+    const test = legacyHarness();
+    test.task.TRFUNCTION = 'X';
+    await expect(validateExistingTransport(test.client, { ...test.candidate, ...changes }, 'DEVK900001', 'DEVEL'))
+      .rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
+  });
+
+  it('requires the X task to remain unique after classification and keeps release proof at readback', async () => {
+    const test = legacyHarness();
+    test.task.TRFUNCTION = 'X';
+    const evidence = await test.validate();
+    test.task.TRFUNCTION = 'S';
+    await expect(verifyExistingTransportRegistration(test.client, { ...test.candidate, basisRelease: undefined }, evidence, 'DEVEL'))
+      .rejects.toMatchObject({ code: 'TRANSPORT_REGISTRATION_UNKNOWN' });
+    const query = test.query.getMockImplementation()!;
+    test.query.mockImplementation(async sql => {
+      const result = await query(sql);
+      if (/FROM e070 WHERE strkorr/.test(sql)) result.values!.push({ ...test.task, TRKORR: 'DEVK900003', TRFUNCTION: 'X' });
+      return result;
+    });
+    await expect(verifyExistingTransportRegistration(test.client, test.candidate, evidence, 'DEVEL'))
+      .rejects.toMatchObject({ code: 'TRANSPORT_REGISTRATION_UNKNOWN' });
   });
 
   it.each(['missing', 'truncated', 'failure'])('fails closed when a global query is %s', async change => {
@@ -570,6 +693,73 @@ describe.each(['single', 'batch'] as const)('ED1 request tree %s validation', mo
     test.header.TRSTATUS = 'R';
     await expect(test.validate()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
     expect(test.query).toHaveBeenCalledTimes(5);
+  });
+});
+
+describe('751 single new program import with an X task', () => {
+  function importHarness() {
+    const test = harness();
+    const candidate = { ...target, objectType: 'PROG', basisRelease: 751, exists: false, checkUri: '/sap/bc/adt/packages/zpkg' };
+    test.task.TRFUNCTION = 'X';
+    test.client.transportInfo.mockResolvedValue({ DEVCLASS: 'ZPKG', TRANSPORTS: [{ TRKORR: 'DEVK900001' }] });
+    const query = test.query.getMockImplementation()!;
+    let created = false;
+    test.query.mockImplementation(async sql => {
+      const result = await query(sql);
+      if (/FROM tadir/.test(sql) && !created) result.values = [];
+      return result;
+    });
+    return { ...test, candidate, created: () => { created = true; },
+      validate: () => validateExistingTransportBatch(test.client, [candidate], 'DEVK900001', 'DEVEL', () => undefined) };
+  }
+
+  it('requires package applicability and absence, then proves same-task S and locked R3TR readback', async () => {
+    const test = importHarness();
+    const [evidence] = await test.validate();
+    expect(evidence).toEqual({ channel: 'CURRENT_USER_TASK', transportRequest: 'DEVK900001', task: 'DEVK900002',
+      reason: 'NEW_OBJECT_CREATE', taskType: 'X' });
+    expect(test.query.mock.calls.some(([sql]) => /FROM e071/.test(sql))).toBe(false);
+    await expect(revalidateExistingTransportTask(test.client, test.candidate, evidence, 'DEVEL')).resolves.toBeUndefined();
+    test.created();
+    await expect(verifyExistingTransportRegistration(test.client, { ...test.candidate, exists: true }, evidence, 'DEVEL'))
+      .rejects.toMatchObject({ code: 'TRANSPORT_REGISTRATION_UNKNOWN' });
+    test.task.TRFUNCTION = 'S';
+    await expect(verifyExistingTransportRegistration(test.client, { ...test.candidate, exists: true }, evidence, 'DEVEL')).resolves.toBeUndefined();
+    test.task.TRKORR = 'DEVK900003';
+    test.registration.TRKORR = 'DEVK900003';
+    await expect(verifyExistingTransportRegistration(test.client, { ...test.candidate, exists: true }, evidence, 'DEVEL'))
+      .rejects.toMatchObject({ code: 'TRANSPORT_REGISTRATION_UNKNOWN' });
+  });
+
+  it.each(['unlisted', 'wrong-package', 'missing-package', 'missing-route', 'existing-object', 'other-owner', 'released', 'class', 'two-tasks', 'truncated'])
+    ('rejects insufficient creation evidence: %s', async change => {
+      const test = importHarness();
+      if (change === 'unlisted') test.client.transportInfo.mockResolvedValue({ DEVCLASS: 'ZPKG', TRANSPORTS: [] });
+      if (change === 'wrong-package') test.client.transportInfo.mockResolvedValue({ DEVCLASS: 'OTHER', TRANSPORTS: [{ TRKORR: 'DEVK900001' }] });
+      if (change === 'missing-package') test.client.transportInfo.mockResolvedValue({ TRANSPORTS: [{ TRKORR: 'DEVK900001' }] });
+      if (change === 'missing-route') test.client.transportInfo.mockRejectedValue(new Error('No URI-Mapping defined for URI'));
+      if (change === 'existing-object') test.created();
+      if (change === 'other-owner') test.header.AS4USER = 'OTHER';
+      if (change === 'released') test.header.TRSTATUS = 'R';
+      if (change === 'class') test.candidate.objectType = 'CLAS';
+      if (['two-tasks', 'truncated'].includes(change)) {
+        const query = test.query.getMockImplementation()!;
+        test.query.mockImplementation(async sql => {
+          const result = await query(sql);
+          if (/FROM e070 WHERE strkorr/.test(sql)) result.values = Array.from({ length: change === 'truncated' ? 101 : 2 },
+            (_, index) => ({ ...test.task, TRKORR: `DEVK${900002 + index}` }));
+          return result;
+        });
+      }
+      await expect(test.validate()).rejects.toMatchObject({ code: 'TRANSPORT_INVALID' });
+    });
+
+  it('refuses multi-object X imports before any writes can start', async () => {
+    const test = importHarness();
+    await expect(validateExistingTransportBatch(test.client, [test.candidate, { ...test.candidate, objectName: 'ZOTHER' }],
+      'DEVK900001', 'DEVEL', () => undefined)).rejects.toMatchObject({ code: 'TRANSPORT_INVALID', details: {
+      compatibilityEvidence: { reason: 'SINGLE_NEW_PROGRAM_X_TASK_REQUIRED' }
+    } });
   });
 });
 

@@ -24,13 +24,18 @@ export interface ExistingTransportTarget {
   checkUri: string;
   exists: boolean;
   basisRelease?: number;
+  /** Import-only: CTS explicitly listed the request for the exact target package. */
+  importCreatePackageConfirmed?: boolean;
 }
 
 export interface ExistingTransportEvidence {
   channel: 'ADT' | 'CURRENT_USER_TASK';
   transportRequest: string;
   task?: string;
+  /** 751 preview accepted this exact unclassified task. Readback must prove S. */
+  taskType?: 'X';
   registrationKind?: 'LIMU_REPS';
+  reason?: 'NEW_OBJECT_CREATE';
   registrationReadback?: 'CURRENT_USER_TASK_PROVEN';
 }
 
@@ -40,7 +45,8 @@ export function assertTransportEvidenceUnchanged(
 ): void {
   if (previous && (previous.channel !== current.channel
     || previous.task !== current.task || previous.transportRequest !== current.transportRequest
-    || previous.registrationKind !== current.registrationKind)) {
+    || previous.registrationKind !== current.registrationKind || previous.reason !== current.reason
+    || previous.taskType !== current.taskType)) {
     throw new SafeAbapError('STATE_DRIFT', 'CTS_VALIDATION',
       'The transport validation channel or current-user task changed since preview. Create a fresh preview.');
   }
@@ -64,8 +70,10 @@ export async function validateExistingTransport(
   assertPackage?: (packageName?: string) => unknown,
   parallelReads = false
 ): Promise<ExistingTransportEvidence> {
-  const compatibilityRequired = await validateAvailability(client, target, transportRequest, sapUser, allowedStatuses, assertPackage);
-  if (!compatibilityRequired) return { channel: 'ADT', transportRequest };
+  const { compatibilityRequired, creationEvidenceRequired } =
+    await validateAvailability(client, target, transportRequest, sapUser, allowedStatuses, assertPackage);
+  if (!compatibilityRequired && !creationEvidenceRequired) return { channel: 'ADT', transportRequest };
+  if (creationEvidenceRequired) target = { ...target, importCreatePackageConfirmed: true };
   return readTaskEvidence(client, target, transportRequest, sapUser, parallelReads);
 }
 
@@ -82,8 +90,10 @@ export async function validateExistingTransportBatch(
   if (targets.some(target => target.checkUri !== targets[0].checkUri || target.packageName !== targets[0].packageName)) {
     throw evidenceMissing('ONE_EXACT_PACKAGE_REFERENCE_REQUIRED');
   }
-  const compatibilityRequired = await validateAvailability(client, targets[0], transportRequest, sapUser, ['D'], assertPackage);
-  if (!compatibilityRequired) return targets.map(() => ({ channel: 'ADT', transportRequest }));
+  const creationTarget = targets.find(requiresCreationEvidence);
+  const { compatibilityRequired, creationEvidenceRequired, packageConfirmed } =
+    await validateAvailability(client, creationTarget ?? targets[0], transportRequest, sapUser, ['D'], assertPackage);
+  if (!compatibilityRequired && !creationEvidenceRequired) return targets.map(() => ({ channel: 'ADT', transportRequest }));
   if (!client.runQuery) throw evidenceMissing('READ_ONLY_SQL_UNAVAILABLE');
   const snapshot = new Map<string, Promise<TransportQueryResult>>();
   const queryClient = {
@@ -93,7 +103,20 @@ export async function validateExistingTransportBatch(
     }
   };
   const result: ExistingTransportEvidence[] = [];
-  for (const target of targets) result.push(await readTaskEvidence(queryClient, target, transportRequest, sapUser, parallelReads));
+  for (const target of targets) {
+    if (!compatibilityRequired && !requiresCreationEvidence(target)) {
+      result.push({ channel: 'ADT', transportRequest });
+      continue;
+    }
+    result.push(await readTaskEvidence(queryClient, {
+      ...target, importCreatePackageConfirmed: packageConfirmed
+    }, transportRequest, sapUser, parallelReads));
+  }
+  // A first create classifies X→S and would invalidate later frozen X entries.
+  // Multi-object import needs a separate, proven transition protocol.
+  if (targets.length > 1 && result.some(evidence => evidence.reason === 'NEW_OBJECT_CREATE' && evidence.taskType === 'X')) {
+    throw evidenceMissing('SINGLE_NEW_PROGRAM_X_TASK_REQUIRED');
+  }
   return result;
 }
 
@@ -104,18 +127,26 @@ async function validateAvailability(
   sapUser: string,
   allowedStatuses: readonly string[],
   assertPackage?: (packageName?: string) => unknown
-): Promise<boolean> {
+): Promise<{ compatibilityRequired: boolean; packageConfirmed: boolean; creationEvidenceRequired: boolean }> {
   let compatibilityRequired = false;
+  let packageConfirmed = false;
+  const creationEvidenceRequired = requiresCreationEvidence(target);
   try {
     const info = await client.transportInfo(target.checkUri, target.packageName, 'I');
     if (!info || typeof info !== 'object') {
       throw new SafeAbapError('TRANSPORT_INVALID', 'CTS_PREFLIGHT', 'SAP returned no transport availability metadata.');
     }
-    assertPackage?.(info.DEVCLASS || target.packageName);
+    // Existing updates retain their resolved-package policy check. Creation needs
+    // an independent package identity from SAP before that policy can run.
+    const packageName = String(info.DEVCLASS ?? '').trim().toUpperCase();
+    if (creationEvidenceRequired && (!packageName || packageName !== target.packageName?.trim().toUpperCase())) {
+      throw new SafeAbapError('TRANSPORT_INVALID', 'CTS_VALIDATION',
+        'SAP did not return the exact target package for a new object.');
+    }
+    assertPackage?.(creationEvidenceRequired ? packageName : info.DEVCLASS || target.packageName);
     if (info.MESSAGES?.some(message => ['E', 'A', 'X', 'ERROR', 'ABORT'].includes(String(message.SEVERITY).toUpperCase()))) {
       throw new SafeAbapError('TRANSPORT_INVALID', 'CTS_VALIDATION', 'SAP rejected transport availability for the target object.');
     }
-    const packageName = String(info.DEVCLASS ?? '').trim().toUpperCase();
     if (packageName.startsWith('$') || (packageName && target.packageName && packageName !== target.packageName.toUpperCase())) {
       throw new SafeAbapError('TRANSPORT_INVALID', 'CTS_VALIDATION', 'SAP transport metadata does not match the resolved transportable package.');
     }
@@ -128,6 +159,7 @@ async function validateAvailability(
       throw new SafeAbapError('TRANSPORT_INVALID', 'CTS_VALIDATION',
         `Transport ${transportRequest} is not available for this package.`, { availableTransports: [...available] });
     }
+    packageConfirmed = Boolean(packageName && packageName === target.packageName?.toUpperCase());
   } catch (error) {
     if (error instanceof SafeAbapError && error.code === 'POLICY_DENIED') throw error;
     if (!routeUnavailable(error)) {
@@ -144,6 +176,9 @@ async function validateAvailability(
         endpoint: '/sap/bc/adt/cts/transportchecks'
       }, 'TRANSPORT_INVALID');
     }
+    if (creationEvidenceRequired) {
+      throw evidenceMissing('NEW_OBJECT_PACKAGE_APPLICABILITY_REQUIRED');
+    }
     compatibilityRequired = true;
   }
 
@@ -157,7 +192,7 @@ async function validateAvailability(
       throw new SafeAbapError('TRANSPORT_INVALID', 'CTS_DETAILS', 'SAP returned details for a different transport request.');
     }
     const requestType = String((details as unknown as Record<string, unknown>)?.['tm:type'] ?? '').trim().toUpperCase();
-    if (compatibilityRequired && requestType && requestType !== 'K') {
+    if ((compatibilityRequired || creationEvidenceRequired) && requestType && requestType !== 'K') {
       const suppliedTaskOwner = requestType === 'S' && number === transportRequest
         ? String(details['tm:owner'] ?? '').trim().toUpperCase() : '';
       if (compatibilityRequired && suppliedTaskOwner === sapUser.trim().toUpperCase()) {
@@ -202,7 +237,12 @@ async function validateAvailability(
     }
     compatibilityRequired = true;
   }
-  return compatibilityRequired;
+  return { compatibilityRequired, packageConfirmed, creationEvidenceRequired: creationEvidenceRequired && packageConfirmed };
+}
+
+function requiresCreationEvidence(target: ExistingTransportTarget): boolean {
+  return !target.exists && target.basisRelease === 751 && ['PROG', 'CLAS'].includes(target.objectType)
+    && target.checkUri.toLowerCase() === `/sap/bc/adt/packages/${encodeURIComponent(String(target.packageName ?? '').trim().toLowerCase())}`;
 }
 
 /** A 404 can mean a missing target/request, so it never enables fallback. */
@@ -239,13 +279,18 @@ async function readTaskEvidence(
   target: ExistingTransportTarget,
   transportRequest: string,
   sapUser: string,
-  parallelReads = false
+  parallelReads = false,
+  requireCreationRegistration = false,
+  requireClassifiedTask = false
 ): Promise<ExistingTransportEvidence> {
   const r3trType = R3TR_TYPES[target.objectType];
   const packageName = String(target.packageName ?? '').trim().toUpperCase();
   const objectName = target.objectName.toUpperCase();
   const user = sapUser.trim().toUpperCase();
-  if (!target.exists || !r3trType) throw evidenceMissing('EXACT_EXISTING_R3TR_OBJECT_REQUIRED');
+  const newImport = !target.exists && target.basisRelease === 751 && target.importCreatePackageConfirmed
+    && ['PROG', 'CLAS'].includes(target.objectType)
+    && target.checkUri.toLowerCase() === `/sap/bc/adt/packages/${encodeURIComponent(packageName.toLowerCase())}`;
+  if ((!target.exists && !newImport) || !r3trType) throw evidenceMissing('EXACT_EXISTING_R3TR_OBJECT_REQUIRED');
   if (!/^(?:\/[A-Z0-9_]+\/)?[A-Z][A-Z0-9_]*$/.test(packageName)
     || !/^(?:\/[A-Z0-9_]+\/)?[A-Z][A-Z0-9_]*$/.test(objectName)
     || !user || user.length > 12 || /[\u0000-\u001f\u007f]/.test(user)) {
@@ -258,6 +303,7 @@ async function readTaskEvidence(
   const name = quoteSqlToken(objectName);
   const legacyProgram = target.basisRelease === 751 && r3trType === 'PROG'
     && target.checkUri.toLowerCase() === `/sap/bc/adt/programs/programs/${encodeURIComponent(objectName.toLowerCase())}/source/main`;
+  if (requireClassifiedTask && !legacyProgram) throw evidenceMissing('EXACT_751_PROGRAM_MAIN_SOURCE_REQUIRED');
   if (legacyProgram && objectName.length > 40) throw evidenceMissing('EXACT_PROGRAM_MAIN_SOURCE_REQUIRED');
   try {
     const readHeader = () => runner(
@@ -297,7 +343,12 @@ async function readTaskEvidence(
       throw evidenceMissing('EXACT_MODIFIABLE_WORKBENCH_REQUEST_REQUIRED');
     }
     const directory = (wave ? wave[1] : await readDirectory()).values;
-    if (!directory || directory.length !== 1
+    if ((newImport || requireCreationRegistration) && column(headers[0], 'AS4USER') !== user) {
+      throw evidenceMissing('CURRENT_USER_OWNED_REQUEST_REQUIRED');
+    }
+    if (newImport) {
+      if (!directory || directory.length !== 0) throw evidenceMissing('EXACT_NEW_OBJECT_ABSENCE_REQUIRED');
+    } else if (!directory || directory.length !== 1
       || column(directory[0], 'PGMID') !== 'R3TR'
       || column(directory[0], 'OBJECT') !== r3trType
       || column(directory[0], 'OBJ_NAME') !== objectName
@@ -306,11 +357,29 @@ async function readTaskEvidence(
     }
     const tasks = (wave ? wave[2] : await readTasks()).values;
     if (!tasks || tasks.length >= 101) throw evidenceMissing('COMPLETE_CURRENT_USER_TASK_LIST_REQUIRED');
-    const eligible = tasks.filter(row => column(row, 'STRKORR') === transportRequest
-      && column(row, 'AS4USER') === user && column(row, 'TRSTATUS') === 'D' && column(row, 'TRFUNCTION') === 'S')
+    // ED1 751 evidence proves server-side X→S for program writes. Existing edits
+    // still need their exact locked registration below, including for X tasks.
+    const allowUnclassifiedTask = legacyProgram || (newImport && r3trType === 'PROG')
+      || requireClassifiedTask || requireCreationRegistration;
+    const eligibleRows = tasks.filter(row => column(row, 'STRKORR') === transportRequest
+      && column(row, 'AS4USER') === user && column(row, 'TRSTATUS') === 'D'
+      && (column(row, 'TRFUNCTION') === 'S' || (allowUnclassifiedTask && column(row, 'TRFUNCTION') === 'X')));
+    const eligible = eligibleRows
       .map(row => column(row, 'TRKORR'))
       .filter((value): value is string => value !== undefined && /^[A-Z0-9]{10}$/.test(value) && value !== transportRequest);
     if (!eligible.length) throw evidenceMissing('MODIFIABLE_CURRENT_USER_WORKBENCH_TASK_REQUIRED');
+    const unclassifiedTask = eligibleRows.some(row => column(row, 'TRFUNCTION') === 'X');
+    if ((newImport || requireCreationRegistration || requireClassifiedTask || unclassifiedTask)
+      && (eligible.length !== 1 || eligibleRows.length !== 1)) {
+      throw evidenceMissing('UNIQUE_MODIFIABLE_CURRENT_USER_WORKBENCH_TASK_REQUIRED');
+    }
+    if (unclassifiedTask && (requireClassifiedTask || requireCreationRegistration)) {
+      throw evidenceMissing('CLASSIFIED_CURRENT_USER_WORKBENCH_TASK_REQUIRED');
+    }
+    if (newImport) {
+      return { channel: 'CURRENT_USER_TASK', transportRequest, task: eligible[0], reason: 'NEW_OBJECT_CREATE',
+        ...(unclassifiedTask ? { taskType: 'X' as const } : {}) };
+    }
     const entryResults: TransportQueryResult[] = [];
     if (legacyProgram) {
       entryResults.push(await runner(
@@ -341,6 +410,7 @@ async function readTaskEvidence(
       throw evidenceMissing('UNIQUE_NONDELETION_LOCKED_OBJECT_IN_CURRENT_USER_TASK_REQUIRED');
     }
     return { channel: 'CURRENT_USER_TASK', transportRequest, task: [...taskNumbers][0],
+      ...(unclassifiedTask ? { taskType: 'X' as const } : {}),
       ...(registered.every(({ row }) => column(row, 'PGMID') === 'LIMU') ? { registrationKind: 'LIMU_REPS' as const } : {}) };
   } catch (error) {
     if (error instanceof SafeAbapError) throw error;
@@ -356,7 +426,9 @@ export async function revalidateExistingTransportTask(
   parallelReads = false
 ): Promise<void> {
   if (evidence.channel !== 'CURRENT_USER_TASK') return;
-  const current = await readTaskEvidence(client, target, evidence.transportRequest, sapUser, parallelReads);
+  const current = await readTaskEvidence(client, {
+    ...target, importCreatePackageConfirmed: evidence.reason === 'NEW_OBJECT_CREATE'
+  }, evidence.transportRequest, sapUser, parallelReads);
   assertTransportEvidenceUnchanged(evidence, current);
 }
 
@@ -370,7 +442,15 @@ export async function verifyExistingTransportRegistration(
 ): Promise<void> {
   if (evidence.channel !== 'CURRENT_USER_TASK') return;
   try {
-    await revalidateExistingTransportTask(client, target, evidence, sapUser, parallelReads);
+    if (evidence.reason === 'NEW_OBJECT_CREATE') {
+      const registered = await readTaskEvidence(client, { ...target, exists: true }, evidence.transportRequest, sapUser, parallelReads, true);
+      assertTransportEvidenceUnchanged({ ...evidence, reason: undefined, taskType: undefined }, registered);
+    } else {
+      const registered = await readTaskEvidence(client, target, evidence.transportRequest, sapUser, parallelReads, false, evidence.taskType === 'X');
+      // Successful readback consumes the preview's X marker only when the same
+      // task is now classified S. A remaining X remains an unknown write outcome.
+      assertTransportEvidenceUnchanged({ ...evidence, taskType: undefined }, registered);
+    }
   } catch (error) {
     throw new SafeAbapError('TRANSPORT_REGISTRATION_UNKNOWN', 'transport-registration',
       `Source was written but registration under the validated current-user task could not be verified. ${GUIDANCE}`,

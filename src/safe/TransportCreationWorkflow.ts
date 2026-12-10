@@ -26,6 +26,7 @@
 import type { TransportRequest } from '../adt/index.js';
 import type { AuditEvent } from './AuditLogger.js';
 import { SafeAbapError } from './errors.js';
+import { quoteSqlToken } from './TransportRegistration.js';
 import { backendDiagnostic, previewDiagnosticError } from './PreviewDiagnostics.js';
 import { TransportCreationPlanStore } from './TransportCreationPlanStore.js';
 import { SafetyPolicy } from './SafetyPolicy.js';
@@ -47,6 +48,7 @@ interface TransportCreationClient {
    * 复用既有请求。
    */
   transportInfo(objSourceUrl: string, devClass?: string, operation?: string): Promise<unknown>;
+  runQuery?(sql: string, rowNumber: number, decode: boolean): Promise<{ values?: Record<string, unknown>[] }>;
   /** 写入：创建新的工作台请求（CreateCorrectionRequest），返回新请求号 */
   createTransport(
     objSourceUrl: string,
@@ -73,7 +75,8 @@ export class TransportCreationWorkflow {
     private readonly client: TransportCreationClient,
     private readonly policy: SafetyPolicy,
     private readonly plans: TransportCreationPlanStore,
-    private readonly audit: TransportCreationAuditSink
+    private readonly audit: TransportCreationAuditSink,
+    private readonly resolveBasisRelease?: () => Promise<number | undefined>
   ) {}
 
   /**
@@ -88,21 +91,15 @@ export class TransportCreationWorkflow {
     assertAllowedKeys(input, ['requestText', 'devClass', 'transportLayer'], 'transport creation preview');
     const target = parseTarget(input);
 
-    // 只读 CTS 预检：transportInfo 对包/传输设置错误会抛带 CTS 消息的异常，
-    // 该异常直接让 preview 失败；成功返回值只用于确认设置有效，不作他用。
-    try {
-      await this.client.transportInfo(target.anchorUri, target.devClass, 'I');
-    } catch (error) {
-      throw previewDiagnosticError(error, 'CTS_PREFLIGHT', {
-        operation: 'Transport creation CTS preflight', objectName: target.devClass,
-        endpoint: '/sap/bc/adt/cts/transportchecks'
-      });
-    }
+    const compatibilityPreflight = await this.checkPreflight(target);
 
     const plan = this.plans.create({
       context: creationContext(this.policy),
       target,
-      payload: frozenPayload(target)
+      payload: {
+        ...frozenPayload(target),
+        ...(compatibilityPreflight ? { compatibilityTransportLayer: compatibilityPreflight.transportLayer } : {})
+      }
     });
     try {
       this.plans.recordStage(plan.transportCreationPlanId, { stage: 'PREVIEW', success: true });
@@ -115,7 +112,59 @@ export class TransportCreationWorkflow {
       this.plans.setStatus(plan.transportCreationPlanId, 'FAILED');
       throw error;
     }
-    return { status: 'preview', plan: this.status(plan.transportCreationPlanId), confirmationRequired: true };
+    return {
+      status: 'preview', plan: this.status(plan.transportCreationPlanId), confirmationRequired: true,
+      ...(compatibilityPreflight ? { compatibilityPreflight } : {})
+    };
+  }
+
+  private async checkPreflight(target: TransportCreationTarget): Promise<TransportCreationPreviewResult['compatibilityPreflight']> {
+    const runQuery = this.client.runQuery?.bind(this.client);
+    try {
+      await this.client.transportInfo(target.anchorUri, target.devClass, 'I');
+      return undefined;
+    } catch (error) {
+      const diagnostic = backendDiagnostic(error);
+      const endpointUnavailable = diagnostic.category === 'URI_MAPPING_MISSING';
+      if (!endpointUnavailable || !runQuery || await this.resolveBasisRelease?.() !== 751) {
+        throw previewDiagnosticError(error, 'CTS_PREFLIGHT', {
+          operation: 'Transport creation CTS preflight', objectName: target.devClass,
+          endpoint: '/sap/bc/adt/cts/transportchecks'
+        });
+      }
+    }
+
+    const layer = await this.readPackageLayer(target.devClass);
+    if (target.transportLayer && target.transportLayer !== layer) {
+      throw new SafeAbapError('VALIDATION_FAILED', 'CTS_PREFLIGHT',
+        'The requested transport layer does not match the package transport layer.', {
+          diagnostic: { category: 'PACKAGE_TRANSPORT_LAYER_UNPROVEN', endpoint: '/sap/bc/adt/datapreview/freestyle' }
+        });
+    }
+    return { channel: 'TDEVC', transportLayer: layer, sapRouteCheck: 'DEFERRED_TO_CREATE' };
+  }
+
+  private async readPackageLayer(devClass: string): Promise<string> {
+    let rows: Record<string, unknown>[];
+    try {
+      const result = await this.client.runQuery!(
+        `SELECT devclass, pdevclass FROM tdevc WHERE devclass = ${quoteSqlToken(devClass)}`, 2, false
+      );
+      rows = Array.isArray(result.values) ? result.values : [];
+    } catch (error) {
+      throw new SafeAbapError('VALIDATION_FAILED', 'CTS_PREFLIGHT', 'The 7.51 package preflight query failed.', {
+        diagnostic: { ...backendDiagnostic(error), endpoint: '/sap/bc/adt/datapreview/freestyle' }
+      });
+    }
+    const [row] = rows;
+    const layer = packageColumn(row, 'PDEVCLASS');
+    if (rows.length !== 1 || packageColumn(row, 'DEVCLASS') !== devClass || !/^[A-Z][A-Z0-9_]{0,19}$/.test(layer)) {
+      throw new SafeAbapError('VALIDATION_FAILED', 'CTS_PREFLIGHT',
+        'The exact package and its configured transport layer could not be verified in TDEVC. Check the package and layer in SAP.', {
+          diagnostic: { category: 'PACKAGE_TRANSPORT_LAYER_UNPROVEN', endpoint: '/sap/bc/adt/datapreview/freestyle' }
+        });
+    }
+    return layer;
   }
 
   /** 本地查询 plan 状态（带上下文校验，跨上下文访问报 POLICY_DENIED）。 */
@@ -150,9 +199,27 @@ export class TransportCreationWorkflow {
     if (!payload) {
       throw new SafeAbapError('PLAN_NOT_EXECUTABLE', 'transport-creation-plan', 'Transport creation plan payload is unavailable.');
     }
-
     // 进入 RUNNING：同一 plan 从此不可再次 apply；确认方式由确认层如实传入
     const plan = this.plans.beginRun(transportCreationPlanId, context, confirmationMode);
+    if (payload.compatibilityTransportLayer !== undefined) {
+      try {
+        const layer = await this.readPackageLayer(payload.devClass);
+        if (layer !== payload.compatibilityTransportLayer) {
+          throw new SafeAbapError('STATE_DRIFT', 'CTS_PREFLIGHT',
+            'The package transport layer changed since preview. Create a fresh preview.');
+        }
+        this.plans.recordStage(transportCreationPlanId, { stage: 'DRIFT_CHECK', success: true });
+      } catch (error) {
+        const failure = error instanceof SafeAbapError ? error : new SafeAbapError(
+          'VALIDATION_FAILED', 'CTS_PREFLIGHT', 'The package transport layer could not be verified before create.');
+        this.plans.recordStage(transportCreationPlanId, { stage: 'DRIFT_CHECK', success: false });
+        this.plans.recordResult(transportCreationPlanId, undefined, {
+          code: failure.code, stage: 'DRIFT_CHECK', message: failure.message
+        });
+        this.plans.setStatus(transportCreationPlanId, 'FAILED');
+        throw failure;
+      }
+    }
     try {
       await this.audit.append(creationAuditEvent(plan, this.policy, 'TRANSPORT_CREATION_CONFIRMED', true));
     } catch (error) {
@@ -181,7 +248,7 @@ export class TransportCreationWorkflow {
         'EXECUTE',
         `The transport creation request outcome is unknown (${backendDiagnostic(error).category}). `
         + 'Inspect requests read-only in SE09/SE10 before any further action.',
-        { diagnostic: { operation: 'Transport creation', endpoint: '/sap/bc/adt/cts/transportrequests', ...backendDiagnostic(error) } }
+        { diagnostic: { operation: 'Transport creation', endpoint: '/sap/bc/adt/cts/transports', ...backendDiagnostic(error) } }
       ));
     }
     if (!createdNumber) {
@@ -209,7 +276,20 @@ export class TransportCreationWorkflow {
       ));
     }
     const readbackNumber = String(readback?.['tm:number'] || '').trim();
-    if (readbackNumber !== createdNumber) {
+    const treeMatch = !readbackNumber && readback?.detailsResponse?.shape === 'USER_WORKBENCH_TREE'
+      && readback.detailsResponse.requestedNumber === createdNumber
+      && readback.detailsResponse.matchingRequests.length === 1
+      ? readback.detailsResponse.matchingRequests[0] : undefined;
+    const owner = this.policy.sapUser.trim().toUpperCase();
+    const tasks = treeMatch?.tasks ?? [];
+    const verifiedTreeMatch = treeMatch?.number === createdNumber && !treeMatch.released
+      && treeMatch.status === 'D' && (treeMatch.type === undefined || treeMatch.type === 'K')
+      && Boolean(owner) && treeMatch.owner?.toUpperCase() === owner
+      && treeMatch.description === plan.target.requestText
+      && new Set(tasks.map(task => task.number)).size === tasks.length
+      && tasks.every(task => /^[A-Z0-9]{10}$/.test(task.number) && task.number !== createdNumber)
+      && tasks.some(task => task.owner.toUpperCase() === owner && task.status === 'D');
+    if (readbackNumber !== createdNumber && !verifiedTreeMatch) {
       return this.failWithUnknownOutcome(transportCreationPlanId, plan, new SafeAbapError(
         'UNKNOWN_OUTCOME',
         'READBACK',
@@ -220,11 +300,11 @@ export class TransportCreationWorkflow {
 
     const summary: TransportCreationResultSummary = {
       kind: 'TRANSPORT_CREATION',
-      transportNumber: readbackNumber,
-      owner: String(readback?.['tm:owner'] || '').trim(),
-      description: String(readback?.['tm:desc'] || '').trim(),
-      status: String(readback?.['tm:status'] || '').trim(),
-      taskCount: Array.isArray(readback?.tasks) ? readback.tasks.length : 0
+      transportNumber: createdNumber,
+      owner: verifiedTreeMatch ? treeMatch.owner! : String(readback?.['tm:owner'] || '').trim(),
+      description: verifiedTreeMatch ? treeMatch.description! : String(readback?.['tm:desc'] || '').trim(),
+      status: verifiedTreeMatch ? treeMatch.status : String(readback?.['tm:status'] || '').trim(),
+      taskCount: verifiedTreeMatch ? tasks.length : (Array.isArray(readback?.tasks) ? readback.tasks.length : 0)
     };
     this.plans.recordStage(transportCreationPlanId, { stage: 'READBACK', success: true });
     this.plans.recordResult(transportCreationPlanId, summary);
@@ -260,6 +340,11 @@ export class TransportCreationWorkflow {
     }
     throw new SafeAbapError(error.code, error.stage, error.message, { ...error.details, plan: this.status(transportCreationPlanId) });
   }
+}
+
+function packageColumn(row: Record<string, unknown> | undefined, name: string): string {
+  const value = Object.entries(row ?? {}).find(([key]) => key.toUpperCase().split(/[.~]/).pop() === name)?.[1];
+  return typeof value === 'string' ? value.trim().toUpperCase() : '';
 }
 
 /**

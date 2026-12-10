@@ -223,6 +223,9 @@ export interface TransportRequest extends TransportTask {
       status: string
       type?: string
       released: boolean
+      owner?: string
+      description?: string
+      tasks?: Array<{ number: string; owner: string; status: string }>
     }>
   }
 }
@@ -287,14 +290,26 @@ function userWorkbenchTreeResponse(parsed: any, body: string, transportNumber: s
       number: String(request?.["@_tm:number"] ?? "").trim().toUpperCase(),
       status: String(request?.["@_tm:status"] ?? "").trim().toUpperCase(),
       type: request?.["@_tm:type"],
-      released: kind === "tm:released"
+      released: kind === "tm:released",
+      row: request
     }))))
   if (!requests.length || requests.some(request => !/^[A-Z0-9]{10}$/.test(request.number) || !request.status)
     || XMLValidator.validate(body) !== true) return
   return {
     shape: "USER_WORKBENCH_TREE",
     requestedNumber: transportNumber,
-    matchingRequests: requests.filter(request => request.number === transportNumber.toUpperCase())
+    matchingRequests: requests.filter(request => request.number === transportNumber.toUpperCase()).map(({ row, ...request }) => ({
+      ...request,
+      ...(row["@_tm:owner"] !== undefined ? { owner: String(row["@_tm:owner"]).trim() } : {}),
+      ...(row["@_tm:desc"] !== undefined ? { description: String(row["@_tm:desc"]).trim() } : {}),
+      ...(row["tm:task"] !== undefined ? {
+        tasks: xmlArray<any>(row, "tm:task").map(task => ({
+          number: String(task?.["@_tm:number"] ?? "").trim().toUpperCase(),
+          owner: String(task?.["@_tm:owner"] ?? "").trim(),
+          status: String(task?.["@_tm:status"] ?? "").trim().toUpperCase()
+        }))
+      } : {})
+    }))
   }
 }
 

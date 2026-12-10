@@ -750,7 +750,7 @@ export class AbapAdtServer extends Server {
     // （this.adtClient.httpClient），与读域 stateless client 分离；filestore 写
     // 不走 workbench 对象锁，事务边界由 preview 冻结 + apply 漂移复核/readback 补齐。
     this.deferHandler('ui5WriteHandlers', () => this.createUi5WriteHandlers(readClient, auditLogger));
-    this.deferHandler('repositoryObjectImportHandlers', () => this.createRepositoryImportHandlers(readClient, auditLogger));
+    this.deferHandler('repositoryObjectImportHandlers', () => this.createRepositoryImportHandlers(readClient, auditLogger, knownBasisRelease));
 
     const creationWorkflow = lazy(() => new AbapObjectCreationWorkflow(
       this.adtClient,
@@ -778,8 +778,8 @@ export class AbapAdtServer extends Server {
     this.deferHandler('safeDebugHandlers', () => this.createSafeDebugHandlers(sapUrl, sapUser, sapPassword, sapClient, sapLanguage, auditLogger));
     this.deferHandler('safeAdvancedHandlers', () => this.createSafeAdvancedHandlers(objectResolver, auditLogger));
     this.deferHandler('safeQualityHandlers', () => this.createSafeQualityHandlers(objectResolver, readClient, readObjectResolver, auditLogger));
-    this.deferHandler('safeActivationHandlers', () => this.createSafeActivationHandlers(auditLogger));
-    this.deferHandler('safeTransportCreationHandlers', () => this.createSafeTransportHandlers(readClient, auditLogger));
+    this.deferHandler('safeActivationHandlers', () => this.createSafeActivationHandlers(auditLogger, knownBasisRelease));
+    this.deferHandler('safeTransportCreationHandlers', () => this.createSafeTransportHandlers(readClient, auditLogger, knownBasisRelease));
 
     this.focusedTaskHandlers = new FocusedTaskHandlers(
       // sap 委托链按"被委托工具"的操作分类选槽与域：委托只读工具（如
@@ -835,7 +835,9 @@ export class AbapAdtServer extends Server {
     });
   }
 
-  private createRepositoryImportHandlers(readClient: ADTClient, auditLogger: AuditLogger): RepositoryObjectImportHandlers {
+  private createRepositoryImportHandlers(
+    readClient: ADTClient, auditLogger: AuditLogger, knownBasisRelease: () => Promise<number | undefined>
+  ): RepositoryObjectImportHandlers {
     // 受控对象导入链（deploy-zip/fileio.import-export 关缺口）：abapGit ZIP →
     // $ 本地包批量受控导入（preview 冻结逐对象存在性/漂移基线 → 原生确认 →
     // 逐对象建/改+锁链+语法检查+激活+readback）。锁/写/激活是 stateful 专属，
@@ -850,7 +852,7 @@ export class AbapAdtServer extends Server {
       lock: (objectUrl, accessMode) => this.adtClient.lock(objectUrl, accessMode),
       unLock: (objectUrl, lockHandle) => this.adtClient.unLock(objectUrl, lockHandle),
       activate: (object, preauditRequested) => this.adtClient.activate(object, preauditRequested),
-      activateBatch: objects => this.adtClient.activate(objects, true),
+      activateBatch: (objects, preauditRequested) => this.adtClient.activate(objects, preauditRequested),
       readControlledPackage: packageName => this.adtClient.readControlledPackage(packageName),
       transportInfo: (objectUrl, devClass, operation) => this.adtClient.transportInfo(objectUrl, devClass, operation),
       transportDetails: transportNumber => this.adtClient.transportDetails(transportNumber),
@@ -861,6 +863,7 @@ export class AbapAdtServer extends Server {
       client: repositoryImportClient,
       readClient,
       parallelReads: this.sessionResilience.statelessReads,
+      resolveBasisRelease: knownBasisRelease,
       policy: this.safetyPolicy,
       audit: auditLogger
     }, this.safetyPolicy.planTtlMs);
@@ -1187,7 +1190,7 @@ export class AbapAdtServer extends Server {
 
   }
 
-  private createSafeActivationHandlers(auditLogger: AuditLogger): SafeActivationHandlers {
+  private createSafeActivationHandlers(auditLogger: AuditLogger, knownBasisRelease: () => Promise<number | undefined>): SafeActivationHandlers {
     // 受控对象激活工作流（关闭矩阵缺口 devtools.activate）：
     // preview 只读收集未激活对象并冻结 plan；apply 经原生确认后在执行门内单次激活。
     const activationPlans = new ObjectActivationPlanStore(
@@ -1200,7 +1203,8 @@ export class AbapAdtServer extends Server {
       this.adtClient,
       this.safetyPolicy,
       activationPlans,
-      auditLogger
+      auditLogger,
+      knownBasisRelease
     );
     return new SafeActivationHandlers(activationWorkflow, {
       supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
@@ -1212,7 +1216,9 @@ export class AbapAdtServer extends Server {
 
   }
 
-  private createSafeTransportHandlers(readClient: ADTClient, auditLogger: AuditLogger): SafeTransportCreationHandlers {
+  private createSafeTransportHandlers(
+    readClient: ADTClient, auditLogger: AuditLogger, knownBasisRelease: () => Promise<number | undefined>
+  ): SafeTransportCreationHandlers {
     // 受控传输请求创建工作流（cts.create-request 专属动作，仅创建）：
     // preview 只读 CTS 预检并冻结 plan；apply 经原生确认后在执行门内单次创建
     // 并读回验证；释放/删除/改属主不在本链路面。
@@ -1226,7 +1232,8 @@ export class AbapAdtServer extends Server {
       this.adtClient,
       this.safetyPolicy,
       transportCreationPlans,
-      auditLogger
+      auditLogger,
+      knownBasisRelease
     );
     // 受控传输请求清理工作流（空请求边界：未释放+零对象+本人属主才可删）：
     // preview 只读核验三条红线并冻结 plan；apply 经原生确认后在执行门内单次
