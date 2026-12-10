@@ -192,43 +192,51 @@ export type AtcProposalMessage = Clean<t.TypeOf<typeof atcProposalMessage>>
 
 export const isProposalMessage = atcProposalMessage.is
 
-export async function atcCustomizing(h: AdtHTTP): Promise<AtcCustomizing> {
+export async function atcCustomizing(h: AdtHTTP, timeoutMs?: number): Promise<AtcCustomizing> {
   const headers = {
     Accept: "application/xml, application/vnd.sap.atc.customizing-v1+xml"
   }
-  const response = await h.request("/sap/bc/adt/atc/customizing", { headers })
-  const raw = fullParse(response.body, {
-    removeNSPrefix: true,
-    parseTagValue: false
-  })
-  const properties = xmlArray(raw, "customizing", "properties", "property").map(
-    xmlNodeAttr
-  )
-  const excemptions = xmlArray(
-    raw,
-    "customizing",
-    "exemption",
-    "reasons",
-    "reason"
-  ).map(xmlNodeAttr)
-  const retval = { properties, excemptions }
-  return validateParseResult(atcCustomizingi.decode(retval))
+  const response = await atcRequest(h, "/sap/bc/adt/atc/customizing",
+    { headers, ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }) },
+    { stage: 'ATC_VARIANT', endpoint: '/sap/bc/adt/atc/customizing', method: 'GET' })
+  try {
+    const raw = fullParse(response.body, {
+      removeNSPrefix: true,
+      parseTagValue: false
+    })
+    const properties = xmlArray(raw, "customizing", "properties", "property").map(
+      xmlNodeAttr
+    )
+    const excemptions = xmlArray(
+      raw,
+      "customizing",
+      "exemption",
+      "reasons",
+      "reason"
+    ).map(xmlNodeAttr)
+    const retval = { properties, excemptions }
+    return validateParseResult(atcCustomizingi.decode(retval))
+  } catch {
+    throw new AtcResponseParseError({ stage: 'ATC_VARIANT', endpoint: '/sap/bc/adt/atc/customizing', method: 'GET' })
+  }
 }
 
 export async function atcCheckVariant(
   h: AdtHTTP,
-  variant: string
+  variant: string,
+  timeoutMs?: number
 ): Promise<string> {
   const headers = { Accept: "text/plain" }
-  const response = await h.request(
-    `/sap/bc/adt/atc/worklists?checkVariant=${variant}`,
-    { method: "POST", headers }
+  const response = await atcRequest(h,
+    `/sap/bc/adt/atc/worklists?checkVariant=${encodeURIComponent(variant)}`,
+    { method: "POST", headers, ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }) },
+    { stage: 'ATC_VARIANT', endpoint: '/sap/bc/adt/atc/worklists', method: 'POST' }
   )
   return response.body
 }
 
 export interface AtcFailureContext {
-  stage: 'ATC_SUBMISSION' | 'ATC_SUBMISSION_RESPONSE' | 'ATC_WORKLIST' | 'ATC_WORKLIST_RESPONSE'
+  stage: 'ATC_VARIANT' | 'ATC_SUBMISSION' | 'ATC_SUBMISSION_RESPONSE' | 'ATC_WORKLIST' | 'ATC_WORKLIST_RESPONSE'
   endpoint: string
   method: 'POST' | 'GET'
 }
@@ -264,6 +272,19 @@ export async function createAtcRun(
   maxResults = 100,
   timeoutMs?: number
 ): Promise<AtcRunResult> {
+  let variantName = variant.trim()
+  if (!variantName) {
+    const defaultVariant = (await atcCustomizing(h, timeoutMs)).properties
+      .find(property => property.name === 'systemCheckVariant')?.value
+    variantName = typeof defaultVariant === 'string' ? defaultVariant.trim() : ''
+  }
+  if (!variantName) {
+    throw new AtcResponseParseError({ stage: 'ATC_VARIANT', endpoint: '/sap/bc/adt/atc/customizing', method: 'GET' })
+  }
+  const worklistId = (await atcCheckVariant(h, variantName, timeoutMs)).trim()
+  if (!/^[A-Za-z0-9_-]+$/.test(worklistId)) {
+    throw new AtcResponseParseError({ stage: 'ATC_VARIANT', endpoint: '/sap/bc/adt/atc/worklists', method: 'POST' })
+  }
   const mainUrls = Array.isArray(mainUrl) ? mainUrl : [mainUrl]
   const references = mainUrls
     .map(item => `<adtcore:objectReference adtcore:uri="${encodeEntity(item)}"/>`)
@@ -283,7 +304,7 @@ export async function createAtcRun(
     "Content-Type": "application/xml"
   }
   const response = await atcRequest(h,
-    `/sap/bc/adt/atc/runs?worklistId=${variant}`,
+    `/sap/bc/adt/atc/runs?worklistId=${encodeURIComponent(worklistId)}`,
     { method: "POST", headers, body, ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }) },
     { stage: 'ATC_SUBMISSION', endpoint: '/sap/bc/adt/atc/runs', method: 'POST' }
   )

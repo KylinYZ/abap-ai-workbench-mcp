@@ -137,7 +137,7 @@ describe('QualityCheckWorkflow', () => {
 
   it('reports ATC start submission diagnostics while preserving unknown outcome', async () => {
     const submission = setup({
-      createAtcRun: jest.fn(() => createAtcRun({ request: jest.fn().mockRejectedValue(
+      createAtcRun: jest.fn(() => createAtcRun({ request: jest.fn().mockResolvedValueOnce({ body: 'ABCD' }).mockRejectedValue(
         Object.assign(new Error('SECRET'), { response: { status: 400 } })
       ) } as never, 'DEFAULT', '/object'))
     });
@@ -165,6 +165,19 @@ describe('QualityCheckWorkflow', () => {
     });
     expect(JSON.stringify(submission.workflow.status('quality-1'))).not.toContain('SECRET');
     await expect(submission.workflow.run('quality-1')).rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
+  });
+
+  it('preserves worklist allocation diagnostics and blocks replay after a failed ATC allocation', async () => {
+    const request = jest.fn().mockRejectedValue(Object.assign(new Error('SECRET'), { response: { status: 500 } }));
+    const test = setup({ createAtcRun: jest.fn(() => createAtcRun({ request } as never, 'DEFAULT', '/object')) });
+    await test.workflow.preview({ kind: 'ATC', variant: 'DEFAULT', objects: unitInput.objects });
+    await expect(test.workflow.run('quality-1')).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME', details: {
+      diagnostic: { stage: 'ATC_VARIANT', endpoint: '/sap/bc/adt/atc/worklists', method: 'POST', httpStatus: 500 },
+      plan: { status: 'UNKNOWN_OUTCOME' }
+    } });
+    await expect(test.workflow.run('quality-1')).rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(test.workflow.status('quality-1'))).not.toContain('SECRET');
   });
 
   it('keeps a confirmed remote result successful when completion audit fails', async () => {
