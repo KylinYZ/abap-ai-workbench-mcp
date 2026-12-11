@@ -6,8 +6,7 @@ import type { CreationAdtClient, ResolvedCreationObject } from '../safe/creation
 import { SafeAbapError } from '../safe/errors';
 import type { TransportValidationSummary } from '../safe/TransportRegistration';
 import { FocusedTaskHandlers } from '../handlers/FocusedTaskHandlers';
-import { SafeAbapHandlers } from '../handlers/SafeAbapHandlers';
-import type { AbapChangeWorkflow } from '../safe/AbapChangeWorkflow';
+import { RepositoryObjectCreationHandlers } from '../handlers/RepositoryObjectCreationHandlers';
 import { AbapSourceCreationAdapter } from '../safe/adapters/AbapSourceCreationAdapter';
 import { RepositoryObjectCreationWorkflow } from '../safe/RepositoryObjectCreationWorkflow';
 import { RepositoryObjectCreationRegistry } from '../safe/RepositoryObjectCreationRegistry';
@@ -192,8 +191,12 @@ describe('AbapObjectCreationWorkflow', () => {
 
   it.each(['', '   ', undefined, null])('rejects a proven projected blank target through focused create (%s)', async target => {
     const test = harness({ basisRelease: 751, sqlRows: () => [{ TRKORR: 'DEVK900001', TRFUNCTION: 'K', TRSTATUS: 'D', TARSYSTEM: target }] });
-    const safe = new SafeAbapHandlers({} as AbapChangeWorkflow, undefined, test.workflow);
-    const focused = new FocusedTaskHandlers((name, args) => safe.handle(name, args), () => ({}), true);
+    const registry = new RepositoryObjectCreationRegistry(INITIAL_REPOSITORY_CREATION_CAPABILITIES);
+    const context = { systemHost: 'dev.example.com', client: '100', sapUser: 'TEST', systemRole: 'DEV', toolProfile: 'development-workbench' as const };
+    const workflow = new RepositoryObjectCreationWorkflow(registry, context, new RepositoryObjectCreationPlanStore(60_000),
+      [new AbapSourceCreationAdapter('PROGRAM', test.workflow)]);
+    const repository = new RepositoryObjectCreationHandlers(registry, context, workflow);
+    const focused = new FocusedTaskHandlers((name, args) => repository.handle(name, args), () => ({}), true);
     await expect(focused.handle('sap', { action: 'create', params: previewInput })).rejects.toMatchObject({
       code: 'TRANSPORT_INVALID', message: expect.stringContaining('SE09'),
       details: { reason: 'MISSING_TRANSPORT_TARGET' }

@@ -1,6 +1,7 @@
 import { McpError, ErrorCode } from '../lib/McpErrorCompat.js';
 import type { ToolDefinition } from '../types/tools.js';
 import { jsonToolResult, readInternalResult } from '../lib/jsonResponse';
+import { SafeAbapError } from '../safe/errors.js';
 
 type ToolCall = (toolName: string, argumentsValue: Record<string, unknown>) => Promise<unknown>;
 type Healthcheck = () => unknown;
@@ -85,7 +86,7 @@ export class FocusedTaskHandlers {
       case 'table': return { name: 'describeClassicTable', argumentsValue: params };
       case 'dump': return { name: 'readRuntimeDumps', argumentsValue: params };
       case 'edit': return { name: 'previewAbapChange', argumentsValue: params };
-      case 'create': return { name: 'previewAbapObjectCreation', argumentsValue: params };
+      case 'create': return { name: 'previewRepositoryObjectCreation', argumentsValue: repositoryCreationParams(params) };
       case 'check': return { name: 'syntaxCheckCode', argumentsValue: params };
       case 'test': return { name: 'unitTestEvaluation', argumentsValue: params };
       case 'debug': return { name: 'debuggerStackTrace', argumentsValue: params };
@@ -115,7 +116,7 @@ export class FocusedTaskHandlers {
       { action: 'dump', purpose: 'Read bounded ST22 summaries', params: { from: '2026-01-01T00:00:00+08:00', to: '2026-01-01T01:00:00+08:00' } },
       { action: 'diagnose', purpose: 'Start with system checks, or use from/to for dumps', params: {} },
       { action: 'edit', purpose: 'Preview a source change from a user-selected local UTF-8 file, inline source, or an exact replacement', params: { objectType: 'PROGRAM', objectName: 'ZEXAMPLE', newSourcePath: 'D:/SAP/workspace/zexample.prog.abap', transportRequest: 'DEVK900001' } },
-      { action: 'create', purpose: 'Preview creation of one or more ABAP objects', params: { objects: [{ objectType: 'PROGRAM', objectName: 'ZEXAMPLE', source: 'REPORT zexample.' }], transportRequest: 'DEVK900001' } },
+      { action: 'create', purpose: 'Preview one repository object with previewRepositoryObjectCreation. Use listRepositoryObjectCreationCapabilities and describeRepositoryObjectCreation for kinds and their inputs.', params: { objectKind: 'PROGRAM', name: 'ZEXAMPLE', description: 'Example program', packageName: 'Z001', source: 'REPORT zexample.', transportRequest: 'DEVK900001' } },
       { action: 'check', purpose: 'Check ABAP syntax using the source and main object URIs of an existing object', params: { url: '/sap/bc/adt/programs/programs/zexample/source/main', mainUrl: '/sap/bc/adt/programs/programs/zexample', code: "REPORT zexample.\nWRITE / 'hello'." } },
       { action: 'test', purpose: 'Run and evaluate ABAP Unit tests for a class on DEV', params: { clas: 'ZCL_EXAMPLE' } },
       { action: 'debug', purpose: 'Read the attached ADT stack; use sapDebug for breakpoint, attach, variables and stepping in focused DEV', params: {} },
@@ -153,6 +154,41 @@ export class FocusedTaskHandlers {
   }
 }
 
+function repositoryCreationParams(params: Record<string, unknown>): Record<string, unknown> {
+  if (!Object.hasOwn(params, 'objects')) return params;
+  const invalid = (message: string): never => { throw new SafeAbapError('INVALID_CREATION_GRAPH', 'validate', message); };
+  if (Object.keys(params).some(key => key !== 'objects' && key !== 'transportRequest')) {
+    invalid('Use either repository creation fields or the legacy objects and transportRequest fields.');
+  }
+  const { objects, transportRequest } = params;
+  if (!Array.isArray(objects) || objects.length < 1 || objects.length > 2 || !objects.every(isRecord)) {
+    return invalid('Supply one object or one function group followed by its first function module.');
+  }
+
+  const [root, child] = objects;
+  const objectKind = String(root.objectType || '').trim().toUpperCase();
+  const { objectName: name, description, packageName, parentFunctionGroup, source } = root;
+  if (objectKind === 'FUNCTION_GROUP' && child && String(child.objectType || '').trim().toUpperCase() === 'FUNCTION_MODULE') {
+    if (parentFunctionGroup || source !== undefined || child.packageName
+      || String(child.parentFunctionGroup || '').trim().toUpperCase() !== String(name || '').trim().toUpperCase()) {
+      invalid('The function group must have no explicit source or parent, and its first module must name it as parent without supplying a package.');
+    }
+    return {
+      objectKind, name, description, packageName, transportRequest,
+      initialFunctionModule: { name: child.objectName, description: child.description, source: child.source }
+    };
+  }
+  if (child || !['PROGRAM', 'FUNCTION_MODULE', 'FUNCTION_GROUP_INCLUDE'].includes(objectKind)) {
+    invalid('Unsupported legacy creation graph. Use objectKind and the repository creation fields for other kinds.');
+  }
+  if (objectKind === 'PROGRAM') {
+    if (parentFunctionGroup) invalid('PROGRAM must not provide parentFunctionGroup.');
+    return { objectKind, name, description, packageName, source, transportRequest };
+  }
+  if (packageName) invalid(`${objectKind} must not provide packageName.`);
+  return { objectKind, name, description, parentFunctionGroup, source, transportRequest };
+}
+
 function render(result: Record<string, unknown>): Record<string, unknown> {
   return jsonToolResult({ status: 'success', result });
 }
@@ -162,7 +198,7 @@ function unwrapResult(value: unknown): unknown {
     const payload = readInternalResult(value) ?? value.structuredContent;
     if (isRecord(payload)) {
       if ('result' in payload) return payload.result;
-      if ('plan' in payload || payload.status === 'preview') return payload;
+      if ('plan' in payload || payload.status === 'preview' || payload.status === 'unsupported') return payload;
     }
   }
   return value;
@@ -173,7 +209,11 @@ function nextStep(action: FocusedAction, result: unknown): string {
     return 'Review the preview diff. applyAbapChange executes this plan without a confirmation dialog.';
   }
   if (action === 'edit') return 'Review the preview diff, then use the dedicated apply tool with its server-generated plan ID when ready.';
-  if (action === 'create') return 'Review the object graph, then use the dedicated apply tool with its server-generated creation plan ID when ready.';
+  if (action === 'create') {
+    return isRecord(result) && result.status === 'preview'
+      ? 'Review the creation plan, then use applyRepositoryObjectCreation with plan.creationPlanId when ready. Use getRepositoryObjectCreationStatus to check the plan.'
+      : 'Review the creation preview result and any reported blocker.';
+  }
   if (action === 'quality') return 'Review the frozen check scope, then runQualityCheck; in focused use sap(action=develop, params={action:call, tool:runQualityCheck, params:{qualityPlanId}}).';
   if (action === 'debug') return 'Use sapDebug in focused DEV to discover breakpoint, attach, variable and step operations.';
   if (action === 'diagnose' || action === 'system') return 'Use the returned capability or error category to choose the next focused action.';

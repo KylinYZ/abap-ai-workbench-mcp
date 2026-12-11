@@ -103,9 +103,33 @@ export function selectVisibleCatalog(tools: ToolDefinition[], role?: string, com
   if (!compact) return tools;
   const systemRole = role?.trim().toUpperCase() ?? '';
   return [
-    ...tools.filter(tool => FOCUSED_VISIBLE_TOOL_NAMES.has(tool.name)),
+    ...tools.filter(tool => FOCUSED_VISIBLE_TOOL_NAMES.has(tool.name)).map(tool =>
+      tool.name === 'previewRepositoryObjectCreation' ? compactRepositoryCreationPreview(tool) : tool),
     ...[advancedReadTool, debugTool].filter(tool => isToolAllowedForSystemRole(tool.name, systemRole)).map(withCanonicalToolMetadata)
   ];
+}
+
+function compactRepositoryCreationPreview(tool: ToolDefinition): ToolDefinition {
+  return {
+    ...tool,
+    description: 'Preview one repository object creation plan. Use sap(action=develop) to describe a kind before supplying kind-specific fields.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: true,
+      properties: {
+        objectKind: { type: 'string', description: 'Repository object kind from listRepositoryObjectCreationCapabilities' },
+        name: { type: 'string', description: 'Exact repository object name' },
+        description: { type: 'string', description: 'Short object description' },
+        packageName: { type: 'string', description: 'Transportable package when required by the kind' },
+        transportRequest: { type: 'string', description: 'Existing unreleased ten-character transport request' },
+        source: { type: 'string', description: 'Complete source for source-based kinds' },
+        properties: { type: 'object', additionalProperties: true, description: 'Kind-specific typed properties' },
+        fields: { type: 'array', description: 'Fields for Dictionary structures and tables' },
+        initialFunctionModule: { type: 'object', additionalProperties: true, description: 'Initial function module for a new function group' }
+      },
+      required: ['objectKind', 'name', 'description', 'transportRequest']
+    }
+  };
 }
 
 export function buildConfiguredToolCatalog(options: CatalogOptions): ToolDefinition[] {

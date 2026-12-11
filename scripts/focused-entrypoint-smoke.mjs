@@ -43,7 +43,11 @@ try {
     && names.includes('sapDoctor')
     && names.includes('sapAdvanced')
     && names.includes('sapDebug')
-    && !names.includes('previewRepositoryObjectCreation')
+    && names.includes('previewRepositoryObjectCreation')
+    && !names.includes('previewAbapObjectCreation')
+    && names.includes('applyRepositoryObjectCreation')
+    && names.includes('getRepositoryObjectCreationStatus')
+    && actions.some(action => action.action === 'create' && action.params.objectKind === 'PROGRAM')
     && actions.some(action => action.action === 'read')
     && actions.some(action => action.action === 'diagnose')
     && actions.some(action => action.action === 'develop');

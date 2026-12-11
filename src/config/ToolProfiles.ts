@@ -38,13 +38,12 @@ export const FOCUSED_VISIBLE_TOOL_NAMES = new Set([
   'searchObject', 'inspectAbapObject', 'getObjectSource', 'describeClassicTable',
   'readRuntimeDumps', 'syntaxCheckCode', 'transportInfo',
   'previewAbapChange', 'applyAbapChange', 'getAbapChangeStatus',
-  'previewAbapObjectCreation', 'applyAbapObjectCreation', 'getAbapObjectCreationStatus'
+  'previewRepositoryObjectCreation', 'applyRepositoryObjectCreation', 'getRepositoryObjectCreationStatus'
 ]);
 
 export const DEVELOPMENT_WORKBENCH_TOOL_NAMES = new Set([
   'sap', 'sapDoctor',
   'inspectAbapObject', 'previewAbapChange', 'applyAbapChange', 'getAbapChangeStatus',
-  'previewAbapObjectCreation', 'applyAbapObjectCreation', 'getAbapObjectCreationStatus',
   'previewRepositoryObjectCleanup', 'applyRepositoryObjectCleanup', 'getRepositoryObjectCleanupStatus',
   'previewDebugOperation', 'applyDebugOperation', 'authorizeDebugSession', 'executeDebugCommand',
   'getDebugOperationStatus', 'revokeDebugSession', 'previewDebugVariableChange', 'applyDebugVariableChange',
@@ -248,7 +247,7 @@ export function selectProfileTools(
   let selected: ToolDefinition[];
   if (profile === 'safe') selected = safeTools;
   else if (profile === 'development') selected = [
-    ...safeTools,
+    ...safeTools.filter(tool => !LEGACY_ABAP_CREATION_TOOLS.has(tool.name)),
     ...safeDebugTools,
     ...runtimeTools,
     ...controlledAdvancedTools,
@@ -300,6 +299,10 @@ export function selectProfileTools(
   return filterToolsForBasisRelease(roleFiltered.map(tool => tool.name), basisRelease)
     .map(name => roleFiltered.find(tool => tool.name === name) as ToolDefinition);
 }
+
+const LEGACY_ABAP_CREATION_TOOLS = new Set([
+  'previewAbapObjectCreation', 'applyAbapObjectCreation', 'getAbapObjectCreationStatus'
+]);
 
 function explicitlyNamedTools(profile: ToolProfile, tools: ToolDefinition[], names: Set<string>): ToolDefinition[] {
   const byName = new Map(tools.map(tool => [tool.name, tool]));

@@ -190,7 +190,7 @@ export class SafeAbapHandlers {
       },
       {
         name: 'previewAbapObjectCreation',
-        description: 'Validate and preview creation of a PROGRAM, FUNCTION_GROUP, or FUNCTION_MODULE. Does not mutate SAP.',
+        description: 'Legacy ABAP creation preview for program and function-group objects. For new integrations use previewRepositoryObjectCreation. Does not mutate SAP.',
         inputSchema: {
           type: 'object',
           properties: {

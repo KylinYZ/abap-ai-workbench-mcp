@@ -21,7 +21,7 @@ describe('FocusedTaskHandlers', () => {
     ['search', 'searchObject', { query: 'ZCL_*' }],
     ['table', 'describeClassicTable', { tableName: 'T000' }],
     ['edit', 'previewAbapChange', { objectType: 'PROGRAM', objectName: 'ZTEST', newSource: 'REPORT ztest.' }],
-    ['create', 'previewAbapObjectCreation', { objects: [{ objectType: 'PROGRAM', objectName: 'ZTEST' }] }],
+    ['create', 'previewRepositoryObjectCreation', { objectKind: 'PROGRAM', name: 'ZTEST' }],
     ['debug', 'debuggerStackTrace', {}],
     ['transport', 'transportInfo', { objSourceUrl: '/sap/bc/adt/oo/classes/zcl_test' }]
   ])('delegates %s to %s', async (action, delegatedTool, params) => {
@@ -36,6 +36,50 @@ describe('FocusedTaskHandlers', () => {
     if (delegatedTool === 'previewAbapChange') {
       expect((result as any).structuredContent.result.result.plan.changePlanId).toBe('plan-1');
     }
+  });
+
+  it('maps the legacy create graph into the unified repository creation request', async () => {
+    const callTool = jest.fn().mockResolvedValue({ structuredContent: { status: 'preview', plan: { creationPlanId: 'plan-1' } } });
+    const handlers = new FocusedTaskHandlers(callTool, () => ({}));
+    const params = {
+      objects: [{ objectType: 'PROGRAM', objectName: 'ZTEST', description: 'Test program', packageName: 'Z001', source: 'REPORT ztest.' }],
+      transportRequest: 'DEVK900001'
+    };
+
+    await handlers.handle('sap', { action: 'create', params });
+
+    expect(callTool).toHaveBeenCalledWith('previewRepositoryObjectCreation', {
+      objectKind: 'PROGRAM', name: 'ZTEST', description: 'Test program', packageName: 'Z001',
+      source: 'REPORT ztest.', transportRequest: 'DEVK900001'
+    });
+  });
+
+  it('keeps a new function group and its first module in a single plan', async () => {
+    const callTool = jest.fn().mockResolvedValue({ structuredContent: { status: 'preview', plan: { creationPlanId: 'plan-1' } } });
+    const handlers = new FocusedTaskHandlers(callTool, () => ({}));
+    const group = { objectType: 'FUNCTION_GROUP', objectName: 'ZTEST_FG', description: 'Test group', packageName: 'Z001' };
+    const module = { objectType: 'FUNCTION_MODULE', objectName: 'ZTEST_FM', description: 'Test module', parentFunctionGroup: 'ztest_fg', source: 'FUNCTION ztest_fm.\nENDFUNCTION.' };
+    const transportRequest = 'DEVK900001';
+
+    await handlers.handle('sap', { action: 'create', params: { objects: [group, module], transportRequest } });
+    expect(callTool).toHaveBeenCalledWith('previewRepositoryObjectCreation', {
+      objectKind: 'FUNCTION_GROUP', name: group.objectName, description: group.description, packageName: group.packageName,
+      transportRequest, initialFunctionModule: { name: module.objectName, description: module.description, source: module.source }
+    });
+
+    callTool.mockClear();
+    await expect(handlers.handle('sap', { action: 'create', params: {
+      objects: [group, { ...module, parentFunctionGroup: 'ZOTHER' }], transportRequest
+    } })).rejects.toMatchObject({ code: 'INVALID_CREATION_GRAPH' });
+    expect(callTool).not.toHaveBeenCalled();
+  });
+
+  it('shows an unsupported preview blocker without suggesting apply', async () => {
+    const unsupported = { status: 'unsupported', blocker: { stage: 'OBJECT_VALIDATION' } };
+    const callTool = jest.fn().mockResolvedValue({ structuredContent: unsupported });
+    const handlers = new FocusedTaskHandlers(callTool, () => ({}));
+    const preview = await handlers.handle('sap', { action: 'create', params: { objectKind: 'DATABASE_TABLE' } });
+    expect(preview).toMatchObject({ structuredContent: { result: { result: unsupported, nextStep: expect.stringContaining('blocker') } } });
   });
 
   it('accepts the old transport help parameter when the canonical one is absent', async () => {

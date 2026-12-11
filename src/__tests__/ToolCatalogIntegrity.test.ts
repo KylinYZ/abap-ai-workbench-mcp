@@ -44,10 +44,10 @@ describe('tool catalog integrity and raw advanced role policy', () => {
 
   it.each([
     ['safe', 7],
-    ['development', 212],
+    ['development', 209],
     ['diagnostic-readonly', 150],
     ['legacy-full', 221],
-    ['development-workbench', 189],
+    ['development-workbench', 186],
     ['business-readonly', 18],
     ['operations-readonly', 52]
   ])('locks the DEV %s catalog at %i unique tools', (profile, expected) => {
@@ -66,8 +66,13 @@ describe('tool catalog integrity and raw advanced role policy', () => {
     expect(Buffer.byteLength(JSON.stringify(compact))).toBeLessThan(15_000);
     expect(compact.every(tool => tool.annotations && tool._meta)).toBe(true);
     expect(compact.map(tool => tool.name)).toEqual(expect.arrayContaining(['sapAdvanced', 'sapDebug']));
-    expect(compact.map(tool => tool.name)).not.toContain('previewRepositoryObjectCreation');
-    expect(workbench.getConfiguredToolCatalog(757)).toHaveLength(189);
+    expect(compact.map(tool => tool.name)).toEqual(expect.arrayContaining([
+      'previewRepositoryObjectCreation', 'applyRepositoryObjectCreation', 'getRepositoryObjectCreationStatus'
+    ]));
+    for (const name of ['previewAbapObjectCreation', 'applyAbapObjectCreation', 'getAbapObjectCreationStatus']) {
+      expect(compact.map(tool => tool.name)).not.toContain(name);
+    }
+    expect(workbench.getConfiguredToolCatalog(757)).toHaveLength(186);
     expect(workbench.getConfiguredToolCatalog(757).map(tool => tool.name)).toContain('previewRepositoryObjectCreation');
   });
 
@@ -77,7 +82,7 @@ describe('tool catalog integrity and raw advanced role policy', () => {
       'safeQualityHandlers', 'gitBridgeHandlers', 'reportHandlers', 'ui5WriteHandlers',
       'repositoryObjectImportHandlers', 'ddicHandlers', 'rfcProbeHandlers'];
     try {
-      expect(server.getConfiguredToolCatalog(757)).toHaveLength(189);
+      expect(server.getConfiguredToolCatalog(757)).toHaveLength(186);
       await expect(server['dispatchTool']('healthcheck', {})).resolves.toMatchObject({ status: 'healthy' });
       for (const property of domains) {
         expect(Object.getOwnPropertyDescriptor(server, property)?.get).toBeTypeOf('function');
@@ -278,7 +283,7 @@ describe('tool catalog integrity and raw advanced role policy', () => {
     }
   });
 
-  it.each([751, 753, 757])('reaches the full BASIS %i workbench through focused', async basis => {
+  it.each([751, 753, 757, 816])('reaches the full BASIS %i workbench through focused', async basis => {
     const server = configureServer('DEV', 'focused') as any;
     jest.spyOn(server, 'resolveBasisRelease').mockResolvedValue(basis);
     const read = await server.dispatchTool('sapAdvanced', { action: 'search' });
@@ -667,7 +672,7 @@ describe('tool catalog integrity and raw advanced role policy', () => {
     try {
       await expect(server.resolveBasisRelease()).resolves.toBeUndefined();
       clock.mockReturnValue(start + 299_999);
-      expect(server.getConfiguredToolCatalog()).toHaveLength(212);
+      expect(server.getConfiguredToolCatalog()).toHaveLength(209);
       await expect(server.resolveBasisRelease()).resolves.toBeUndefined();
       expect(probe).toHaveBeenCalledTimes(1);
       expect(write).not.toHaveBeenCalled();
@@ -731,7 +736,7 @@ describe('tool catalog integrity and raw advanced role policy', () => {
       jest.spyOn(server.basisReleaseCache, 'write').mockReturnValue({ value: 751, expiresAt: Date.now() + 60_000 });
       await expect(server.dispatchTool('healthcheck', {})).resolves.toMatchObject({ sapRelease: { source: 'unresolved' } });
       expect(probe).not.toHaveBeenCalled();
-      expect(server.getConfiguredToolCatalog()).toHaveLength(212);
+      expect(server.getConfiguredToolCatalog()).toHaveLength(209);
       const calls = Promise.all([server.resolveBasisRelease(), server.resolveBasisRelease()]);
       expect(probe).toHaveBeenCalledTimes(1);
       finishProbe(751);

@@ -11,13 +11,18 @@ const DEBUG_TOOLS = new Set([
   'checkAmdpDebugger'
 ]);
 
+const DEVELOP_COMPATIBLE_FOCUSED_TOOLS = new Set([
+  'listRepositoryObjectCreationCapabilities', 'describeRepositoryObjectCreation', 'previewRepositoryObjectCreation',
+  'applyRepositoryObjectCreation', 'getRepositoryObjectCreationStatus'
+]);
+
 function belongsToFamily(name: string, family: 'read' | 'debug' | 'development'): boolean {
   if (name === 'sap' || name === 'sapAdvanced' || name === 'sapDebug') return false;
   const operation = toolOperationClass(name);
   const readable = operation === 'read-only' || operation === 'local';
   if (family === 'read') return readable && isToolAllowedForSystemRole(name, 'QAS') && !DEBUG_TOOLS.has(name);
   if (family === 'debug') return DEBUG_TOOLS.has(name);
-  return !FOCUSED_VISIBLE_TOOL_NAMES.has(name) && !DEBUG_TOOLS.has(name) &&
+  return (!FOCUSED_VISIBLE_TOOL_NAMES.has(name) || DEVELOP_COMPATIBLE_FOCUSED_TOOLS.has(name)) && !DEBUG_TOOLS.has(name) &&
     (!readable || !isToolAllowedForSystemRole(name, 'QAS'));
 }
 
