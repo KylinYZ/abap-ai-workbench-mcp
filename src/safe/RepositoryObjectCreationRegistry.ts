@@ -14,7 +14,7 @@ import type {
 } from './repositoryCreationTypes.js';
 
 const LEGACY_CREATION_NOTES: Partial<Record<RepositoryObjectKind, string>> = {
-  ABAP_CLASS: 'Controlled class creation preflight returned HTTP 404 on ED1. Verify this workflow on the target release; a successful ADT shell creation alone does not prove the full workflow.',
+  ABAP_CLASS: 'ED1 BASIS 751 SP2 field testing confirmed controlled class creation with 0.13.4 and preview with 0.13.5. Verify the lifecycle on the current target.',
   MESSAGE_CLASS: 'ED1 field testing verified the complete workflow after a local package-metadata workaround. Verify this release-specific package identity path and the complete lifecycle on the current target.',
   DDIC_DOMAIN: 'ED1 field testing verified the ADT shell endpoint. Verify the controlled creation and active readback on the current target.',
   DATA_ELEMENT: 'ED1 field testing verified the ADT shell, property write and activation. Verify the controlled creation and active readback on the current target.',
