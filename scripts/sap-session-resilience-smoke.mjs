@@ -1,24 +1,23 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { singleSystemSmokeEnvironment, smokeServerLaunch } from './single-system-smoke-environment.mjs';
 
-const searchQuery = process.env.SAP_SMOKE_SEARCH_QUERY || 'ZCODEX*';
-const childEnvironment = Object.fromEntries(
-  Object.entries(process.env).filter(([, value]) => typeof value === 'string')
-);
-Object.assign(childEnvironment, {
+const configFile = process.argv[2];
+const target = singleSystemSmokeEnvironment(configFile);
+const searchQuery = process.argv[3] ?? 'ZCODEX*';
+const settings = {
   SAP_MCP_TOOL_PROFILE: 'legacy-full',
   SAP_MCP_SESSION_RECOVERY: 'true',
   SAP_MCP_MAX_CONCURRENT_TOOLS: '1',
   SAP_MCP_MAX_QUEUED_TOOLS: '2',
   SAP_MCP_LOG_LEVEL: 'warn'
-});
+};
 
 const client = new Client({ name: 'sap-session-resilience-smoke', version: '1.0.0' });
 const transport = new StdioClientTransport({
   command: process.execPath,
-  args: ['./dist/index.js'],
+  ...smokeServerLaunch(configFile, settings),
   cwd: process.cwd(),
-  env: childEnvironment,
   stderr: 'pipe'
 });
 
@@ -77,11 +76,11 @@ async function main() {
   const secondRead = await call('searchObject', { query: searchQuery, max: 1 });
   assert(!secondRead.isError, 'read succeeds after explicit re-login');
 
-  if (childEnvironment.SAP_MCP_STATELESS_READS === 'true') {
+  if (target.SAP_MCP_STATELESS_READS !== 'false') {
     const inspection = await call('inspectSapSystem');
     assert(!inspection.isError, 'high-level read succeeds with stateless read rollout enabled');
   } else {
-    process.stdout.write('INFO stateless read rollout disabled; set SAP_MCP_STATELESS_READS=true for that DEV check.\n');
+    process.stdout.write('INFO stateless read rollout disabled; set stateless_reads = true in the DEV TOML for that check.\n');
   }
 
   const finalHealth = parse(await call('healthcheck'));

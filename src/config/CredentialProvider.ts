@@ -37,7 +37,7 @@ export async function resolveSapPassword(
   }
   const password = environment.SAP_PASSWORD?.trim();
   if (!password) throw new Error('SAP_PASSWORD is missing and no external credential provider is configured.');
-  warn('WARNING: SAP_PASSWORD fallback is enabled; migrate to SAP_MCP_CREDENTIAL_COMMAND before production use.');
+  warn('WARNING: Using a configured SAP password. Use credential_command and credential_target to store the password externally.');
   return password;
 }
 

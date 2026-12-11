@@ -2,15 +2,14 @@
 // previewTransportCleanup（三条红线核验）→ 原生确认 → applyTransportCleanup
 // （删除 + 缺席验证）。任一请求红线不满足（非空/已释放/非本人）即跳过并报告，
 // 绝不绕过受控链。同时充当清理链的真机验证。
-import { readFileSync } from 'fs';
-import { resolve } from 'path';
+import { singleSystemSmokeCredentials, smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { ADTClient } from '../dist/adt/index.js';
 import { transportDetails } from '../dist/adt/api/transports.js';
 
-const environmentFile = resolve(process.argv[2] || 'C:/Users/068157/.codex/sap-abap-adt/env/sap-demo.env');
+const environmentFile = process.argv[2];
 const requestNumbers = process.argv.slice(3).map(v => String(v).trim().toUpperCase()).filter(Boolean);
 if (requestNumbers.length === 0) {
   console.error('用法：node scripts/transport-cleanup-real-dev.mjs [env] S4HK900017 [S4HK900019 ...]');
@@ -22,12 +21,7 @@ for (const number of requestNumbers) {
     process.exit(1);
   }
 }
-const envText = readFileSync(environmentFile, 'utf8');
-const envVars = {};
-for (const line of envText.split(/\r?\n/)) {
-  const m = line.match(/^([A-Z_]+)=(.*)$/);
-  if (m) envVars[m[1]] = m[2];
-}
+const envVars = await singleSystemSmokeCredentials(environmentFile);
 // 红线：本脚本仅授权 sap-demo（10.30.254.48）
 if (!String(envVars.SAP_URL || '').includes('10.30.254.48')) {
   console.error('红线预检失败：SAP_URL 不是 sap-demo（10.30.254.48）。');
@@ -42,12 +36,8 @@ const client = new Client(
 );
 const stdioTransport = new StdioClientTransport({
   command: process.execPath,
-  args: ['./dist/index.js'],
+  ...smokeServerLaunch(environmentFile, { SAP_MCP_LOG_LEVEL: 'warn' }),
   cwd: process.cwd(),
-  env: Object.assign(
-    Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string')),
-    { SAP_MCP_ENV_FILE: environmentFile, SAP_MCP_LOG_LEVEL: 'warn' }
-  ),
   stderr: 'pipe'
 });
 client.setRequestHandler(ElicitRequestSchema, request => {

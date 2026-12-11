@@ -235,12 +235,5 @@ function workerEnvironment(system: SapSystemConfig): NodeJS.ProcessEnv {
     if (runtimeVariables.test(key)) environment[key] = value;
   }
   Object.assign(environment, system.environment, { SAP_MCP_WORKER_SYSTEM: system.id });
-  if (system.passwordEnv) {
-    const password = process.env[system.passwordEnv];
-    if (!password?.trim()) {
-      throw new McpError(ErrorCode.InvalidParams, `SAP system '${system.id}' requires environment variable ${system.passwordEnv}.`);
-    }
-    environment.SAP_PASSWORD = password;
-  }
   return environment;
 }

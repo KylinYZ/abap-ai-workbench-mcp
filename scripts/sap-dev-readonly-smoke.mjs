@@ -1,20 +1,30 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { parseArgs } from 'node:util';
+import { smokeServerLaunch } from './single-system-smoke-environment.mjs';
 
-const programName = (process.env.SAP_SMOKE_PROGRAM || 'ZCODEX_MCP_TEST').trim().toUpperCase();
-const secondObjectOverride = process.env.SAP_SMOKE_SECOND_OBJECT?.trim().toUpperCase();
+const { values: inputs, positionals: [configFile] } = parseArgs({
+  allowPositionals: true,
+  options: {
+    program: { type: 'string' },
+    'second-object': { type: 'string' },
+    'search-query': { type: 'string' },
+    'program-source-url': { type: 'string' },
+    'second-source-url': { type: 'string' },
+    'verify-ttl': { type: 'boolean' }
+  }
+});
+const programName = (inputs.program || 'ZCODEX_MCP_TEST').trim().toUpperCase();
+const secondObjectOverride = inputs['second-object']?.trim().toUpperCase();
 const secondObjectName = secondObjectOverride || 'ZCODEX_MCP_TEST_I01';
-const searchQuery = process.env.SAP_SMOKE_SEARCH_QUERY || 'ZCODEX*';
+const searchQuery = inputs['search-query'] || 'ZCODEX*';
 const allowedTools = new Set(['searchObject', 'tableContents', 'getObjectSource']);
 
-const childEnvironment = Object.fromEntries(
-  Object.entries(process.env).filter(([, value]) => typeof value === 'string')
-);
-
-Object.assign(childEnvironment, {
+const settings = {
   SAP_MCP_TOOL_PROFILE: 'legacy-full',
   SAP_MCP_ADT_TIMEOUT_MS: '60000',
   SAP_MCP_MAX_CONCURRENT_TOOLS: '1',
+  SAP_MCP_MAX_READ_CONCURRENT_TOOLS: null,
   SAP_MCP_MAX_QUEUED_TOOLS: '1',
   SAP_MCP_STATELESS_READS: 'true',
   SAP_MCP_QUERY_DEFAULT_ROWS: '5',
@@ -26,26 +36,23 @@ Object.assign(childEnvironment, {
   SAP_MCP_SOURCE_CACHE_MAX_ITEM_BYTES: '65536',
   SAP_MCP_SOURCE_CACHE_TTL_SECONDS: '60',
   SAP_MCP_LOG_LEVEL: 'warn'
-});
+};
 
-delete childEnvironment.SAP_MCP_MAX_READ_CONCURRENT_TOOLS;
-
-function runtime(env) {
+function runtime(overrides) {
   const client = new Client({ name: 'sap-dev-readonly-smoke', version: '1.0.0' });
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: ['./dist/index.js'],
+    ...smokeServerLaunch(configFile, overrides),
     cwd: process.cwd(),
-    env,
     stderr: 'pipe'
   });
   return { client, transport };
 }
 
-const { client, transport } = runtime(childEnvironment);
+const { client, transport } = runtime(settings);
 
 const results = [];
-const verifyTtl = process.argv.includes('--verify-ttl');
+const verifyTtl = inputs['verify-ttl'] === true;
 
 function record(name, passed, details) {
   results.push({ name, passed, details });
@@ -152,7 +159,7 @@ async function readCacheableSource(url) {
 }
 
 async function readSecondSource(programUrl) {
-  const explicitUrl = process.env.SAP_SMOKE_SECOND_SOURCE_URL?.trim();
+  const explicitUrl = inputs['second-source-url']?.trim();
   const namedUrl = explicitUrl || await findNamedSource(secondObjectName);
   const seen = new Set([programUrl.toLowerCase()]);
   if (namedUrl && !seen.has(namedUrl.toLowerCase())) {
@@ -178,7 +185,7 @@ async function readSecondSource(programUrl) {
 }
 
 async function testSourceCache() {
-  const programSourceUrl = process.env.SAP_SMOKE_PROGRAM_SOURCE_URL?.trim() || await findNamedSource(programName, 'PROG');
+  const programSourceUrl = inputs['program-source-url']?.trim() || await findNamedSource(programName, 'PROG');
   if (!programSourceUrl) throw new Error(`Program '${programName}' was not found. Set SAP_SMOKE_PROGRAM or SAP_SMOKE_PROGRAM_SOURCE_URL.`);
   const firstProgramPage = await getSourcePage(programSourceUrl, 1);
   const secondProgramPage = await getSourcePage(programSourceUrl, 3);
@@ -256,7 +263,7 @@ async function main() {
     await transport.close();
   }
 
-  const fifo = runtime({ ...childEnvironment, SAP_MCP_MAX_READ_CONCURRENT_TOOLS: '1' });
+  const fifo = runtime({ ...settings, SAP_MCP_MAX_READ_CONCURRENT_TOOLS: '1' });
   try {
     await fifo.client.connect(fifo.transport);
     await testQueue(fifo.client, true);

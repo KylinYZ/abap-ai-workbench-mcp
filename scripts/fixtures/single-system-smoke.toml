@@ -1,0 +1,12 @@
+[systems.dev]
+url = "https://dev.example.test"
+user = "SMOKE_USER"
+password = "not-used"
+client = "300"
+role = "DEV"
+language = "EN"
+tool_profile = "focused"
+allowed_hosts = ["dev.example.test"]
+allowed_clients = ["300"]
+allowed_namespaces = ["Z", "Y"]
+log_level = "error"

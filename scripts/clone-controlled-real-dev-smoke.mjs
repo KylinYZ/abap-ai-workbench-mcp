@@ -1,25 +1,24 @@
 // 受控对象克隆一站式工作流真机闭环（写操作，自建对象）：
 // 受控创建源 PROGRAM → previewCloneObject（读源快照+声明改名冻结）→
 // 确认 applyCloneObject（委托受控创建链）→ readback 比对 → 双清理 absence
-import { resolve } from 'path';
+import { smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
 // 对象名带时间戳后缀：SAP 端 ENQ 锁释放有延迟，清理后立即重建同名对象会撞
 // "当前编辑"锁冲突（历史教训），全新名字从根上绕开
+const configFile = process.argv[2];
 const SUFFIX = String(Date.now()).slice(-4);
 const SRC = `ZVCLSMKSRC${SUFFIX}`.slice(0, 30);
 const TGT = `ZVCLSMKTGT${SUFFIX}`.slice(0, 30);
-const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string'));
-Object.assign(env, {
-  SAP_MCP_ENV_FILE: resolve('C:/Users/068157/.codex/sap-abap-adt/env/sap-dev.env'),
+const settings = {
   SAP_MCP_LOG_LEVEL: 'warn',
-});
+};
 
 const client = new Client({ name: 'clone-controlled-smoke', version: '1.0.0' }, { capabilities: { elicitation: {} } });
 const transport = new StdioClientTransport({
-  command: process.execPath, args: ['./dist/index.js'], cwd: process.cwd(), env, stderr: 'pipe'
+  command: process.execPath, ...smokeServerLaunch(configFile, settings), cwd: process.cwd(), stderr: 'pipe'
 });
 
 function parse(r) {

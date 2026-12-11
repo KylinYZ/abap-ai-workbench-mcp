@@ -1,29 +1,44 @@
-import { resolve } from 'node:path';
+import { isAbsolute } from 'node:path';
 
 export async function main(entryPath: string): Promise<void> {
   const systemWorker = Boolean(process.send && process.env.SAP_MCP_WORKER_SYSTEM);
-  const multiSystemFile = process.env.SAP_MCP_CONFIG_FILE?.trim();
-  if (!systemWorker && multiSystemFile) {
-    if (process.env.SAP_MCP_ENV_FILE?.trim()) {
-      throw new Error('SAP_MCP_CONFIG_FILE and SAP_MCP_ENV_FILE cannot be used together.');
+  if (!systemWorker) {
+    const [option, file, ...extra] = process.argv.slice(2);
+    if (option !== '--config' || !file || !isAbsolute(file) || extra.length) {
+      throw new Error('Start the server with --config <absolute TOML file path>.');
     }
     const { loadMultiSystemConfig } = await import('./config/MultiSystemConfig.js');
-    const { MultiSystemServer } = await import('./multi/MultiSystemServer.js');
-    const configuration = loadMultiSystemConfig(resolve(multiSystemFile));
-    await MultiSystemServer.serve(configuration, entryPath);
+    const configuration = loadMultiSystemConfig(file);
+    if (configuration.systems.size > 1) {
+      setRuntimeEnvironment({});
+      const { MultiSystemServer } = await import('./multi/MultiSystemServer.js');
+      await MultiSystemServer.serve(configuration, entryPath);
+      return;
+    }
+    const [system] = configuration.systems.values();
+    await serveSingleSystem(system.environment);
     return;
   }
 
   const { AbapAdtServer } = await import('./AbapAdtServer.js');
   const { resolveSapPassword } = await import('./config/CredentialProvider.js');
-  if (systemWorker) {
-    const { runSystemWorker } = await import('./multi/runSystemWorker.js');
-    await runSystemWorker(async catalogueOnly => new AbapAdtServer(
-      catalogueOnly ? 'catalogue-only' : await resolveSapPassword()
-    ));
-    return;
-  }
+  const { runSystemWorker } = await import('./multi/runSystemWorker.js');
+  await runSystemWorker(async catalogueOnly => new AbapAdtServer(
+    catalogueOnly ? 'catalogue-only' : await resolveSapPassword()
+  ));
+}
 
+function setRuntimeEnvironment(environment: NodeJS.ProcessEnv): void {
+  for (const key of Object.keys(process.env)) {
+    if (/^(?:SAP_|RFC_)/i.test(key)) delete process.env[key];
+  }
+  Object.assign(process.env, environment);
+}
+
+export async function serveSingleSystem(environment: NodeJS.ProcessEnv): Promise<void> {
+  setRuntimeEnvironment(environment);
+  const { AbapAdtServer } = await import('./AbapAdtServer.js');
+  const { resolveSapPassword } = await import('./config/CredentialProvider.js');
   const { serveStdio } = await import('@modelcontextprotocol/server/stdio');
   const server = new AbapAdtServer(await resolveSapPassword());
   serveStdio(() => {

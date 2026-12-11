@@ -8,22 +8,16 @@
 // preview 拒绝，只读无副作用）。
 // 边界：释放后的请求按 SAP 语义留在系统（已释放请求不可删，属主手工归档），
 // 本 smoke 不删除任何对象、不触碰 E071/E071K、不做 STMS 导入；全程串行。
-import { readFileSync } from 'fs';
-import { resolve } from 'path';
+import { singleSystemSmokeCredentials, smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { ADTClient } from '../dist/adt/index.js';
 import { transportDetails } from '../dist/adt/api/transports.js';
 
-// 环境文件：默认 sap-demo.env（所有者 2026-09-22 指示），可显式传入覆盖
-const environmentFile = resolve(process.argv[2] || 'C:/Users/068157/.codex/sap-abap-adt/env/sap-demo.env');
-const envText = readFileSync(environmentFile, 'utf8');
-const envVars = {};
-for (const line of envText.split(/\r?\n/)) {
-  const m = line.match(/^([A-Z_]+)=(.*)$/);
-  if (m) envVars[m[1]] = m[2];
-}
+// 环境文件：显式传入 sap-demo.toml
+const environmentFile = process.argv[2];
+const envVars = await singleSystemSmokeCredentials(environmentFile);
 // 红线：本 smoke 仅授权 sap-demo（10.30.254.48）；其他系统一律拒绝执行
 if (!String(envVars.SAP_URL || '').includes('10.30.254.48')) {
   console.error('红线预检失败：SAP_URL 不是 sap-demo（10.30.254.48），本 smoke 只允许在 sap-demo 上执行受控释放。');
@@ -64,13 +58,9 @@ async function call(name, args = {}) {
   return parse(await client.callTool({ name, arguments: args }, undefined, { timeout: 420000 }));
 }
 
-const childEnvironment = Object.fromEntries(
-  Object.entries(process.env).filter(([, value]) => typeof value === 'string')
-);
-Object.assign(childEnvironment, {
-  SAP_MCP_ENV_FILE: environmentFile,
+const settings = {
   SAP_MCP_LOG_LEVEL: 'warn',
-});
+};
 
 const client = new Client(
   { name: 'transport-release-real-dev-smoke', version: '1.0.0' },
@@ -79,9 +69,8 @@ const client = new Client(
 );
 const transport = new StdioClientTransport({
   command: process.execPath,
-  args: ['./dist/index.js'],
+  ...smokeServerLaunch(environmentFile, settings),
   cwd: process.cwd(),
-  env: childEnvironment,
   stderr: 'inherit' // server 端日志直达控制台：apply 卡因取证
 });
 

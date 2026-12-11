@@ -2,8 +2,7 @@
 // Q1 定位 srtf2>=2 的续块候选（只取键列）；Q2 对首个候选做片段取证——
 // SRTF2 序列完整性、CLUSTR/CLUSTD 长度自校验、组装器重组、decoder 解码尝试。
 // 隐私纪律同前：单元格只输出长度/字符集/指纹，原值与字段值零落盘。
-import { resolve } from 'path';
-import { readFileSync } from 'fs';
+import { singleSystemSmokeCredentials } from './single-system-smoke-environment.mjs';
 import adtPkg from '../dist/adt/index.js';
 const { ADTClient } = adtPkg;
 import tablePkg from '../dist/adt/api/tablecontents.js';
@@ -11,11 +10,8 @@ const { parseQueryResponse } = tablePkg;
 import protoPkg from '../dist/adt/EufuncV5DecoderPrototype.js';
 const { decodeEufuncV5Prototype, assembleEufuncV5ClusterFragments } = protoPkg;
 
-const ENV_PATH = 'C:/Users/068157/.codex/sap-abap-adt/env/sap-demo.env';
-const envVars = {};
-for (const line of readFileSync(resolve(ENV_PATH), 'utf8').split(/\r?\n/)) {
-  const m = line.match(/^([A-Z_]+)=(.*)$/); if (m) envVars[m[1]] = m[2];
-}
+const ENV_PATH = process.argv[2];
+const envVars = await singleSystemSmokeCredentials(ENV_PATH);
 if (!String(envVars.SAP_URL || '').includes('10.30.254.48')) {
   console.error('红线预检失败：SAP_URL 不是 sap-demo（10.30.254.48）');
   process.exit(1);

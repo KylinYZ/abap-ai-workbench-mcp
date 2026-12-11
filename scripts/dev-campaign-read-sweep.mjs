@@ -2,23 +2,21 @@
 // 用法：node scripts/dev-campaign-read-sweep.tmp.mjs
 // 语义：PASS=工具正常返回（空数据备注 data:empty）；PASS-ERR=确定性错误语义符合预期；
 //       FAIL=工具报错或结构缺失；NA=前置数据缺失（如实记录）。
-import { resolve } from 'path';
-import { readFileSync, writeFileSync } from 'fs';
+import { singleSystemSmokeEnvironment, smokeServerLaunch } from './single-system-smoke-environment.mjs';
+import { writeFileSync } from 'fs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
-const ENV_PATH = process.argv[2] || 'C:/Users/068157/.codex/sap-abap-adt/env/sap-dev.env';
-const envText = readFileSync(resolve(ENV_PATH), 'utf8');
-const envVars = {};
-for (const line of envText.split(/\r?\n/)) { const m = line.match(/^([A-Z_]+)=(.*)$/); if (m) envVars[m[1]] = m[2]; }
+const ENV_PATH = process.argv[2];
+const envVars = singleSystemSmokeEnvironment(ENV_PATH);
 if (!/^http:\/\//.test(String(envVars.SAP_URL || ''))) { console.error('红线预检失败：SAP_URL 缺失'); process.exit(1); }
-const injected = { SAP_MCP_ENV_FILE: resolve(ENV_PATH), SAP_MCP_LOG_LEVEL: 'error', SAP_MCP_CONFIRMATION_MODE: 'auto' };
+const injected = { SAP_MCP_LOG_LEVEL: 'error', SAP_MCP_CONFIRMATION_MODE: 'auto' };
 if (!envVars.SAP_MCP_CONFIRMATION_MODE) injected.SAP_MCP_CONFIRMATION_MODE = 'auto';
-const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string'));
+const env = {};
 Object.assign(env, injected);
 
 const client = new Client({ name: 'dev-read-sweep', version: '1.0.0' }, { capabilities: {} });
-await client.connect(new StdioClientTransport({ command: process.execPath, args: ['./dist/index.js'], cwd: process.cwd(), env, stderr: 'pipe' }));
+await client.connect(new StdioClientTransport({ command: process.execPath, ...smokeServerLaunch(ENV_PATH, env), cwd: process.cwd(), stderr: 'pipe' }));
 
 // 测试对象（sap-dev 存量）
 const OBJ = { cls: 'CL_ABAP_TYPEDESCR', table: 'T000', pkg: 'Z001', transport: process.argv[3] || 'S4DK900109', msgcls: 'SY', user: envVars.SAP_USER };

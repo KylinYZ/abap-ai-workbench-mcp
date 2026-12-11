@@ -12,7 +12,7 @@
  * 是变更完整性设计），受控 profile 内不存在"新建即 inactive"的自然场景——这正是
  * VSP Activate 工具对应的真实空白。因此激活 apply 的目标必须显式指定为系统中
  * 已有的 inactive 对象：
- *   node object-activation-real-dev-smoke.mjs <sap-dev.env> [激活目标对象名]
+ *   node object-activation-real-dev-smoke.mjs <sap-dev.toml> [激活目标对象名]
  * 目标必须同时通过安全检查：Z* 验证命名空间、确在 inactiveObjects 列表中、
  * 归属当前 SAP 用户（user 字段核对）。不指定目标时只跑只读验证，激活 apply
  * 降级跳过（preview 生成的 plan 由 TTL 自然过期，无副作用）。
@@ -24,8 +24,7 @@
  *   - elicitation 自动应答按阶段核对确认消息语义，不匹配即取消；
  *   - 串行执行；自建对象 ZVACTSMOKE 结束时受控清理。
  */
-import { readFileSync } from 'fs';
-import { resolve } from 'path';
+import { singleSystemSmokeEnvironment, smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -34,7 +33,7 @@ const environmentFile = process.argv[2];
 // 激活目标（可选）：必须是系统已有的、属于当前 SAP 用户的 Z* 未激活对象
 const activationTarget = String(process.argv[3] || '').trim().toUpperCase();
 const PROGRAM_NAME = 'ZVACTSMOKE';
-if (!environmentFile) throw new Error('必须显式传入 sap-dev.env 路径；本脚本从不猜测凭据或目标配置。');
+if (!environmentFile) throw new Error('必须显式传入 sap-dev.toml 路径；本脚本从不猜测凭据或目标配置。');
 if (activationTarget && !/^Z[A-Z0-9_]{1,29}$/.test(activationTarget)) {
   throw new Error('激活目标必须是 Z 命名空间内的有界对象名。');
 }
@@ -72,13 +71,9 @@ async function call(name, args = {}, timeoutMs) {
     : client.callTool({ name, arguments: args });
 }
 
-const childEnvironment = Object.fromEntries(
-  Object.entries(process.env).filter(([, value]) => typeof value === 'string')
-);
-Object.assign(childEnvironment, {
-  SAP_MCP_ENV_FILE: resolve(environmentFile),
+const settings = {
   SAP_MCP_LOG_LEVEL: 'warn',
-});
+};
 
 const client = new Client(
   { name: 'object-activation-real-dev-smoke', version: '1.0.0' },
@@ -87,9 +82,8 @@ const client = new Client(
 );
 const transport = new StdioClientTransport({
   command: process.execPath,
-  args: ['./dist/index.js'],
+  ...smokeServerLaunch(environmentFile, settings),
   cwd: process.cwd(),
-  env: childEnvironment,
   stderr: 'pipe'
 });
 
@@ -146,8 +140,7 @@ async function main() {
   const health = parse(await call('healthcheck'));
   assert(health.configuredTarget?.systemRole === 'DEV' && health.configuredTarget?.client === '300', '运行时目标为 DEV/300');
   // healthcheck 的 configuredTarget 不含 sapUser；从 env 文件解析当前 SAP 用户用于归属比对
-  const envText = readFileSync(resolve(environmentFile), 'utf8');
-  const sapUser = (envText.match(/^SAP_USER=(.*)$/m) || [])[1]?.trim() || '';
+  const sapUser = singleSystemSmokeEnvironment(environmentFile).SAP_USER;
 
   // —— 步骤 1：受控创建验证 PROGRAM（若上次中断有残留先清理）——
   const searchExisting = parse(await call('searchObject', { query: PROGRAM_NAME, objType: 'PROG/P', max: 5 }));

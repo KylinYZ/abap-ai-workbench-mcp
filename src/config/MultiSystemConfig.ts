@@ -1,10 +1,11 @@
 import fs from 'fs';
 import path from 'path';
 import { parse } from 'smol-toml';
-import { parseToolProfile } from '../safe/SafetyPolicy.js';
+import { SafetyPolicy, parseToolProfile } from '../safe/SafetyPolicy.js';
 import { normalizeReleaseNumber } from './SapReleaseCapability.js';
 import { PUBLIC_GUARDRAIL_FIELDS, RuntimeGuardrails } from './RuntimeGuardrails.js';
 import { usesCompactToolCatalog } from './ToolProfiles.js';
+import { sm21ConfigFromEnvironment } from '../sm21/config.js';
 
 export interface SapSystemConfig {
   id: string;
@@ -12,7 +13,6 @@ export interface SapSystemConfig {
   role: string;
   profile: string;
   environment: NodeJS.ProcessEnv;
-  passwordEnv?: string;
 }
 
 export interface MultiSystemConfig {
@@ -22,43 +22,40 @@ export interface MultiSystemConfig {
 type Environment = NodeJS.ProcessEnv;
 type ConfigurationTable = Record<string, unknown>;
 
-const PUBLIC_GUARDRAIL_KEYS = Object.keys(PUBLIC_GUARDRAIL_FIELDS);
-
-const ALLOWED_DEFAULT_FIELDS = new Set([
-  'language',
-  'tool_profile',
-  'log_level',
-  'allowed_namespaces',
-  'basis_release',
-  'rfc_sysnr',
-  ...PUBLIC_GUARDRAIL_KEYS
+const BOOLEAN_FIELDS = {
+  session_recovery: 'SAP_MCP_SESSION_RECOVERY',
+  stateless_reads: 'SAP_MCP_STATELESS_READS',
+  require_external_credential: 'SAP_MCP_REQUIRE_EXTERNAL_CREDENTIAL',
+  json_pretty: 'SAP_MCP_JSON_PRETTY',
+  emit_structured_content: 'SAP_MCP_EMIT_STRUCTURED_CONTENT',
+  allow_text_confirmation: 'SAP_MCP_ALLOW_TEXT_CONFIRMATION'
+};
+const INTEGER_FIELDS = {
+  plan_ttl_seconds: 'SAP_MCP_CHANGE_PLAN_TTL_SECONDS',
+  debug_auth_ttl_seconds: 'SAP_MCP_DEBUG_AUTH_TTL_SECONDS',
+  sm21_max_window_hours: 'SAP_MCP_SM21_MAX_WINDOW_HOURS',
+  sm21_default_page_size: 'SAP_MCP_SM21_DEFAULT_PAGE_SIZE',
+  sm21_max_page_size: 'SAP_MCP_SM21_MAX_PAGE_SIZE',
+  max_concurrent_tools: 'SAP_MCP_MAX_CONCURRENT_TOOLS',
+  max_read_concurrent_tools: 'SAP_MCP_MAX_READ_CONCURRENT_TOOLS',
+  max_queued_tools: 'SAP_MCP_MAX_QUEUED_TOOLS',
+  source_cache_max_entries: 'SAP_MCP_SOURCE_CACHE_MAX_ENTRIES',
+  source_cache_max_item_bytes: 'SAP_MCP_SOURCE_CACHE_MAX_ITEM_BYTES',
+  source_cache_max_total_bytes: 'SAP_MCP_SOURCE_CACHE_MAX_TOTAL_BYTES',
+  source_cache_ttl_seconds: 'SAP_MCP_SOURCE_CACHE_TTL_SECONDS',
+  change_plan_max_entries: 'SAP_MCP_CHANGE_PLAN_MAX_ENTRIES',
+  rollback_failed_retention_seconds: 'SAP_MCP_ROLLBACK_FAILED_RETENTION_SECONDS',
+  ...Object.fromEntries(Object.keys(PUBLIC_GUARDRAIL_FIELDS).map(key => [key.slice(8).toLowerCase(), key]))
+};
+const SHARED_FIELDS = new Set([
+  'language', 'tool_profile', 'log_level', 'allowed_namespaces', 'basis_release', 'rfc_sysnr',
+  'confirmation_provider', 'allowed_debug_users', 'sm21_timezone',
+  ...Object.keys(BOOLEAN_FIELDS), ...Object.keys(INTEGER_FIELDS)
 ]);
-
-const SYSTEM_ONLY_FIELDS = new Set([
-  'url',
-  'user',
-  'client',
-  'role',
-  'allowed_hosts',
-  'allowed_clients',
-  'audit_path',
-  'password',
-  'password_env',
-  'credential_command',
-  'credential_target',
-  'confirmation_mode',
-  'allow_text_confirmation'
-]);
-
-const SYSTEM_OVERRIDABLE_FIELDS = new Set([
-  'language',
-  'tool_profile',
-  'log_level',
-  'allowed_namespaces',
-  'basis_release',
-  'rfc_sysnr',
-  ...PUBLIC_GUARDRAIL_KEYS
-]);
+const SYSTEM_ONLY_FIELDS = [
+  'url', 'user', 'client', 'role', 'allowed_hosts', 'allowed_clients', 'audit_path',
+  'password', 'credential_command', 'credential_target', 'confirmation_mode'
+];
 
 export function loadMultiSystemConfig(filePath: string): MultiSystemConfig {
   const file = path.resolve(filePath);
@@ -73,8 +70,8 @@ export function loadMultiSystemConfig(filePath: string): MultiSystemConfig {
 
   const defaults = document.defaults === undefined
     ? {}
-    : validateTable(document.defaults, ALLOWED_DEFAULT_FIELDS, file, 'defaults');
-  const defaultsEnvironment = sharedDefaultsEnvironment(defaults, file);
+    : validateTable(document.defaults, SHARED_FIELDS, file, 'defaults');
+  const defaultsEnvironment = sharedEnvironment(defaults, file, 'defaults');
 
   const rawSystems = requireTable(document.systems, file, 'systems');
   const systems = new Map<string, SapSystemConfig>();
@@ -85,7 +82,7 @@ export function loadMultiSystemConfig(filePath: string): MultiSystemConfig {
     }
 
     const system = requireTable(rawValue, file, `systems.${rawId}`);
-    validateTableFields(system, [...SYSTEM_ONLY_FIELDS, ...SYSTEM_OVERRIDABLE_FIELDS], file, `systems.${id}`);
+    validateTableFields(system, [...SYSTEM_ONLY_FIELDS, ...SHARED_FIELDS], file, `systems.${id}`);
     const merged = { ...defaults, ...system };
     const environment = systemEnvironment(system, merged, defaultsEnvironment, path.dirname(file), file, id);
     const url = parseSystemUrl(requireString(merged, 'url', file, `systems.${id}.url`), file, id);
@@ -103,20 +100,19 @@ export function loadMultiSystemConfig(filePath: string): MultiSystemConfig {
     const profile = configureProfile(merged, environment, file, id);
     try {
       RuntimeGuardrails.fromEnvironment(environment);
+      SafetyPolicy.fromEnvironment(environment);
+      sm21ConfigFromEnvironment(environment);
     } catch (error) {
       throw configError(file, `systems.${id}`, toErrorMessage(error));
     }
-    validateCredential(system, file, id);
+    validateCredential(system, environment, file, id);
 
     systems.set(id, {
       id,
       client,
       role,
       profile,
-      environment,
-      passwordEnv: merged.password_env === undefined
-        ? undefined
-        : requireString(merged, 'password_env', file, `systems.${id}.password_env`)
+      environment
     });
   }
   if (systems.size === 0) throw configError(file, 'systems', 'at least one system is required.');
@@ -128,32 +124,46 @@ function readUtf8File(file: string): string {
   try {
     return fs.readFileSync(file, 'utf8').replace(/^﻿/, '');
   } catch {
-    throw new Error(`Unable to read multi-system SAP MCP configuration ${file}.`);
+    throw new Error(`Unable to read SAP MCP configuration ${file}.`);
   }
 }
 
-function sharedDefaultsEnvironment(defaults: ConfigurationTable, file: string): Environment {
+function sharedEnvironment(source: ConfigurationTable, file: string, section: string): Environment {
   const environment: Environment = {};
-  if (defaults.language !== undefined) {
-    environment.SAP_LANGUAGE = normalizeLanguage(defaults.language, file, 'defaults.language');
+  for (const [key, envName] of Object.entries(BOOLEAN_FIELDS)) {
+    const value = source[key];
+    if (value === undefined) continue;
+    // Earlier TOML configurations accepted string booleans for this field.
+    if (key === 'allow_text_confirmation' && (value === 'true' || value === 'false')) {
+      environment[envName] = value;
+      continue;
+    }
+    if (typeof value !== 'boolean') throw configError(file, `${section}.${key}`, 'must be a boolean.');
+    environment[envName] = String(value);
   }
-  if (defaults.log_level !== undefined) {
-    environment.SAP_MCP_LOG_LEVEL = normalizeLogLevel(defaults.log_level, file, 'defaults.log_level');
+  for (const [key, envName] of Object.entries(INTEGER_FIELDS)) {
+    const value = source[key];
+    if (value === undefined) continue;
+    if (typeof value !== 'number' || !Number.isInteger(value)) {
+      throw configError(file, `${section}.${key}`, 'must be an integer.');
+    }
+    environment[envName] = String(value);
   }
-  if (defaults.allowed_namespaces !== undefined) {
-    environment.SAP_MCP_ALLOWED_NAMESPACES = normalizeNamespaces(
-      defaults.allowed_namespaces,
-      file,
-      'defaults.allowed_namespaces'
-    ).join(',');
+  if (source.language !== undefined) environment.SAP_LANGUAGE = normalizeLanguage(source.language, file, `${section}.language`);
+  if (source.log_level !== undefined) environment.SAP_MCP_LOG_LEVEL = normalizeLogLevel(source.log_level, file, `${section}.log_level`);
+  if (source.allowed_namespaces !== undefined) environment.SAP_MCP_ALLOWED_NAMESPACES = normalizeNamespaces(source.allowed_namespaces, file, `${section}.allowed_namespaces`).join(',');
+  if (source.allowed_debug_users !== undefined) environment.SAP_MCP_ALLOWED_DEBUG_USERS = normalizeStringList(source.allowed_debug_users, file, `${section}.allowed_debug_users`, 'SAP users').join(',');
+  if (source.basis_release !== undefined) environment.SAP_MCP_BASIS_RELEASE = normalizeBasisRelease(source.basis_release, file, `${section}.basis_release`);
+  if (source.rfc_sysnr !== undefined) environment.RFC_SYSNR = normalizeRfcSysnr(source.rfc_sysnr, file, `${section}.rfc_sysnr`);
+  if (source.sm21_timezone !== undefined) environment.SAP_MCP_SM21_TIMEZONE = requiredConfigString(source.sm21_timezone, file, `${section}.sm21_timezone`);
+  if (source.confirmation_provider !== undefined) {
+    const provider = requiredConfigString(source.confirmation_provider, file, `${section}.confirmation_provider`);
+    if (!['auto', 'mcp-app', 'windows-native', 'mcp-form'].includes(provider)) {
+      throw configError(file, `${section}.confirmation_provider`, 'must be auto, mcp-app, windows-native, or mcp-form.');
+    }
+    environment.SAP_MCP_CONFIRMATION_PROVIDER = provider;
   }
-  if (defaults.basis_release !== undefined) {
-    environment.SAP_MCP_BASIS_RELEASE = normalizeBasisRelease(defaults.basis_release, file, 'defaults.basis_release');
-  }
-  if (defaults.rfc_sysnr !== undefined) {
-    environment.RFC_SYSNR = normalizeRfcSysnr(defaults.rfc_sysnr, file, 'defaults.rfc_sysnr');
-  }
-  return { ...environment, ...guardrailEnvironment(defaults, file, 'defaults') };
+  return environment;
 }
 
 function systemEnvironment(
@@ -164,21 +174,7 @@ function systemEnvironment(
   file: string,
   id: string
 ): Environment {
-  const environment: Environment = { ...defaultsEnvironment };
-  if (merged.language !== undefined) {
-    environment.SAP_LANGUAGE = normalizeLanguage(merged.language, file, `systems.${id}.language`);
-  }
-  if (merged.log_level !== undefined) {
-    environment.SAP_MCP_LOG_LEVEL = normalizeLogLevel(merged.log_level, file, `systems.${id}.log_level`);
-  }
-  if (merged.allowed_namespaces !== undefined) {
-    environment.SAP_MCP_ALLOWED_NAMESPACES = normalizeNamespaces(
-      merged.allowed_namespaces,
-      file,
-      `systems.${id}.allowed_namespaces`
-    ).join(',');
-  }
-
+  const environment = { ...defaultsEnvironment, ...sharedEnvironment(system, file, `systems.${id}`) };
   environment.SAP_URL = requireString(merged, 'url', file, `systems.${id}.url`);
   environment.SAP_USER = requireString(merged, 'user', file, `systems.${id}.user`);
   environment.SAP_CLIENT = requireString(merged, 'client', file, `systems.${id}.client`);
@@ -210,17 +206,6 @@ function systemEnvironment(
   for (const [key, value] of Object.entries(credentialEnvironment(system, file, id))) {
     environment[key] = value;
   }
-  if (merged.basis_release !== undefined) {
-    environment.SAP_MCP_BASIS_RELEASE = normalizeBasisRelease(
-      merged.basis_release,
-      file,
-      `systems.${id}.basis_release`
-    );
-  }
-  if (merged.rfc_sysnr !== undefined) {
-    environment.RFC_SYSNR = normalizeRfcSysnr(merged.rfc_sysnr, file, `systems.${id}.rfc_sysnr`);
-  }
-
   if (merged.confirmation_mode !== undefined) {
     const mode = requiredConfigString(merged.confirmation_mode, file, `systems.${id}.confirmation_mode`);
     if (!['native', 'auto'].includes(mode)) {
@@ -231,19 +216,7 @@ function systemEnvironment(
     }
     environment.SAP_MCP_CONFIRMATION_MODE = mode;
   }
-  if (merged.allow_text_confirmation !== undefined) {
-    const value = requiredConfigString(
-      merged.allow_text_confirmation,
-      file,
-      `systems.${id}.allow_text_confirmation`
-    );
-    if (!['true', 'false'].includes(value)) {
-      throw configError(file, `systems.${id}.allow_text_confirmation`, 'must be true or false.');
-    }
-    environment.SAP_MCP_ALLOW_TEXT_CONFIRMATION = value;
-  }
-
-  return { ...environment, ...guardrailEnvironment(merged, file, `systems.${id}`) };
+  return environment;
 }
 
 function credentialEnvironment(system: ConfigurationTable, file: string, id: string): Environment {
@@ -268,44 +241,19 @@ function credentialEnvironment(system: ConfigurationTable, file: string, id: str
   return environment;
 }
 
-function validateCredential(system: ConfigurationTable, file: string, id: string): void {
-  if (system.password_env !== undefined) {
-    const name = requireString(system, 'password_env', file, `systems.${id}.password_env`);
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
-      throw configError(file, `systems.${id}.password_env`, 'must be an environment variable name.');
-    }
-  }
+function validateCredential(system: ConfigurationTable, environment: Environment, file: string, id: string): void {
   const hasPassword = system.password !== undefined;
-  const hasPasswordEnv = system.password_env !== undefined;
   const hasCommand = system.credential_command !== undefined;
   const hasTarget = system.credential_target !== undefined;
   if (hasCommand !== hasTarget) {
     throw configError(file, `systems.${id}`, 'credential_command and credential_target must be configured together.');
   }
-  const sources = Number(hasPassword) + Number(hasPasswordEnv) + Number(hasCommand);
-  if (sources !== 1) {
-    throw configError(
-      file,
-      `systems.${id}`,
-      'exactly one credential source is required: password, password_env, or credential_command with credential_target.'
-    );
+  if (hasPassword === hasCommand) {
+    throw configError(file, `systems.${id}`, 'exactly one credential source is required: password or credential_command with credential_target.');
   }
-}
-
-function guardrailEnvironment(source: ConfigurationTable, file: string, section: string): Environment {
-  const environment: Environment = {};
-  for (const [key, { minimum, maximum }] of Object.entries(PUBLIC_GUARDRAIL_FIELDS)) {
-    if (source[key] === undefined) continue;
-    const raw = source[key];
-    if (typeof raw !== 'number' || !Number.isInteger(raw)) {
-      throw configError(file, `${section}.${key}`, 'must be an integer.');
-    }
-    if (raw < minimum || raw > maximum) {
-      throw configError(file, `${section}.${key}`, `must be an integer from ${minimum} to ${maximum}.`);
-    }
-    environment[key] = String(raw);
+  if (environment.SAP_MCP_REQUIRE_EXTERNAL_CREDENTIAL === 'true' && !hasCommand) {
+    throw configError(file, `systems.${id}`, 'require_external_credential requires credential_command and credential_target.');
   }
-  return environment;
 }
 
 function validateOptionalAllowedHosts(merged: ConfigurationTable, host: string, file: string, id: string): void {
@@ -335,7 +283,7 @@ function configureProfile(merged: ConfigurationTable, environment: Environment, 
     return profile;
   } catch (error) {
     throw new Error(
-      `Invalid multi-system SAP MCP configuration ${file}: systems.${id}.tool_profile: ${toErrorMessage(error)}.`
+      `Invalid SAP MCP configuration ${file}: systems.${id}.tool_profile: ${toErrorMessage(error)}.`
     );
   }
 }
@@ -458,7 +406,7 @@ function parseSystemUrl(value: string, file: string, id: string): URL {
 }
 
 function configError(file: string, field: string, message: string): Error {
-  return new Error(`Invalid multi-system SAP MCP configuration ${file}: ${field}: ${message}.`);
+  return new Error(`Invalid SAP MCP configuration ${file}: ${field}: ${message}.`);
 }
 
 function toErrorMessage(error: unknown): string {

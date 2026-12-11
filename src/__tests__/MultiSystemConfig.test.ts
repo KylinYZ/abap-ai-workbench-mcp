@@ -10,7 +10,7 @@ tool_profile = "focused"
 log_level = "warn"
 basis_release = 751
 rfc_sysnr = "01"
-SAP_MCP_ADT_TIMEOUT_MS = 60000
+adt_timeout_ms = 60000
 
 [systems.ED1]
 url = "https://ed1.example.internal:44300"
@@ -28,7 +28,7 @@ url = "https://qas.example.internal:44300/"
 user = "QAS_USER"
 client = "300"
 role = "QAS"
-password_env = "SAP_QAS_PASSWORD"
+password = "qas-secret"
 allowed_namespaces = ["Z"]
 `;
 
@@ -64,18 +64,16 @@ describe('multi-system SAP MCP configuration', () => {
     expect(ed1.environment.SAP_MCP_BASIS_RELEASE).toBe('751');
     expect(ed1.environment.RFC_SYSNR).toBe('01');
     expect(ed1.environment.SAP_MCP_AUDIT_PATH).toBe(path.resolve('C:\\sap-mcp-audit\\ed1'));
-    expect(ed1.passwordEnv).toBeUndefined();
 
     const qas = systemById('qas');
     expect(qas.profile).toBe('development-workbench');
     expect(qas.environment.SAP_CLIENT).toBe('300');
-    expect(qas.environment.SAP_PASSWORD).toBeUndefined();
+    expect(qas.environment.SAP_PASSWORD).toBe('qas-secret');
     expect(qas.environment.SAP_MCP_CREDENTIAL_COMMAND).toBeUndefined();
     expect(qas.environment.SAP_MCP_ALLOWED_NAMESPACES).toBe('Z');
     expect(qas.environment.SAP_MCP_AUDIT_PATH).toBeUndefined();
     expect(qas.environment.SAP_MCP_ALLOWED_HOSTS).toBeUndefined();
     expect(qas.environment.SAP_MCP_ALLOWED_CLIENTS).toBeUndefined();
-    expect(qas.passwordEnv).toBe('SAP_QAS_PASSWORD');
   });
 
   it('passes the selected profile to the worker environment', () => {
@@ -134,7 +132,7 @@ audit_path = "./audit-ed2"
       .toThrow('systems.qas.client: must be a three-digit SAP client');
 
     const conflictingCredential = validConfiguration
-      .replace('password_env = "SAP_QAS_PASSWORD"', 'password_env = "SAP_QAS_PASSWORD"\npassword = "another-secret"');
+      .replace('password = "qas-secret"', 'password = "qas-secret"\ncredential_command = "C:\\\\Program Files\\\\secrets.exe"\ncredential_target = "qas"');
     try {
       loadMultiSystemConfig(temporaryConfig(conflictingCredential));
       throw new Error('expected configuration validation to fail');
@@ -151,8 +149,8 @@ audit_path = "./audit-ed2"
 
   it('rejects invalid confirmation modes and cross-role auto approval', () => {
     const qasAuto = validConfiguration.replace(
-      'password_env = "SAP_QAS_PASSWORD"',
-      'password_env = "SAP_QAS_PASSWORD"\nconfirmation_mode = "auto"'
+      'password = "qas-secret"',
+      'password = "qas-secret"\nconfirmation_mode = "auto"'
     );
     expect(() => loadMultiSystemConfig(temporaryConfig(qasAuto)))
       .toThrow('systems.qas.confirmation_mode: auto requires role DEV');
@@ -183,6 +181,39 @@ audit_path = "./audit-ed2"
     expect(config.systems.size).toBe(2);
 
     expect(() => loadMultiSystemConfig(path.join(file, 'missing.toml')))
-      .toThrow(/Unable to read multi-system SAP MCP configuration/);
+      .toThrow(/Unable to read SAP MCP configuration/);
+  });
+
+  it('maps typed settings to the selected system and validates resulting limits', () => {
+    const file = temporaryConfig(validConfiguration.replace('adt_timeout_ms = 60000', `adt_timeout_ms = 60000
+stateless_reads = true
+allowed_debug_users = ["DEV_USER", "SECOND_USER"]
+plan_ttl_seconds = 1200
+json_pretty = true`).replace('confirmation_mode = "auto"', `confirmation_mode = "auto"
+stateless_reads = false
+emit_structured_content = false`));
+    const { systems } = loadMultiSystemConfig(file);
+    expect(systems.get('ed1')?.environment).toMatchObject({
+      SAP_MCP_STATELESS_READS: 'false', SAP_MCP_ALLOWED_DEBUG_USERS: 'DEV_USER,SECOND_USER',
+      SAP_MCP_CHANGE_PLAN_TTL_SECONDS: '1200', SAP_MCP_JSON_PRETTY: 'true',
+      SAP_MCP_EMIT_STRUCTURED_CONTENT: 'false'
+    });
+    expect(systems.get('qas')?.environment.SAP_MCP_STATELESS_READS).toBe('true');
+    expect(() => loadMultiSystemConfig(temporaryConfig(validConfiguration.replace('60000', '4000'))))
+      .toThrow(/expected an integer from 5000 to 600000/);
+  });
+
+  it('accepts a credential helper pair and rejects legacy password environment references', () => {
+    const withHelper = validConfiguration.replace('password = "dev-secret"', [
+      `credential_command = ${JSON.stringify(process.execPath)}`,
+      'credential_target = "dev-target"',
+      'require_external_credential = true'
+    ].join('\n'));
+    expect(loadMultiSystemConfig(temporaryConfig(withHelper)).systems.get('ed1')?.environment).toMatchObject({
+      SAP_MCP_CREDENTIAL_COMMAND: process.execPath, SAP_MCP_CREDENTIAL_TARGET: 'dev-target',
+      SAP_MCP_REQUIRE_EXTERNAL_CREDENTIAL: 'true'
+    });
+    expect(() => loadMultiSystemConfig(temporaryConfig(validConfiguration.replace('password = "dev-secret"',
+      'password_env = "OLD_DEV_PASSWORD"')))).toThrow('password_env: unsupported field');
   });
 });

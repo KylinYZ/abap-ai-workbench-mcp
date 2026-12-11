@@ -1,6 +1,6 @@
 /**
  * 多系统 MCP 独立端到端离线验收：
- *   1) 单一 MCP 入口 + SAP_MCP_CONFIG_FILE（TOML defaults + systems）；
+ *   1) 单一 MCP 入口 + --config（TOML defaults + systems）；
  *   2) 本地 mock ADT HTTP（假凭据 + 显式 basis_release，不触 RFC）；
  *   3) modern（2026）与 legacy（2025 SDK）双协议会话执行同一验收矩阵。
  *
@@ -37,7 +37,6 @@ const CONFIG_FIXTURE = path.join(FIXTURE_DIR, 'fixtures', 'multi-system', 'sap-m
 let configPath;
 const INVALID_CONFIG_PATH = path.join(FIXTURE_DIR, 'fixtures', 'multi-system', 'invalid-missing-url.toml');
 const SOURCE_URL = '/sap/bc/adt/oo/classes/zcl_smoke/source/main';
-const QAS_PASSWORD_ENV = 'SAP_MCP_SMOKE_QAS_PASSWORD';
 
 const MOCK_ACCOUNTS = {
   200: { user: 'SMOKE_ED1', password: 'ed1-smoke-password' },
@@ -146,7 +145,7 @@ function createMockAdtServer() {
     }
     if (client === '200' && pathname === '/sap/bc/adt/cts/transportrequests/ED1K900001' && request.method === 'GET') {
       response.writeHead(200, { 'content-type': 'application/xml' });
-      response.end('<tm:root xmlns:tm="http://www.sap.com/cts/adt/tm"><tm:request tm:number="ED1K900001" tm:owner="SMOKE_ED1" tm:status="D"/></tm:root>');
+      response.end('<tm:root xmlns:tm="http://www.sap.com/cts/adt/tm"><tm:request tm:number="ED1K900001" tm:owner="SMOKE_ED1" tm:desc="Offline multi-system smoke" tm:status="D"/></tm:root>');
       return;
     }
     response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
@@ -166,16 +165,13 @@ function createMockAdtServer() {
 }
 
 function childEnvironment() {
-  const env = {
+  return {
     ...Object.fromEntries(Object.entries(process.env).filter(([, value]) => typeof value === 'string')),
-    SAP_MCP_CONFIG_FILE: configPath
   };
-  env[QAS_PASSWORD_ENV] = MOCK_ACCOUNTS[300].password;
-  return env;
 }
 
-function spawnServer(envOverrides = {}) {
-  const child = spawn(process.execPath, ['dist/index.js'], {
+function spawnServer(envOverrides = {}, config = configPath) {
+  const child = spawn(process.execPath, ['dist/index.js', '--config', config], {
     cwd: process.cwd(),
     env: { ...childEnvironment(), ...envOverrides },
     stdio: ['pipe', 'pipe', 'pipe']
@@ -208,7 +204,7 @@ function waitForExit(child, timeoutMs = 5_000) {
 }
 
 async function checkInvalidConfigStartup() {
-  const child = spawnServer({ SAP_MCP_CONFIG_FILE: INVALID_CONFIG_PATH });
+  const child = spawnServer({}, INVALID_CONFIG_PATH);
   const stderrText = collectStderr(child);
   let exit;
   try {
@@ -451,7 +447,7 @@ async function main() {
       .replace('tool_profile = "development-workbench"', 'tool_profile = "focused"')
       .replace('tool_profile = "diagnostic-readonly"', 'tool_profile = "focused"'));
     const compactTransport = new StdioClientTransportV1({
-      command: process.execPath, args: ['dist/index.js'], env: childEnvironment()
+      command: process.execPath, args: ['dist/index.js', '--config', configPath], env: childEnvironment()
     });
     const compactClient = new ClientV1({ name: 'compact-multi-system-smoke', version: '0' });
     try {
@@ -478,7 +474,7 @@ async function main() {
       'modern 2026',
       () => new StdioClientTransport({
         command: process.execPath,
-        args: ['dist/index.js'],
+        args: ['dist/index.js', '--config', configPath],
         env: childEnvironment()
       }),
       () => {
@@ -499,7 +495,7 @@ async function main() {
       'legacy 2025',
       () => new StdioClientTransportV1({
         command: process.execPath,
-        args: ['dist/index.js'],
+        args: ['dist/index.js', '--config', configPath],
         env: childEnvironment()
       }),
       () => {
@@ -527,7 +523,7 @@ async function main() {
   }
 
   if (!modernRan || !legacyRan) {
-    process.stdout.write('\nPENDING-INTEGRATION multi-system smoke: SAP_MCP_CONFIG_FILE multi-system runtime is not implemented yet.\n');
+    process.stdout.write('\nPENDING-INTEGRATION multi-system smoke: multi-system runtime is not implemented yet.\n');
     process.stdout.write('Fixtures and assertions are ready; rerun after the main implementation exposes listSapSystems and system routing.\n');
     process.exitCode = 2;
     return;

@@ -1,15 +1,14 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { singleSystemSmokeEnvironment } from './single-system-smoke-environment.mjs';
+import { smokeServerLaunch } from './single-system-smoke-environment.mjs';
 
 const environmentFile = process.argv[2];
-const objectName = (process.argv[3] ?? process.env.SAP_SMOKE_PROGRAM ?? 'ZCODEX_MCP_TEST').trim().toUpperCase();
-const searchQuery = process.env.SAP_SMOKE_SEARCH_QUERY || 'ZCODEX*';
-if (!environmentFile) throw new Error('Pass the explicit sap-dev.env path.');
+const objectName = (process.argv[3] ?? 'ZCODEX_MCP_TEST').trim().toUpperCase();
+const searchQuery = process.argv[4] ?? 'ZCODEX*';
+if (!environmentFile) throw new Error('Pass the explicit sap-dev.toml path.');
 if (!objectName) throw new Error('Pass a non-empty program name or set SAP_SMOKE_PROGRAM.');
 
-const childEnvironment = {
-  ...singleSystemSmokeEnvironment(environmentFile),
+const settings = {
   SAP_MCP_TOOL_PROFILE: 'focused',
   SAP_MCP_MAX_CONCURRENT_TOOLS: '1',
   SAP_MCP_LOG_LEVEL: 'warn'
@@ -18,9 +17,8 @@ const childEnvironment = {
 const client = new Client({ name: 'focused-real-dev-readonly-smoke', version: '1.0.0' });
 const transport = new StdioClientTransport({
   command: process.execPath,
-  args: ['./dist/index.js'],
+  ...smokeServerLaunch(environmentFile, settings),
   cwd: process.cwd(),
-  env: childEnvironment,
   stderr: 'pipe'
 });
 

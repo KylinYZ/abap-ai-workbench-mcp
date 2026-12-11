@@ -2,7 +2,7 @@
 // previewTextPoolChange（冻结 plan）→ applyTextPoolChange（原生确认 + 锁链单次
 // 执行 + readback）→ status → 同值短路 → 收尾受控清理 + 缺席。写操作均为授权
 // 范围（自建 Z* 验证程序），前后只读复查，串行。
-import { readFileSync } from 'fs';
+import { singleSystemSmokeCredentials, smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -12,16 +12,13 @@ import { lock, setObjectSource, unLock } from '../dist/adt/api/objectcontents.js
 import pkgActivate from '../dist/adt/api/activate.js';
 const activateObject = pkgActivate.activate ?? pkgActivate.default ?? pkgActivate;
 
-const ENV_PATH = 'C:/Users/068157/.codex/sap-abap-adt/env/sap-demo.env';
-const envText = readFileSync(ENV_PATH, 'utf8');
-const envVars = {};
-for (const line of envText.split(/\r?\n/)) { const m = line.match(/^([A-Z_]+)=(.*)$/); if (m) envVars[m[1]] = m[2]; }
+const ENV_PATH = process.argv[2];
+const envVars = await singleSystemSmokeCredentials(ENV_PATH);
 if (!String(envVars.SAP_URL || '').includes('10.30.254.48')) {
   console.error('红线预检失败：SAP_URL 不是 sap-demo（10.30.254.48）');
   process.exit(1);
 }
-const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string'));
-Object.assign(env, { SAP_MCP_ENV_FILE: ENV_PATH, SAP_MCP_LOG_LEVEL: 'warn' });
+const settings = { SAP_MCP_LOG_LEVEL: 'warn' };
 
 const PROG = `ZWTPOL${String(Date.now()).slice(-4)}`;
 const ELEMENTS = [
@@ -30,7 +27,7 @@ const ELEMENTS = [
 ];
 
 const client = new Client({ name: 'tpool-smoke', version: '1.0.0' }, { capabilities: { elicitation: {} } });
-const transport = new StdioClientTransport({ command: process.execPath, args: ['./dist/index.js'], cwd: process.cwd(), env, stderr: 'pipe' });
+const transport = new StdioClientTransport({ command: process.execPath, ...smokeServerLaunch(ENV_PATH, settings), cwd: process.cwd(), stderr: 'pipe' });
 function parse(r) {
   const t = (r.content || []).filter(i => i.type === 'text' && typeof i.text === 'string').map(i => i.text).join('');
   try { return JSON.parse(t); } catch { return r; }

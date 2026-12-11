@@ -4,22 +4,16 @@
 // → 独立直连读回佐证（请求号/属主/未释放状态）→ E070 基线对照（确系新请求）。
 // 边界：只创建；创建出的空请求不做任何删除/释放（AI 无此权限，属主可手工
 // 删除）；E071/E071K 不触碰；前后只读复查，全程串行。
-import { readFileSync } from 'fs';
-import { resolve } from 'path';
+import { singleSystemSmokeCredentials, smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { ADTClient } from '../dist/adt/index.js';
 import { transportDetails } from '../dist/adt/api/transports.js';
 
-// 环境文件：默认 sap-demo.env（所有者 2026-09-22 指示），可显式传入覆盖
-const environmentFile = resolve(process.argv[2] || 'C:/Users/068157/.codex/sap-abap-adt/env/sap-demo.env');
-const envText = readFileSync(environmentFile, 'utf8');
-const envVars = {};
-for (const line of envText.split(/\r?\n/)) {
-  const m = line.match(/^([A-Z_]+)=(.*)$/);
-  if (m) envVars[m[1]] = m[2];
-}
+// 环境文件：显式传入 sap-demo.toml
+const environmentFile = process.argv[2];
+const envVars = await singleSystemSmokeCredentials(environmentFile);
 // 红线：本 smoke 仅授权 sap-demo（10.30.254.48）；其他系统一律拒绝执行
 if (!String(envVars.SAP_URL || '').includes('10.30.254.48')) {
   console.error('红线预检失败：SAP_URL 不是 sap-demo（10.30.254.48），本 smoke 只允许在 sap-demo 上创建传输。');
@@ -62,14 +56,10 @@ async function call(name, args = {}) {
   return parse(await client.callTool({ name, arguments: args }, undefined, { timeout: 300000 }));
 }
 
-const childEnvironment = Object.fromEntries(
-  Object.entries(process.env).filter(([, value]) => typeof value === 'string')
-);
-Object.assign(childEnvironment, {
-  SAP_MCP_ENV_FILE: environmentFile,
+const settings = {
   SAP_MCP_LOG_LEVEL: 'warn',
   // 生产真实路径（validation 模式与本链路无关，但保持与既有 smoke 一致）
-});
+};
 
 const client = new Client(
   { name: 'transport-creation-real-dev-smoke', version: '1.0.0' },
@@ -78,9 +68,8 @@ const client = new Client(
 );
 const transport = new StdioClientTransport({
   command: process.execPath,
-  args: ['./dist/index.js'],
+  ...smokeServerLaunch(environmentFile, settings),
   cwd: process.cwd(),
-  env: childEnvironment,
   stderr: 'pipe'
 });
 

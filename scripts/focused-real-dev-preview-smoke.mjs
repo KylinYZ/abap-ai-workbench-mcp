@@ -2,18 +2,15 @@ import { resolve } from 'node:path';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { singleSystemSmokeEnvironment } from './single-system-smoke-environment.mjs';
+import { singleSystemSmokeEnvironment, smokeServerLaunch } from './single-system-smoke-environment.mjs';
 
 const environmentFile = process.argv[2];
-const objectName = (process.argv[3] ?? process.env.SAP_SMOKE_PROGRAM ?? 'ZCODEX_MCP_TEST').trim().toUpperCase();
-const transportRequest = (process.argv[4] ?? process.env.SAP_SMOKE_TRANSPORT ?? 'S4HK900009').trim().toUpperCase();
-const confirmationMode = (process.env.SAP_MCP_CONFIRMATION_MODE ?? 'auto').trim().toLowerCase();
-if (!environmentFile) throw new Error('Pass the explicit sap-dev.env path.');
-if (!['auto', 'native'].includes(confirmationMode)) throw new Error('SAP_MCP_CONFIRMATION_MODE must be auto or native.');
+const objectName = (process.argv[3] ?? 'ZCODEX_MCP_TEST').trim().toUpperCase();
+const transportRequest = (process.argv[4] ?? 'S4HK900009').trim().toUpperCase();
+const confirmationMode = singleSystemSmokeEnvironment(environmentFile).SAP_MCP_CONFIRMATION_MODE ?? 'auto';
 const auditPath = await mkdtemp(resolve('.tmp-focused-preview-audit-'));
 
-const childEnvironment = {
-  ...singleSystemSmokeEnvironment(environmentFile),
+const settings = {
   SAP_MCP_TOOL_PROFILE: 'focused',
   SAP_MCP_CONFIRMATION_MODE: confirmationMode,
   SAP_MCP_MAX_CONCURRENT_TOOLS: '1',
@@ -24,9 +21,8 @@ const childEnvironment = {
 const client = new Client({ name: 'focused-real-dev-preview-smoke', version: '1.0.0' });
 const transport = new StdioClientTransport({
   command: process.execPath,
-  args: ['./dist/index.js'],
+  ...smokeServerLaunch(environmentFile, settings),
   cwd: process.cwd(),
-  env: childEnvironment,
   stderr: 'pipe'
 });
 

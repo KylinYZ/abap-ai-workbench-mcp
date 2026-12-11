@@ -1,21 +1,20 @@
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
-import dotenv from 'dotenv';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { singleSystemSmokeEnvironment } from './single-system-smoke-environment.mjs';
+import { singleSystemSmokeEnvironment, smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import releaseCapabilities from '../dist/config/SapReleaseCapability.js';
 
 const { isRepositoryCreationKindAvailableForBasisRelease } = releaseCapabilities;
 
 const environmentFile = process.argv[2];
 if (!environmentFile) {
-  throw new Error('Pass the explicit sap-dev.env path; this smoke test never guesses credentials or target configuration.');
+  throw new Error('Pass the explicit sap-dev.toml path; this smoke test never guesses credentials or target configuration.');
 }
-const expectedClient = (process.argv[3] ?? process.env.SAP_SMOKE_EXPECTED_CLIENT
-  ?? dotenv.parse(readFileSync(resolve(environmentFile))).SAP_CLIENT)?.trim();
+const expectedClient = (process.argv[3]
+  ?? singleSystemSmokeEnvironment(environmentFile).SAP_CLIENT)?.trim();
 if (!expectedClient || !/^[0-9]{3}$/.test(expectedClient)) {
-  throw new Error('Pass a three-digit expected SAP client as the second argument, SAP_SMOKE_EXPECTED_CLIENT, or SAP_CLIENT in the explicit environment file.');
+  throw new Error('Pass a three-digit expected SAP client or set client in the TOML file.');
 }
 
 const maturityManifest = JSON.parse(readFileSync(resolve(process.cwd(), 'docs/evidence/repository-creation-maturity-evidence.json'), 'utf8'));
@@ -56,14 +55,14 @@ async function main() {
     assert(health.configuredTarget?.client === expectedClient, `runtime target client is ${expectedClient}`);
     assert(health.session?.state === 'disconnected' && health.session?.generation === 0, 'new process starts with a fresh SAP session');
 
-    const oldPlanId = process.env.SAP_SMOKE_OLD_CREATION_PLAN_ID?.trim();
+    const oldPlanId = process.argv[4]?.trim();
     if (oldPlanId) {
       const oldCreationPlan = parse(await call('getRepositoryObjectCreationStatus', {
         creationPlanId: oldPlanId
       }));
       assert(oldCreationPlan.error?.code === 'PLAN_NOT_FOUND', 'supplied creation plan is absent from the new process');
     } else {
-      process.stdout.write('SKIP plan invalidation: supply SAP_SMOKE_OLD_CREATION_PLAN_ID from the preceding process\n');
+      process.stdout.write('SKIP plan invalidation: pass the old creation plan ID after the expected client\n');
     }
     const catalog = parse(await call('listRepositoryObjectCreationCapabilities'));
     const basisRelease = parse(await call('healthcheck')).sapRelease?.basisRelease ?? undefined;
@@ -83,17 +82,11 @@ async function main() {
 }
 
 function runtime() {
-  const childEnvironment = {
-    ...singleSystemSmokeEnvironment(environmentFile),
-    SAP_MCP_TOOL_PROFILE: 'development-workbench',
-    SAP_MCP_LOG_LEVEL: 'warn'
-  };
   const client = new Client({ name: 'repository-productionization-runtime-smoke', version: '1.0.0' });
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: ['./dist/index.js'],
+    ...smokeServerLaunch(environmentFile, { SAP_MCP_TOOL_PROFILE: 'development-workbench', SAP_MCP_LOG_LEVEL: 'warn' }),
     cwd: process.cwd(),
-    env: childEnvironment,
     stderr: 'pipe'
   });
   return {

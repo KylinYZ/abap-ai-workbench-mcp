@@ -3,8 +3,7 @@
 //    有效字节数 = CLUSTR(INT2)；拼接规则 = 每片段取前 CLUSTR×2 个 hex 字符。
 // 2) 用隔离原型 decoder（EufuncV5DecoderPrototype，未接入生产）对真机 payload
 //    做只读解码尝试——输出仅对象名/结构类别/字节数；任何字段值不打印。
-import { resolve } from 'path';
-import { readFileSync } from 'fs';
+import { singleSystemSmokeCredentials } from './single-system-smoke-environment.mjs';
 import adtPkg from '../dist/adt/index.js';
 const { ADTClient } = adtPkg;
 import tablePkg from '../dist/adt/api/tablecontents.js';
@@ -12,11 +11,8 @@ const { parseQueryResponse } = tablePkg;
 import protoPkg from '../dist/adt/EufuncV5DecoderPrototype.js';
 const { decodeEufuncV5Prototype } = protoPkg;
 
-const ENV_PATH = 'C:/Users/068157/.codex/sap-abap-adt/env/sap-demo.env';
-const envVars = {};
-for (const line of readFileSync(resolve(ENV_PATH), 'utf8').split(/\r?\n/)) {
-  const m = line.match(/^([A-Z_]+)=(.*)$/); if (m) envVars[m[1]] = m[2];
-}
+const ENV_PATH = process.argv[2];
+const envVars = await singleSystemSmokeCredentials(ENV_PATH);
 if (!String(envVars.SAP_URL || '').includes('10.30.254.48')) {
   console.error('红线预检失败：SAP_URL 不是 sap-demo（10.30.254.48）');
   process.exit(1);

@@ -3,27 +3,21 @@
 //
 // 红线：仅 sap-demo（10.30.254.48）；只删显式列出的对象；确认消息不含预期
 // 关键词一律 cancel；全程串行。
-// 用法：node scripts/full-workflow-residue-cleanup.mjs <校验传输号> <程序名...>
-import { readFileSync } from 'fs';
-import { resolve } from 'path';
+// 用法：node scripts/full-workflow-residue-cleanup.mjs <DEV TOML> <校验传输号> <程序名...>
+import { singleSystemSmokeEnvironment, smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
-const validationTransport = String(process.argv[2] || '').trim().toUpperCase();
-const programNames = process.argv.slice(3).map(v => String(v).trim().toUpperCase()).filter(Boolean);
+const validationTransport = String(process.argv[3] || '').trim().toUpperCase();
+const programNames = process.argv.slice(4).map(v => String(v).trim().toUpperCase()).filter(Boolean);
 if (!/^[A-Z0-9]{10}$/.test(validationTransport) || programNames.length === 0) {
-  console.error('用法：node scripts/full-workflow-residue-cleanup.mjs <校验传输号> <程序名...>');
+  console.error('用法：node scripts/full-workflow-residue-cleanup.mjs <DEV TOML> <校验传输号> <程序名...>');
   process.exit(1);
 }
 
-const environmentFile = resolve('C:/Users/068157/.codex/sap-abap-adt/env/sap-demo.env');
-const envText = readFileSync(environmentFile, 'utf8');
-const envVars = {};
-for (const line of envText.split(/\r?\n/)) {
-  const m = line.match(/^([A-Z_]+)=(.*)$/);
-  if (m) envVars[m[1]] = m[2];
-}
+const environmentFile = process.argv[2];
+const envVars = singleSystemSmokeEnvironment(environmentFile);
 if (!String(envVars.SAP_URL || '').includes('10.30.254.48')) {
   console.error('红线预检失败：SAP_URL 不是 sap-demo（10.30.254.48），拒绝执行。');
   process.exit(1);
@@ -35,15 +29,10 @@ const client = new Client({ name: 'full-workflow-residue-cleanup', version: '1.0
   { capabilities: { elicitation: {} } });
 const transport = new StdioClientTransport({
   command: process.execPath,
-  args: ['./dist/index.js'],
-  cwd: process.cwd(),
-  env: Object.assign(
-    Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string')),
-    {
-      SAP_MCP_ENV_FILE: environmentFile,
+  ...smokeServerLaunch(environmentFile, {
       SAP_MCP_LOG_LEVEL: 'warn',
-    }
-  ),
+    }),
+  cwd: process.cwd(),
   stderr: 'pipe'
 });
 client.setRequestHandler(ElicitRequestSchema, request => {

@@ -1,4 +1,3 @@
-import { config } from 'dotenv';
 import { createHash, randomUUID } from 'crypto';
 import { AsyncLocalStorage } from 'async_hooks';
 // 0.9.0：协议栈迁移到官方 v2 双栈包（2026-07-28 modern + 2025 legacy）；0.9.1：能力收编批次；0.9.2：analysis.lint 与 rfc.helper-bridge 晋级 64/71 + 受控导入三件套；0.10.0：S/4 低版本适配（BASIS 7.50/7.51 版本能力协商 + RFC 读表 72 字符兼容，见 CHANGELOG）；0.10.1：工具响应 JSON 格式化开关 SAP_MCP_JSON_PRETTY + tableContents/runQuery rowNumber 客户端裁剪（datapreview 服务端 +1 口径）。
@@ -212,7 +211,6 @@ import { LoadGraphHandlers } from './handlers/LoadGraphHandlers.js';
 import { DependencyGraphHandlers } from './handlers/DependencyGraphHandlers.js';
 import { createLoadGraphClient } from './adt/LoadGraphApi.js';
 import { DumpAnalysisHandlers } from './handlers/DumpAnalysisHandlers.js';
-import { selectEnvironmentFile } from './config/EnvironmentFile.js';
 import { RuntimeDumpReader } from './read/RuntimeDumpReader.js';
 import { ClassicTableInspector } from './read/ClassicTableInspector.js';
 import { SystemInspector } from './read/SystemInspector.js';
@@ -225,19 +223,6 @@ import type { WorkerCall } from './multi/SystemWorkerProtocol.js';
 const systemWorker = Boolean(process.send && process.env.SAP_MCP_WORKER_SYSTEM);
 const BASIS_PROBE_RETRY_DELAY_MS = 5 * 60 * 1000;
 const LEGACY_CREATION_TOOL_NAMES = new Set(['previewAbapObjectCreation', 'applyAbapObjectCreation', 'getAbapObjectCreationStatus']);
-const multiSystemFile = process.env.SAP_MCP_CONFIG_FILE?.trim();
-if (!systemWorker && !multiSystemFile) {
-  const environmentFile = selectEnvironmentFile(
-    process.env.SAP_MCP_ENV_FILE,
-    process.cwd(),
-    path.resolve(__dirname, '../.env')
-  );
-  const environmentLoad = config({ path: environmentFile.path });
-  if (environmentFile.explicit && environmentLoad.error) {
-    throw new Error(`Failed to load SAP_MCP_ENV_FILE: ${environmentLoad.error.message}`);
-  }
-}
-
 const SERVER_VERSION = '0.13.5';
 
 function describeCdsDiscovery(

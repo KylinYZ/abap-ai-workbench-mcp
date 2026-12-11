@@ -7,12 +7,11 @@
  *   2. 两个真实对象对比 → diff/增删行计数/行数统计
  *   3. 负例：非法 objectType/缺字段/非法名字被 InvalidParams 拒绝
  *
- * 用法：node ./scripts/compare-source-real-dev-smoke.mjs <sap-dev.env路径> [对象1类型] [对象1名] [对象2类型] [对象2名]
+ * 用法：node ./scripts/compare-source-real-dev-smoke.mjs <sap-dev.toml路径> [对象1类型] [对象1名] [对象2类型] [对象2名]
  * 默认对比 ZVCL_CAMPAIGN（CLAS）与 ZVCLINCSMK 残留类——若 ZVCLINCSMK 不存在，
  * 退化为 ZVCL_CAMPAIGN 自比 + RFITEMAP 程序对比。
  */
-import { resolve } from 'path';
-import { readFileSync } from 'fs';
+import { singleSystemSmokeEnvironment, smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
@@ -21,11 +20,10 @@ const t1 = String(process.argv[3] || 'CLAS').trim().toUpperCase();
 const n1 = String(process.argv[4] || 'ZVCL_CAMPAIGN').trim().toUpperCase();
 let t2 = String(process.argv[5] || 'CLAS').trim().toUpperCase();
 let n2 = String(process.argv[6] || 'ZVCLINCSMK').trim().toUpperCase();
-if (!environmentFile) throw new Error('必须显式传入 sap-dev.env 路径；本脚本从不猜测凭据或目标配置。');
+if (!environmentFile) throw new Error('必须显式传入 sap-dev.toml 路径；本脚本从不猜测凭据或目标配置。');
 
-const envText = readFileSync(environmentFile, 'utf8');
-const urlMatch = envText.match(/SAP_URL\s*=\s*(\S+)/);
-if (!urlMatch || !urlMatch[1].includes('10.30.254.48')) {
+const target = singleSystemSmokeEnvironment(environmentFile);
+if (new URL(target.SAP_URL).hostname !== '10.30.254.48') {
   throw new Error(`SMOKE FAILED: 环境文件 ${environmentFile} 未指向专用 DEV（SAP_URL 缺失或非 10.30.254.48），拒绝继续。`);
 }
 
@@ -48,20 +46,15 @@ async function call(name, args = {}) {
   return client.callTool({ name, arguments: args }, undefined, { timeout: 600_000 });
 }
 
-const childEnvironment = Object.fromEntries(
-  Object.entries(process.env).filter(([, value]) => typeof value === 'string')
-);
-Object.assign(childEnvironment, {
-  SAP_MCP_ENV_FILE: resolve(environmentFile),
+const settings = {
   SAP_MCP_LOG_LEVEL: 'warn',
-});
+};
 
 const client = new Client({ name: 'compare-source-real-dev-smoke', version: '1.0.0' });
 const transport = new StdioClientTransport({
   command: process.execPath,
-  args: ['./dist/index.js'],
+  ...smokeServerLaunch(environmentFile, settings),
   cwd: process.cwd(),
-  env: childEnvironment,
   stderr: 'inherit'
 });
 

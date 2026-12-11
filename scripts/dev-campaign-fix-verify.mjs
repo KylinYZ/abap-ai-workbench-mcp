@@ -1,18 +1,14 @@
 // 修复复验：F1-F6 真机 + F7 文本池原始 body 取证
-import { resolve } from 'path';
-import { readFileSync } from 'fs';
+import { singleSystemSmokeCredentials, smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ADTClient } from '../dist/adt/index.js';
 
-const ENV_PATH = process.argv[2] || 'C:/Users/068157/.codex/sap-abap-adt/env/sap-dev.env';
-const envText = readFileSync(resolve(ENV_PATH), 'utf8');
-const envVars = {};
-for (const line of envText.split(/\r?\n/)) { const m = line.match(/^([A-Z_]+)=(.*)$/); if (m) envVars[m[1]] = m[2]; }
-const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string'));
-Object.assign(env, { SAP_MCP_ENV_FILE: resolve(ENV_PATH), SAP_MCP_LOG_LEVEL: 'error', SAP_MCP_CONFIRMATION_MODE: 'auto', RFC_SYSNR: '00' });
+const ENV_PATH = process.argv[2];
+const envVars = await singleSystemSmokeCredentials(ENV_PATH);
+const settings = { SAP_MCP_LOG_LEVEL: 'error', SAP_MCP_CONFIRMATION_MODE: 'auto', RFC_SYSNR: '00' };
 const client = new Client({ name: 'dev-verify', version: '1.0.0' }, { capabilities: {} });
-await client.connect(new StdioClientTransport({ command: process.execPath, args: ['./dist/index.js'], cwd: process.cwd(), env, stderr: 'pipe' }));
+await client.connect(new StdioClientTransport({ command: process.execPath, ...smokeServerLaunch(ENV_PATH, settings), cwd: process.cwd(), stderr: 'pipe' }));
 function parse(r) { const s = r?.structuredContent; if (s && typeof s === 'object') return s; const t = (r.content || []).filter(i => i.type === 'text').map(i => i.text).join(''); try { return JSON.parse(t); } catch { return r; } }
 async function call(name, args) { return parse(await client.callTool({ name, arguments: args || {} }, undefined, { timeout: 180000 })); }
 const results = [];

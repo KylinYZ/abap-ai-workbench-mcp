@@ -1,25 +1,21 @@
 // 最终 smoke：全新受控创建的消息类（无任何锁历史），完整走受控链：
 // 受控创建 → 对象 LOCK → PUT（application/* + query 对象锁句柄）→ readback → 同值短路 → 清理
-import { resolve } from 'path';
-import { readFileSync } from 'fs';
+import { smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
+const configFile = process.argv[2];
 const SUFFIX = String(Date.now()).slice(-4);
 const MC = `ZMCTEXTSM${SUFFIX}`.slice(0, 20);
-const envText = readFileSync(resolve('C:/Users/068157/.codex/sap-abap-adt/env/sap-demo.env'), 'utf8');
-const envVars = {};
-for (const line of envText.split(/\r?\n/)) { const m = line.match(/^([A-Z_]+)=(.*)$/); if (m) envVars[m[1]] = m[2]; }
-const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string'));
-Object.assign(env, {
-  SAP_MCP_ENV_FILE: resolve('C:/Users/068157/.codex/sap-abap-adt/env/sap-demo.env'),
+
+const settings = {
   SAP_MCP_LOG_LEVEL: 'warn'
-});
+};
 
 const client = new Client({ name: 'mtext-smoke', version: '1.0.0' }, { capabilities: { elicitation: {} } });
 const transport = new StdioClientTransport({
-  command: process.execPath, args: ['./dist/index.js'], cwd: process.cwd(), env, stderr: 'pipe'
+  command: process.execPath, ...smokeServerLaunch(configFile, settings), cwd: process.cwd(), stderr: 'pipe'
 });
 
 function parse(r) {

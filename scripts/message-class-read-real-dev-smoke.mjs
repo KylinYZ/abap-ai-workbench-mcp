@@ -8,21 +8,19 @@
  *   3. 语言覆盖（sap-language）—— DE/EN 对比某标准消息类的文本差异
  *   4. 负例：非法名字与非法语言键在参数层被拒（InvalidParams）
  *
- * 用法：node ./scripts/message-class-read-real-dev-smoke.mjs <sap-dev.env路径> [自有消息类]
+ * 用法：node ./scripts/message-class-read-real-dev-smoke.mjs <sap-dev.toml路径> [自有消息类]
  */
-import { resolve } from 'path';
-import { readFileSync } from 'fs';
+import { singleSystemSmokeEnvironment, smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const environmentFile = process.argv[2];
 const customClass = process.argv[3] ? String(process.argv[3]).trim().toUpperCase() : undefined;
-if (!environmentFile) throw new Error('必须显式传入 sap-dev.env 路径；本脚本从不猜测凭据或目标配置。');
+if (!environmentFile) throw new Error('必须显式传入 sap-dev.toml 路径；本脚本从不猜测凭据或目标配置。');
 
 // 红线检查：环境文件必须指向专用 DEV（10.30.254.48 / client 300），否则立即停止
-const envText = readFileSync(environmentFile, 'utf8');
-const urlMatch = envText.match(/SAP_URL\s*=\s*(\S+)/);
-if (!urlMatch || !urlMatch[1].includes('10.30.254.48')) {
+const target = singleSystemSmokeEnvironment(environmentFile);
+if (new URL(target.SAP_URL).hostname !== '10.30.254.48') {
   throw new Error(`SMOKE FAILED: 环境文件 ${environmentFile} 未指向专用 DEV（SAP_URL 缺失或非 10.30.254.48），拒绝继续。`);
 }
 
@@ -45,20 +43,15 @@ async function call(name, args = {}) {
   return client.callTool({ name, arguments: args }, undefined, { timeout: 300_000 });
 }
 
-const childEnvironment = Object.fromEntries(
-  Object.entries(process.env).filter(([, value]) => typeof value === 'string')
-);
-Object.assign(childEnvironment, {
-  SAP_MCP_ENV_FILE: resolve(environmentFile),
+const settings = {
   SAP_MCP_LOG_LEVEL: 'warn',
-});
+};
 
 const client = new Client({ name: 'message-class-read-real-dev-smoke', version: '1.0.0' });
 const transport = new StdioClientTransport({
   command: process.execPath,
-  args: ['./dist/index.js'],
+  ...smokeServerLaunch(environmentFile, settings),
   cwd: process.cwd(),
-  env: childEnvironment,
   stderr: 'inherit'
 });
 

@@ -1,6 +1,41 @@
-# Copy to a private sap-mcp.toml and point SAP_MCP_CONFIG_FILE at its absolute path.
+# Copy to a private sap-mcp.toml and pass its absolute path with --config.
 [defaults]
 allowed_namespaces = ["Z", "Y"]
+language = "ZH"
+tool_profile = "focused"
+log_level = "warn"
+# basis_release = 751 # Only pin this for a target whose BASIS release is known.
+# rfc_sysnr = "00"
+session_recovery = true
+stateless_reads = true
+require_external_credential = false
+json_pretty = false
+emit_structured_content = true
+allow_text_confirmation = false
+confirmation_provider = "auto"
+# allowed_debug_users = ["YOUR_SAP_USERNAME"]
+# debug_auth_ttl_seconds = 900
+# plan_ttl_seconds = 900
+adt_timeout_ms = 60000
+max_concurrent_tools = 1
+max_read_concurrent_tools = 6
+max_queued_tools = 50
+query_default_rows = 200
+query_max_rows = 5000
+search_default_results = 50
+search_max_results = 500
+max_argument_bytes = 5242880
+max_response_bytes = 10485760
+source_cache_max_entries = 256
+source_cache_max_item_bytes = 2097152
+source_cache_max_total_bytes = 33554432
+source_cache_ttl_seconds = 900
+change_plan_max_entries = 100
+rollback_failed_retention_seconds = 86400
+sm21_timezone = "UTC"
+sm21_max_window_hours = 24
+sm21_default_page_size = 100
+sm21_max_page_size = 500
 
 [systems.dev200]
 url = "https://dev.example.internal:44300"
@@ -9,11 +44,16 @@ user = "DEV_USER_200"
 role = "DEV"
 password = "replace-with-client-200-password"
 audit_path = 'C:\sap-mcp-audit\dev200'
+# confirmation_mode = "native"
+# To use an external credential helper, remove password and set both fields:
+# credential_command = 'C:\sap-mcp\read-credential.exe'
+# credential_target = "SAP-DEV200"
 
-[systems.dev300]
-url = "https://dev.example.internal:44300"
-client = "300"
-user = "DEV_USER_300"
-role = "DEV"
-password_env = "SAP_DEV300_PASSWORD"
-audit_path = 'C:\sap-mcp-audit\dev300'
+# Add another table to route tools to multiple targets.
+# [systems.dev300]
+# url = "https://dev.example.internal:44300"
+# client = "300"
+# user = "DEV_USER_300"
+# role = "DEV"
+# password = "replace-with-client-300-password"
+# audit_path = 'C:\sap-mcp-audit\dev300'

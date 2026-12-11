@@ -17,14 +17,14 @@
  *   - elicitation 按阶段核对确认消息关键词，不匹配即取消（无人值守防误批）；
  *   - include 写入为注释标记（语法零风险），不改类主源。
  */
-import { resolve } from 'path';
+import { smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
 const environmentFile = process.argv[2];
 const CLASS_NAME = 'ZVCLINCSMK';
-if (!environmentFile) throw new Error('必须显式传入 sap-dev.env 路径；本脚本从不猜测凭据或目标配置。');
+if (!environmentFile) throw new Error('必须显式传入 sap-dev.toml 路径；本脚本从不猜测凭据或目标配置。');
 
 const MARKER = '* MCP CLASS INCLUDE SMOKE MARKER 2026-09-16\n';
 const CLASS_SOURCE = [
@@ -66,14 +66,10 @@ async function call(name, args = {}, timeoutMs) {
     : client.callTool({ name, arguments: args });
 }
 
-const childEnvironment = Object.fromEntries(
-  Object.entries(process.env).filter(([, value]) => typeof value === 'string')
-);
-Object.assign(childEnvironment, {
-  SAP_MCP_ENV_FILE: resolve(environmentFile),
+const settings = {
   SAP_MCP_LOG_LEVEL: 'warn',
   // 生产路径（validation=true 会拒绝创建已 REAL_DEV_VERIFIED 的 ABAP_CLASS，防重放）
-});
+};
 
 const client = new Client(
   { name: 'class-include-real-dev-smoke', version: '1.0.0' },
@@ -81,9 +77,8 @@ const client = new Client(
 );
 const transport = new StdioClientTransport({
   command: process.execPath,
-  args: ['./dist/index.js'],
+  ...smokeServerLaunch(environmentFile, settings),
   cwd: process.cwd(),
-  env: childEnvironment,
   stderr: 'pipe'
 });
 

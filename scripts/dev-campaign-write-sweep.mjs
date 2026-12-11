@@ -2,20 +2,17 @@
 // 链条：文本池→类源改→描述→消息类(建+写)→数据元素(建+改)→克隆→重命名→
 //       质量检查→激活预览→包迁移预览→lock/unLock→legacy 创建→清理。
 // 运行：node scripts/dev-campaign-write-sweep.mjs
-import { resolve } from 'path';
-import { readFileSync, writeFileSync } from 'fs';
+import { smokeServerLaunch } from './single-system-smoke-environment.mjs';
+import { writeFileSync } from 'fs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
-const ENV_PATH = process.argv[2] || 'C:/Users/068157/.codex/sap-abap-adt/env/sap-dev.env';
+const ENV_PATH = process.argv[2];
 const TRANSPORT = process.argv[3] || 'S4DK900109';
-const envText = readFileSync(resolve(ENV_PATH), 'utf8');
-const envVars = {};
-for (const line of envText.split(/\r?\n/)) { const m = line.match(/^([A-Z_]+)=(.*)$/); if (m) envVars[m[1]] = m[2]; }
-const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string'));
-Object.assign(env, { SAP_MCP_ENV_FILE: resolve(ENV_PATH), SAP_MCP_LOG_LEVEL: 'error', SAP_MCP_CONFIRMATION_MODE: 'auto', RFC_SYSNR: '00' });
+
+const settings = { SAP_MCP_LOG_LEVEL: 'error', SAP_MCP_CONFIRMATION_MODE: 'auto', RFC_SYSNR: '00' };
 const client = new Client({ name: 'dev-write-sweep', version: '1.0.0' }, { capabilities: {} });
-await client.connect(new StdioClientTransport({ command: process.execPath, args: ['./dist/index.js'], cwd: process.cwd(), env, stderr: 'pipe' }));
+await client.connect(new StdioClientTransport({ command: process.execPath, ...smokeServerLaunch(ENV_PATH, settings), cwd: process.cwd(), stderr: 'pipe' }));
 
 const results = [];
 function record(name, status, detail) { results.push({ name, status, detail: String(detail || '').slice(0, 220) }); console.log(`${status === 'PASS' ? '✓' : status === 'NA' ? '○' : '✗'} ${name} [${status}] ${String(detail || '').slice(0, 110)}`); }

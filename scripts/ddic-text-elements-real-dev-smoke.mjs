@@ -2,11 +2,12 @@
 // A 段：受控创建 PROGRAM → SET_TEXT_ELEMENTS preview/apply/readback → 同值短路负例 → 清理
 // B 段：受控创建 DDIC_DOMAIN → DATA_ELEMENT → SET_DATA_ELEMENT_PROPERTIES 标签修改 preview/apply/readback → 清理
 // 目的：为矩阵 report.text-elements / i18n.write(write_labels) 晋级提供真机证据。
-import { resolve } from 'path';
+import { smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
+const configFile = process.argv[2];
 const SUFFIX = String(Date.now()).slice(-4);
 const PROG = `ZDDCSMK${SUFFIX}`;        // A 段自建程序（文本池写入目标）
 const DOM = `ZDDCDOM${SUFFIX}`;         // B 段自建 domain（数据元素类型依赖）
@@ -14,15 +15,13 @@ const DTEL = `ZDDCDTE${SUFFIX}`;        // B 段自建数据元素（标签修�
 const TR = 'S4HK900009';                // sap-demo 上 TRSTATUS=D 的既有未释放传输
 const PKG = 'Z001';
 
-const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string'));
-Object.assign(env, {
-  SAP_MCP_ENV_FILE: resolve('C:/Users/068157/.codex/sap-abap-adt/env/sap-demo.env'),
+const settings = {
   SAP_MCP_LOG_LEVEL: 'warn',
-});
+};
 
 const client = new Client({ name: 'ddic-text-smoke', version: '1.0.0' }, { capabilities: { elicitation: {} } });
 const transport = new StdioClientTransport({
-  command: process.execPath, args: ['./dist/index.js'], cwd: process.cwd(), env,
+  command: process.execPath, ...smokeServerLaunch(configFile, settings), cwd: process.cwd(),
   stderr: 'inherit' // 服务器 stderr 透传：500 时可见 unhandled tool error 栈
 });
 

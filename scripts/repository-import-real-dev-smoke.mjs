@@ -6,7 +6,8 @@
 // 覆盖：目录可见性、负向入参、preview 冻结（双模式语义）、apply、直连核验
 // （存在/激活/源码/包归属/测试类 include）、update 轮、status、清理与缺席验证。
 // 全程串行；失败即退出。
-import { readFileSync, writeFileSync, rmSync } from 'fs';
+import { singleSystemSmokeCredentials, smokeServerLaunch } from './single-system-smoke-environment.mjs';
+import { writeFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { deflateRawSync } from 'zlib';
@@ -17,25 +18,21 @@ import { lock, unLock } from '../dist/adt/api/objectcontents.js';
 import pkgDelete from '../dist/adt/api/delete.js';
 const deleteObject = pkgDelete.deleteObject ?? pkgDelete.default ?? pkgDelete;
 
-const ENV_PATH = 'C:/Users/068157/.codex/sap-abap-adt/env/sap-dev.env';
-const envText = readFileSync(ENV_PATH, 'utf8');
-const envVars = {};
-for (const line of envText.split(/\r?\n/)) { const m = line.match(/^([A-Z_]+)=(.*)$/); if (m) envVars[m[1]] = m[2]; }
+const ENV_PATH = process.argv[2];
+const envVars = await singleSystemSmokeCredentials(ENV_PATH);
 if (!String(envVars.SAP_URL || '').includes('10.30.255.42')) {
   console.error('红线预检失败：SAP_URL 不是 sap-dev（10.30.255.42）');
   process.exit(1);
 }
-const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string'));
-Object.assign(env, {
-  SAP_MCP_ENV_FILE: ENV_PATH,
+const settings = {
   SAP_MCP_LOG_LEVEL: 'warn',
   // 部署级自动确认开关（仅 DEV 可配置）：SMOKE 无人工表单，apply 直接执行；
   // plan 状态机与漂移校验不受影响（审计如实记 auto-config）
   SAP_MCP_CONFIRMATION_MODE: 'auto'
-});
+};
 
 const client = new Client({ name: 'repo-import-smoke', version: '1.0.0' }, { capabilities: {} });
-const transport = new StdioClientTransport({ command: process.execPath, args: ['./dist/index.js'], cwd: process.cwd(), env, stderr: 'pipe' });
+const transport = new StdioClientTransport({ command: process.execPath, ...smokeServerLaunch(ENV_PATH, settings), cwd: process.cwd(), stderr: 'pipe' });
 function parse(r) {
   const t = (r.content || []).filter(i => i.type === 'text' && typeof i.text === 'string').map(i => i.text).join('');
   try { return JSON.parse(t); } catch { return r; }
@@ -167,7 +164,7 @@ async function main() {
   const CLAS = `ZCL_${suffixN}`;
   const PROG = `ZPROG_${suffixN}`;
   const PACKAGE = 'Z001';
-  // sap-dev.env 的 VALIDATION_TRANSPORT=S4HK900009 已失效（真机实证"在系统 S4D 中
+  // sap-dev.toml 的 VALIDATION_TRANSPORT=S4HK900009 已失效（真机实证"在系统 S4D 中
   // 不存在"）；用实测可用的 S4DK900109（10-04 战役确认的新验证传输）
   const TRANSPORT = 'S4DK900109';
   const PROG_NAME = PROG.toLowerCase();

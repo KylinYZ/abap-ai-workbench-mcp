@@ -9,29 +9,18 @@
  * 用法：node scripts/mcp-v2-dual-era-smoke.mjs
  */
 import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { Client as ClientV1 } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport as StdioClientTransportV1 } from '@modelcontextprotocol/sdk/client/stdio.js';
 
-const childEnv = {
-  ...Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string')),
-  SAP_URL: 'https://dev.example.test',
-  SAP_USER: 'SMOKE_USER',
-  SAP_PASSWORD: 'not-used',
-  SAP_CLIENT: '300',
-  SAP_LANGUAGE: 'EN',
-  SAP_MCP_SYSTEM_ROLE: 'DEV',
-  SAP_MCP_TOOL_PROFILE: 'focused',
-  SAP_MCP_ALLOWED_HOSTS: 'dev.example.test',
-  SAP_MCP_ALLOWED_CLIENTS: '300',
-  SAP_MCP_ALLOWED_NAMESPACES: 'Z,Y'
-};
+const args = ['dist/index.js', '--config', fileURLToPath(new URL('./fixtures/single-system-smoke.toml', import.meta.url))];
 
 /** 探针 1：裸 server/discover 帧（ZCode auto 协商形态），必须快速明确应答 */
 function probeDiscoverFrame() {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['dist/index.js'], { stdio: ['pipe', 'pipe', 'inherit'], env: childEnv });
+    const child = spawn(process.execPath, args, { stdio: ['pipe', 'pipe', 'inherit'] });
     const t0 = Date.now();
     let buf = '';
     const timer = setTimeout(() => { child.kill(); reject(new Error('discover probe timed out after 8000ms')); }, 8_000);
@@ -68,7 +57,7 @@ function probeDiscoverFrame() {
 }
 
 async function probeModernSession() {
-  const transport = new StdioClientTransport({ command: process.execPath, args: ['dist/index.js'], env: childEnv });
+  const transport = new StdioClientTransport({ command: process.execPath, args });
   const client = new Client(
     { name: 'dual-era-smoke-modern', version: '0' },
     { capabilities: {}, supportedProtocolVersions: ['2026-07-28', '2025-06-18'], versionNegotiation: { mode: 'auto' } }
@@ -83,7 +72,7 @@ async function probeModernSession() {
 }
 
 async function probeLegacySession() {
-  const transport = new StdioClientTransportV1({ command: process.execPath, args: ['dist/index.js'], env: childEnv });
+  const transport = new StdioClientTransportV1({ command: process.execPath, args });
   const client = new ClientV1({ name: 'dual-era-smoke-legacy', version: '0' }, { capabilities: {} });
   await client.connect(transport);
   try {

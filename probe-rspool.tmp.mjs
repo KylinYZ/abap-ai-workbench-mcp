@@ -1,11 +1,9 @@
 // spool 内容读取真机 smoke：listSpoolRequests 取真实号 → readSpoolContent
-import { resolve } from 'path';
+import { smokeServerLaunch } from './scripts/single-system-smoke-environment.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-const env = Object.fromEntries(Object.entries(process.env).filter(([,v])=>typeof v==='string'));
-Object.assign(env, { SAP_MCP_ENV_FILE: resolve('C:/Users/068157/.codex/sap-abap-adt/env/sap-dev.env'), SAP_MCP_LOG_LEVEL: 'warn', SAP_MCP_REAL_DEV_VALIDATION: 'false' });
 const client = new Client({ name:'spool-smoke', version:'1.0.0' });
-const transport = new StdioClientTransport({ command: process.execPath, args:['./dist/index.js'], cwd: process.cwd(), env });
+const transport = new StdioClientTransport({ command: process.execPath, ...smokeServerLaunch(process.argv[2]) });
 function parse(r){const t=(r.content||[]).filter(i=>i.type==='text').map(i=>i.text).join('');try{return JSON.parse(t)}catch{return r}}
 await client.connect(transport);
 let t = Date.now();

@@ -4,25 +4,22 @@
 //   测试集解码出 inputs/outputs（notes 无 decode failed）
 // → includePayload 非布尔负例（handler 层拒绝）
 // 全程只读；单次查询串行；失败重试最多 2 次。
-import { readFileSync } from 'fs';
+import { singleSystemSmokeEnvironment, smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
-const ENV_PATH = 'C:/Users/068157/.codex/sap-abap-adt/env/sap-demo.env';
-const envText = readFileSync(ENV_PATH, 'utf8');
-const envVars = {};
-for (const line of envText.split(/\r?\n/)) { const m = line.match(/^([A-Z_]+)=(.*)$/); if (m) envVars[m[1]] = m[2]; }
+const ENV_PATH = process.argv[2];
+const envVars = singleSystemSmokeEnvironment(ENV_PATH);
 if (!String(envVars.SAP_URL || '').includes('10.30.254.48')) {
   console.error('红线预检失败：SAP_URL 不是 sap-demo（10.30.254.48）');
   process.exit(1);
 }
-const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string'));
-Object.assign(env, { SAP_MCP_ENV_FILE: ENV_PATH, SAP_MCP_LOG_LEVEL: 'warn' });
+const settings = { SAP_MCP_LOG_LEVEL: 'warn' };
 
 const TARGET_FM = 'C162_SPEC_GET_BY_ID'; // 上轮目录层真机基线 FM（标准，有已存测试集）
 
 const client = new Client({ name: 'fm-payload-smoke', version: '1.0.0' }, { capabilities: {} });
-const transport = new StdioClientTransport({ command: process.execPath, args: ['./dist/index.js'], cwd: process.cwd(), env, stderr: 'pipe' });
+const transport = new StdioClientTransport({ command: process.execPath, ...smokeServerLaunch(ENV_PATH, settings), cwd: process.cwd(), stderr: 'pipe' });
 function parse(r) {
   const t = (r.content || []).filter(i => i.type === 'text' && typeof i.text === 'string').map(i => i.text).join('');
   try { return JSON.parse(t); } catch { return r; }

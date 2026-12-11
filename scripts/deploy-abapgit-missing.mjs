@@ -3,8 +3,9 @@
 // 创建阶段不逐个激活——末尾激活收敛循环（依赖未激活导致的失败在下一轮重试，
 // preauditRequested=true，最多 8 轮），与所有者部署轮方法论一致。
 // 源：D:/MyDev/SAP/tmp-abapgit/extracted/abapGit-main（v1.134.0，已核与实装同源）。
-// 用法：node scripts/deploy-abapgit-missing.mjs [--limit=N] [--activate-only]
-import { readFileSync, readdirSync, statSync } from 'fs';
+// 用法：node scripts/deploy-abapgit-missing.mjs <DEV TOML> [--limit=N] [--activate-only]
+import { singleSystemSmokeCredentials } from './single-system-smoke-environment.mjs';
+import { readFileSync, readdirSync } from 'fs';
 import { join } from 'path';
 import { ADTClient } from '../dist/adt/index.js';
 import { createObject } from '../dist/adt/api/objectcreator.js';
@@ -14,14 +15,12 @@ const activate = pkgActivate.activate ?? pkgActivate.default ?? pkgActivate;
 
 const SRC_ROOT = 'D:/MyDev/SAP/tmp-abapgit/extracted/abapGit-main';
 const PACKAGE = '$ABAPGIT';
-const args = process.argv.slice(2);
+const [, , configFile, ...args] = process.argv;
 const limitArg = args.find(a => a.startsWith('--limit='));
 const LIMIT = limitArg ? Number(limitArg.split('=')[1]) : Infinity;
 const ACTIVATE_ONLY = args.includes('--activate-only');
 
-const envText = readFileSync('C:/Users/068157/.codex/sap-abap-adt/env/sap-dev.env', 'utf8');
-const envVars = {};
-for (const line of envText.split(/\r?\n/)) { const m = line.match(/^([A-Z_]+)=(.*)$/); if (m) envVars[m[1]] = m[2]; }
+const envVars = await singleSystemSmokeCredentials(configFile);
 if (!String(envVars.SAP_URL || '').includes('10.30.255.42')) {
   console.error('红线预检失败：SAP_URL 不是 sap-dev');
   process.exit(1);

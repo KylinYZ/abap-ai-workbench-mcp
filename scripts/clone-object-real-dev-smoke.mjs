@@ -1,19 +1,18 @@
 // crud.clone-object 组合任务路径真机闭环（全部走既有受控 MCP 工具）：
 // 清理残留 → 受控创建源对象 → 读源 → 改名 → 受控创建目标（携带改名源码）→ 读回比对 → 双清理 absence
-import { resolve } from 'path';
+import { smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
-const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string'));
-Object.assign(env, {
-  SAP_MCP_ENV_FILE: resolve('C:/Users/068157/.codex/sap-abap-adt/env/sap-dev.env'),
+const configFile = process.argv[2];
+const settings = {
   SAP_MCP_LOG_LEVEL: 'warn',
-});
+};
 
 const client = new Client({ name: 'clone-path-smoke', version: '1.0.0' }, { capabilities: { elicitation: {} } });
 const transport = new StdioClientTransport({
-  command: process.execPath, args: ['./dist/index.js'], cwd: process.cwd(), env, stderr: 'pipe'
+  command: process.execPath, ...smokeServerLaunch(configFile, settings), cwd: process.cwd(), stderr: 'pipe'
 });
 
 function parse(r) {

@@ -3,6 +3,9 @@
 
 ## [Unreleased]
 
+- Require `--config <absolute TOML path>` for single- and multi-system MCP startup. Keep the single-system tool schemas and route multiple targets by alias. Migrate SAP settings and credential references to TOML. See the [configuration migration guide](docs/npm线上版本迁移指南.md).
+- Report successful ADT deletion independently from an unavailable CTS read-back. Retry HTTP 500 once for the CTS read and require independent verification on the original request if it still fails. Explain the exact TADIR prerequisite for same-name BASIS 751 ZIP creation.
+- Allow a cleanup preview to recover an expired BASIS 751 write session at the gated preflight boundary. Reset the reported session age after reconnection.
 - Remove the `SAP_MCP_REAL_DEV_VALIDATION` mode and its object, prefix, and package settings. Repository creation applies only to object types eligible under the existing `REAL_DEV_VERIFIED` maturity and DEV profile rules.
 
 ## [0.13.5] - 2026-12-10

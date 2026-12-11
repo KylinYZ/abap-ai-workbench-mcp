@@ -4,24 +4,21 @@
 //   步骤 2：previewAbapChange(classInclude=testclasses) 写入全类型往返测试类
 //   步骤 3：runUnitCoverage 跑 ABAP Unit，断言 6 个测试方法全绿
 // 授权范围：DEV 专用配置下自有 Z* 类的缺陷修复与测试代码写入；全程串行。
+import { singleSystemSmokeEnvironment, smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import { readFileSync } from 'fs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
-const ENV_PATH = 'C:/Users/068157/.codex/sap-abap-adt/env/sap-demo.env';
-const envText = readFileSync(ENV_PATH, 'utf8');
-const envVars = {};
-for (const line of envText.split(/\r?\n/)) { const m = line.match(/^([A-Z_]+)=(.*)$/); if (m) envVars[m[1]] = m[2]; }
+const ENV_PATH = process.argv[2];
+const envVars = singleSystemSmokeEnvironment(ENV_PATH);
 if (!String(envVars.SAP_URL || '').includes('10.30.254.48')) {
   console.error('红线预检失败：SAP_URL 不是 sap-demo（10.30.254.48）');
   process.exit(1);
 }
-const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string'));
-Object.assign(env, {
-  SAP_MCP_ENV_FILE: ENV_PATH,
+const settings = {
   SAP_MCP_LOG_LEVEL: 'warn',
   SAP_MCP_CONFIRMATION_MODE: 'auto'
-});
+};
 
 const CLS = 'ZCL_TABDATA_TYPE_CONV';
 const TRANSPORT = 'S4HK900031';
@@ -37,7 +34,7 @@ if (!MAIN_SOURCE.includes('E3 单元测试回归点')) {
 }
 
 const client = new Client({ name: 'e3-typeconv-smoke', version: '1.0.0' }, { capabilities: {} });
-const transport = new StdioClientTransport({ command: process.execPath, args: ['./dist/index.js'], cwd: process.cwd(), env, stderr: 'inherit' });
+const transport = new StdioClientTransport({ command: process.execPath, ...smokeServerLaunch(ENV_PATH, settings), cwd: process.cwd(), stderr: 'inherit' });
 
 let passed = 0;
 function ok(cond, label) {

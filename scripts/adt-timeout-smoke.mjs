@@ -1,4 +1,7 @@
 import http from 'node:http';
+import { mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
@@ -14,28 +17,27 @@ await new Promise((resolve, reject) => {
 const address = stalledServer.address();
 if (!address || typeof address === 'string') throw new Error('Failed to allocate a local timeout-test port.');
 
-const childEnvironment = Object.fromEntries(
-  Object.entries(process.env).filter(([, value]) => typeof value === 'string')
-);
-Object.assign(childEnvironment, {
-  SAP_URL: `http://127.0.0.1:${address.port}`,
-  SAP_USER: 'timeout-test',
-  SAP_PASSWORD: 'timeout-test',
-  SAP_CLIENT: '300',
-  SAP_LANGUAGE: 'EN',
-  SAP_MCP_TOOL_PROFILE: 'legacy-full',
-  SAP_MCP_ADT_TIMEOUT_MS: '5000',
-  SAP_MCP_MAX_CONCURRENT_TOOLS: '1',
-  SAP_MCP_MAX_QUEUED_TOOLS: '0',
-  SAP_MCP_LOG_LEVEL: 'error'
-});
+const fixtureDirectory = await mkdtemp(join(tmpdir(), 'adt-timeout-smoke-'));
+const configFile = join(fixtureDirectory, 'sap-mcp.toml');
+await writeFile(configFile, `[systems.dev]
+url = "http://127.0.0.1:${address.port}"
+user = "timeout-test"
+password = "timeout-test"
+client = "300"
+role = "DEV"
+language = "EN"
+tool_profile = "legacy-full"
+adt_timeout_ms = 5000
+max_concurrent_tools = 1
+max_queued_tools = 0
+log_level = "error"
+`);
 
 const client = new Client({ name: 'adt-timeout-smoke', version: '1.0.0' });
 const transport = new StdioClientTransport({
   command: process.execPath,
-  args: ['./dist/index.js'],
+  args: ['./dist/index.js', '--config', configFile],
   cwd: process.cwd(),
-  env: childEnvironment,
   stderr: 'pipe'
 });
 
@@ -53,4 +55,6 @@ try {
 } finally {
   await transport.close();
   await new Promise(resolve => stalledServer.close(resolve));
+  await unlink(configFile);
+  await rmdir(fixtureDirectory);
 }

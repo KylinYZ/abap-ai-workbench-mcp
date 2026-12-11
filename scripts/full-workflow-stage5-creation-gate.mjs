@@ -13,20 +13,14 @@
 //
 // 边界红线：仅 sap-demo（10.30.254.48）；不释放、不改属主、不直改 E071/E071K；
 // 数据库只跑只读 SELECT；全程串行；确认消息不含预期关键词一律 cancel。
-import { readFileSync } from 'fs';
-import { resolve } from 'path';
+import { singleSystemSmokeEnvironment, smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
 // —— 环境与红线 ——
-const environmentFile = resolve(process.argv[2] || 'C:/Users/068157/.codex/sap-abap-adt/env/sap-demo.env');
-const envText = readFileSync(environmentFile, 'utf8');
-const envVars = {};
-for (const line of envText.split(/\r?\n/)) {
-  const m = line.match(/^([A-Z_]+)=(.*)$/);
-  if (m) envVars[m[1]] = m[2];
-}
+const environmentFile = process.argv[2];
+const envVars = singleSystemSmokeEnvironment(environmentFile);
 // 红线预检：本脚本只允许在 sap-demo 上执行真实写入
 if (!String(envVars.SAP_URL || '').includes('10.30.254.48')) {
   console.error('红线预检失败：SAP_URL 不是 sap-demo（10.30.254.48），拒绝执行。');
@@ -127,13 +121,9 @@ async function cleanupProgramAndVerifyAbsence(objectName, transportRequest) {
   return true;
 }
 
-const childEnvironment = Object.fromEntries(
-  Object.entries(process.env).filter(([, value]) => typeof value === 'string')
-);
-Object.assign(childEnvironment, {
-  SAP_MCP_ENV_FILE: environmentFile,
+const settings = {
   SAP_MCP_LOG_LEVEL: 'warn',
-});
+};
 
 const client = new Client(
   { name: 'full-workflow-stage5', version: '1.0.0' },
@@ -141,9 +131,8 @@ const client = new Client(
 );
 const transport = new StdioClientTransport({
   command: process.execPath,
-  args: ['./dist/index.js'],
+  ...smokeServerLaunch(environmentFile, settings),
   cwd: process.cwd(),
-  env: childEnvironment,
   stderr: 'pipe'
 });
 

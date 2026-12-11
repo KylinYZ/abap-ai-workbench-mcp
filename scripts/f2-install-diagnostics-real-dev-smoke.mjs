@@ -4,15 +4,13 @@
 //   + APC/SICF 服务面探测（404=未配置）→ readiness=service_face_missing
 //   （"对象在、服务面未配置：SAPC/SICF 待做"——F2 验收口径）。
 // 不做任何写操作。
-import { readFileSync } from 'fs';
+import { singleSystemSmokeCredentials } from './single-system-smoke-environment.mjs';
 import adtPkg from '../dist/adt/index.js';
 import installDiag from '../dist/adt/InstallDiagnosticsApi.js';
 const { ADTClient } = adtPkg;
 const { checkInstallPrerequisites } = installDiag;
 
-const envText = readFileSync('C:/Users/068157/.codex/sap-abap-adt/env/sap-demo.env', 'utf8');
-const envVars = {};
-for (const line of envText.split(/\r?\n/)) { const m = line.match(/^([A-Z_]+)=(.*)$/); if (m) envVars[m[1]] = m[2]; }
+const envVars = await singleSystemSmokeCredentials(process.argv[2]);
 if (!String(envVars.SAP_URL || '').includes('10.30.254.48')) {
   console.error('红线预检失败：SAP_URL 不是 sap-demo（10.30.254.48）');
   process.exit(1);

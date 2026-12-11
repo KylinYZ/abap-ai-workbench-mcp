@@ -7,7 +7,7 @@
 // 4. getReportVariants：动态选一个有变体的报表（VARID 查询）断言非空 + 文本合并；无变体报表 → 空清单有效
 // 5. 清理：两个 $TMP 报表删除 + 缺席复核
 // 全程：自建 $TMP 对象、无传输请求；执行类工具串行。
-import { readFileSync } from 'fs';
+import { singleSystemSmokeCredentials, smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ADTClient } from '../dist/adt/index.js';
@@ -18,19 +18,16 @@ const deleteObject = pkgDelete.deleteObject ?? pkgDelete.default ?? pkgDelete;
 import pkgActivate from '../dist/adt/api/activate.js';
 const activate = pkgActivate.activate ?? pkgActivate.default ?? pkgActivate;
 
-const ENV_PATH = 'C:/Users/068157/.codex/sap-abap-adt/env/sap-dev.env';
-const envText = readFileSync(ENV_PATH, 'utf8');
-const envVars = {};
-for (const line of envText.split(/\r?\n/)) { const m = line.match(/^([A-Z_]+)=(.*)$/); if (m) envVars[m[1]] = m[2]; }
+const ENV_PATH = process.argv[2];
+const envVars = await singleSystemSmokeCredentials(ENV_PATH);
 if (!String(envVars.SAP_URL || '').includes('10.30.255.42')) {
   console.error('红线预检失败：SAP_URL 不是 sap-dev（10.30.255.42）');
   process.exit(1);
 }
-const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string'));
-Object.assign(env, { SAP_MCP_ENV_FILE: ENV_PATH, SAP_MCP_LOG_LEVEL: 'warn' });
+const settings = { SAP_MCP_LOG_LEVEL: 'warn' };
 
 const client = new Client({ name: 'report-smoke', version: '1.0.0' }, { capabilities: {} });
-const transport = new StdioClientTransport({ command: process.execPath, args: ['./dist/index.js'], cwd: process.cwd(), env, stderr: 'pipe' });
+const transport = new StdioClientTransport({ command: process.execPath, ...smokeServerLaunch(ENV_PATH, settings), cwd: process.cwd(), stderr: 'pipe' });
 function parse(r) {
   const t = (r.content || []).filter(i => i.type === 'text' && typeof i.text === 'string').map(i => i.text).join('');
   try { return JSON.parse(t); } catch { return r; }
@@ -177,7 +174,7 @@ async function main() {
     // 前段 runReport 轮询已耗大半；分段换会话为既定教训）
     await client.close().catch(() => {});
     client2 = new Client({ name: 'report-smoke-2', version: '1.0.0' }, { capabilities: {} });
-    await client2.connect(new StdioClientTransport({ command: process.execPath, args: ['./dist/index.js'], cwd: process.cwd(), env, stderr: 'pipe' }));
+    await client2.connect(new StdioClientTransport({ command: process.execPath, ...smokeServerLaunch(ENV_PATH, settings), cwd: process.cwd(), stderr: 'pipe' }));
     const call2 = async (name, args) => parse(await client2.callTool({ name, arguments: args }, undefined, { timeout: 330000 }));
     let jobStatus = '';
     let jobRow = null;

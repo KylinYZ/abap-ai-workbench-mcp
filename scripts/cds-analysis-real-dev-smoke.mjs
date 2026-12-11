@@ -12,16 +12,16 @@
  *     本脚本自身不创建任何对象；
  *   - 串行执行（server 默认 SAP_MCP_MAX_CONCURRENT_TOOLS=1）。
  *
- * 用法：node ./scripts/cds-analysis-real-dev-smoke.mjs <sap-dev.env路径> [DDLS对象名]
+ * 用法：node ./scripts/cds-analysis-real-dev-smoke.mjs <sap-dev.toml路径> [DDLS对象名]
  */
-import { resolve } from 'path';
+import { smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
 const environmentFile = process.argv[2];
 const explicitObjectName = String(process.argv[3] || '').trim().toUpperCase();
-if (!environmentFile) throw new Error('必须显式传入 sap-dev.env 路径；本脚本从不猜测凭据或目标配置。');
+if (!environmentFile) throw new Error('必须显式传入 sap-dev.toml 路径；本脚本从不猜测凭据或目标配置。');
 
 // elicit 自动应答：仅当确认消息包含预期关键词时才 accept，否则一律 cancel，
 // 防止无人值守会话盲目批准任何意外弹出的确认框。
@@ -54,13 +54,9 @@ async function call(name, args = {}) {
   return client.callTool({ name, arguments: args });
 }
 
-const childEnvironment = Object.fromEntries(
-  Object.entries(process.env).filter(([, value]) => typeof value === 'string')
-);
-Object.assign(childEnvironment, {
-  SAP_MCP_ENV_FILE: resolve(environmentFile),
+const settings = {
   SAP_MCP_LOG_LEVEL: 'warn'
-});
+};
 
 const client = new Client(
   { name: 'cds-analysis-real-dev-smoke', version: '1.0.0' },
@@ -134,9 +130,8 @@ async function main() {
 
 const transport = new StdioClientTransport({
   command: process.execPath,
-  args: ['./dist/index.js'],
+  ...smokeServerLaunch(environmentFile, settings),
   cwd: process.cwd(),
-  env: childEnvironment,
   stderr: 'pipe'
 });
 

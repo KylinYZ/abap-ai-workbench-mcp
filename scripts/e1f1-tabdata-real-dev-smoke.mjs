@@ -5,25 +5,22 @@
 //   MCP SDK 客户端不声明 elicitation 能力 + 部署 SAP_MCP_CONFIRMATION_MODE=auto，
 //   修复后确认链应在 plan 校验后短路成功（修复前会报 CONFIRMATION_UNSUPPORTED）。
 // 全程串行、写后读回、失败即停。授权范围：DEV 专用配置下的自有 Z* 对象重建与文本池写入。
+import { singleSystemSmokeEnvironment, smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import { readFileSync } from 'fs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
-const ENV_PATH = 'C:/Users/068157/.codex/sap-abap-adt/env/sap-demo.env';
-const envText = readFileSync(ENV_PATH, 'utf8');
-const envVars = {};
-for (const line of envText.split(/\r?\n/)) { const m = line.match(/^([A-Z_]+)=(.*)$/); if (m) envVars[m[1]] = m[2]; }
+const ENV_PATH = process.argv[2];
+const envVars = singleSystemSmokeEnvironment(ENV_PATH);
 if (!String(envVars.SAP_URL || '').includes('10.30.254.48')) {
   console.error('红线预检失败：SAP_URL 不是 sap-demo（10.30.254.48）');
   process.exit(1);
 }
-const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string'));
-Object.assign(env, {
-  SAP_MCP_ENV_FILE: ENV_PATH,
+const settings = {
   SAP_MCP_LOG_LEVEL: 'warn',
   // A1 验收前置：部署级 auto 确认（仅 DEV 可配置；fail-closed 由服务端保证）
   SAP_MCP_CONFIRMATION_MODE: 'auto'
-});
+};
 
 const PROG = 'ZTABDATA_TOOL';
 const PACKAGE_NAME = 'Z001';
@@ -58,7 +55,7 @@ const SELECTION_TEXTS = [
 
 // MCP SDK 客户端：capabilities 刻意为空（无 elicitation）——A1 验收的关键场景
 const client = new Client({ name: 'e1f1-tabdata-smoke', version: '1.0.0' }, { capabilities: {} });
-const transport = new StdioClientTransport({ command: process.execPath, args: ['./dist/index.js'], cwd: process.cwd(), env, stderr: 'inherit' });
+const transport = new StdioClientTransport({ command: process.execPath, ...smokeServerLaunch(ENV_PATH, settings), cwd: process.cwd(), stderr: 'inherit' });
 
 let passed = 0;
 function ok(cond, label) {

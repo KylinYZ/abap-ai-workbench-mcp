@@ -3,8 +3,7 @@
 // 成功 → 输出对象名/结构清单（API 对象名非业务数据可记录，字段值不打印）；
 // 失败 → 输出脱敏结构摘要（头部字段/inflate 布局/对象层游标位置）供离线分析。
 // bytes 本身不落盘、不打印。
-import { resolve } from 'path';
-import { readFileSync } from 'fs';
+import { singleSystemSmokeCredentials } from './single-system-smoke-environment.mjs';
 import { inflateRawSync } from 'node:zlib';
 import adtPkg from '../dist/adt/index.js';
 const { ADTClient } = adtPkg;
@@ -13,11 +12,8 @@ const { parseQueryResponse } = tablePkg;
 import protoPkg from '../dist/adt/EufuncV5DecoderPrototype.js';
 const { decodeEufuncV5Prototype } = protoPkg;
 
-const ENV_PATH = 'C:/Users/068157/.codex/sap-abap-adt/env/sap-demo.env';
-const envVars = {};
-for (const line of readFileSync(resolve(ENV_PATH), 'utf8').split(/\r?\n/)) {
-  const m = line.match(/^([A-Z_]+)=(.*)$/); if (m) envVars[m[1]] = m[2];
-}
+const ENV_PATH = process.argv[2];
+const envVars = await singleSystemSmokeCredentials(ENV_PATH);
 if (!String(envVars.SAP_URL || '').includes('10.30.254.48')) {
   console.error('红线预检失败：SAP_URL 不是 sap-demo（10.30.254.48）');
   process.exit(1);

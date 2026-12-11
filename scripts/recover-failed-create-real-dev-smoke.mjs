@@ -3,8 +3,7 @@
 //    "另一会话创建到一半崩溃"的真实残局）→ ③ apply 必然 FAILED（目标已存在）
 //    → ④ 恢复绑定清理（plan 绑定 + inactive 容错解析 + 受控删除 + absence）
 //    → ⑤ 负例：APPLIED 计划拒绝绑定、未知计划 PLAN_NOT_FOUND、普通清理不受影响。
-import { resolve } from 'path';
-import { readFileSync } from 'fs';
+import { singleSystemSmokeCredentials, smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -14,20 +13,17 @@ import { createObject } from '../dist/adt/api/objectcreator.js';
 const SUFFIX = String(Date.now()).slice(-4);
 const PROG_LEFT = `ZPRGSMK${SUFFIX}`;      // 残留程序（直连预造）
 const PROG_OK = `ZPRGSOK${SUFFIX}`;        // 正常创建成功的程序（负例用）
-const ENV_PATH = 'C:/Users/068157/.codex/sap-abap-adt/env/sap-demo.env';
-const envText = readFileSync(resolve(ENV_PATH), 'utf8');
-const envVars = {};
-for (const line of envText.split(/\r?\n/)) { const m = line.match(/^([A-Z_]+)=(.*)$/); if (m) envVars[m[1]] = m[2]; }
+const ENV_PATH = process.argv[2];
+const envVars = await singleSystemSmokeCredentials(ENV_PATH);
 if (!String(envVars.SAP_URL || '').includes('10.30.254.48')) {
   console.error('红线预检失败：SAP_URL 不是 sap-demo（10.30.254.48）');
   process.exit(1);
 }
-const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string'));
-Object.assign(env, { SAP_MCP_ENV_FILE: resolve(ENV_PATH), SAP_MCP_LOG_LEVEL: 'warn' });
+const settings = { SAP_MCP_LOG_LEVEL: 'warn' };
 
 const client = new Client({ name: 'recover-smoke', version: '1.0.0' }, { capabilities: { elicitation: {} } });
 const transport = new StdioClientTransport({
-  command: process.execPath, args: ['./dist/index.js'], cwd: process.cwd(), env, stderr: 'pipe'
+  command: process.execPath, ...smokeServerLaunch(ENV_PATH, settings), cwd: process.cwd(), stderr: 'pipe'
 });
 
 function parse(r) {

@@ -3,27 +3,24 @@
 // 模式（对齐 2026-09-30 全工作流战役）：受控传输创建 → 受控创建 AMDP 测试类（Z001）→
 //   调试四操作全链 → 负例 → 复启收尾 → 受控清理类 → 受控删空传输 → 缺席复核。
 // 运行：node scripts/amdp-debugger-real-dev-smoke.mjs
-import { resolve } from 'path';
-import { readFileSync } from 'fs';
+import { singleSystemSmokeEnvironment, smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
-// 用法：node scripts/amdp-debugger-real-dev-smoke.mjs <env路径> <父传输请求号> [对象名前缀]
-const ENV_PATH = process.argv[2] || 'C:/Users/068157/.codex/sap-abap-adt/env/sap-demo.env';
-const envText = readFileSync(resolve(ENV_PATH), 'utf8');
-const envVars = {};
-for (const line of envText.split(/\r?\n/)) { const m = line.match(/^([A-Z_]+)=(.*)$/); if (m) envVars[m[1]] = m[2]; }
+// 用法：node scripts/amdp-debugger-real-dev-smoke.mjs <DEV TOML> <父传输请求号> [对象名前缀]
+const ENV_PATH = process.argv[2];
+const envVars = singleSystemSmokeEnvironment(ENV_PATH);
 // 红线预检：URL 必须来自显式指定的专用 DEV env 文件（审计打印，禁止打未声明地址）
 if (!/^http:\/\//.test(String(envVars.SAP_URL || ''))) { console.error('红线预检失败：SAP_URL 缺失'); process.exit(1); }
 console.log('INFO 目标:', envVars.SAP_URL, 'client', envVars.SAP_CLIENT, 'user', envVars.SAP_USER);
 // 部署级自动确认：env 未配时进程注入（仅 DEV 角色合法；审计如实记 auto-config）
-const injected = { SAP_MCP_ENV_FILE: resolve(ENV_PATH), SAP_MCP_LOG_LEVEL: 'warn' };
+const injected = { SAP_MCP_LOG_LEVEL: 'warn' };
 if (!envVars.SAP_MCP_CONFIRMATION_MODE) injected.SAP_MCP_CONFIRMATION_MODE = 'auto';
-const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string'));
+const env = {};
 Object.assign(env, injected);
 
 const client = new Client({ name: 'amdp-debugger-smoke', version: '1.0.0' }, { capabilities: {} });
-const transport = new StdioClientTransport({ command: process.execPath, args: ['./dist/index.js'], cwd: process.cwd(), env, stderr: 'pipe' });
+const transport = new StdioClientTransport({ command: process.execPath, ...smokeServerLaunch(ENV_PATH, env), cwd: process.cwd(), stderr: 'pipe' });
 function parse(r) {
   // 受控链工具返回 structuredContent（JSON）+ content（人类可读 markdown）：
   // 机器判定一律走 structuredContent，缺失时才回退解析文本
@@ -44,7 +41,7 @@ if (!/^[A-Z0-9]{10}$/.test(TRANSPORT)) { console.error('红线预检失败：请
 await client.connect(transport);
 
 // 唯一类名：对象删除后传输锁可能残留，重跑必须换名；前缀按 env PREFIX（Z→ZCL_ / ZV→ZVCL_）
-const PREFIX = String(process.argv[4] || envVars.SAP_SMOKE_OBJECT_PREFIX || 'Z').trim().toUpperCase();
+const PREFIX = String(process.argv[4] || 'Z').trim().toUpperCase();
 const CLASS_NAME = `${PREFIX}CL_AMDP_DBG_SM${Date.now().toString(16).slice(-6).toUpperCase()}`;
 // 以脚本参数指定本次验证使用的父请求
 const PACKAGE_NAME = 'Z001';

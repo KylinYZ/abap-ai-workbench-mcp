@@ -6,8 +6,7 @@
 //   1) CLUSTD 列 metadata type 值；2) 单元格编码（hex/base64/其他）；
 //   3) <data> 元素是否带属性；4) DATUM 列回报 type；5) 多片段键/次序/完整性；
 //   6) rowNumber 截断有无标记。
-import { resolve } from 'path';
-import { readFileSync } from 'fs';
+import { singleSystemSmokeCredentials } from './single-system-smoke-environment.mjs';
 import { createHash } from 'node:crypto';
 import { XMLParser } from 'fast-xml-parser';
 import adtPkg from '../dist/adt/index.js';
@@ -15,10 +14,8 @@ const { ADTClient: AdtClient } = adtPkg;
 import tablePkg from '../dist/adt/api/tablecontents.js';
 const { parseQueryResponse } = tablePkg;
 
-const ENV_PATH = 'C:/Users/068157/.codex/sap-abap-adt/env/sap-demo.env';
-const envText = readFileSync(resolve(ENV_PATH), 'utf8');
-const envVars = {};
-for (const line of envText.split(/\r?\n/)) { const m = line.match(/^([A-Z_]+)=(.*)$/); if (m) envVars[m[1]] = m[2]; }
+const ENV_PATH = process.argv[2];
+const envVars = await singleSystemSmokeCredentials(ENV_PATH);
 // 红线预检：URL 必须是 sap-demo（10.30.254.48）；凭据不打印
 if (!String(envVars.SAP_URL || '').includes('10.30.254.48')) {
   console.error('红线预检失败：SAP_URL 不是 sap-demo（10.30.254.48）');

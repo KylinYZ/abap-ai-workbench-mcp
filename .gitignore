@@ -11,11 +11,12 @@ package-lock.json
 .zcodeignore
 .zcode/
 
-# 私有 SAP 环境文件（含内网地址/账号，一律不入库；.env.example 为唯一仓库内模板）
+# 私有 SAP 连接配置及旧环境文件
 sap_dev.env*
 *.env
-!*.env.example
 sap-mcp.toml
+sap-dev.toml
+sap-demo.toml
 
 .tsbuildinfo*
 .jest-cache/

@@ -4,25 +4,22 @@
 //   elsewhere" 模式）。若把单元测试也放在会话 A（受控质量链），测试挂起在断点会
 //   楔死会话 A 与 await 串行死锁——触发器必须在另一会话。
 // 运行：node scripts/amdp-debugger-hit-real-dev-smoke.mjs
-import { resolve } from 'path';
-import { readFileSync } from 'fs';
+import { singleSystemSmokeCredentials, smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ADTClient } from '../dist/adt/index.js';
 
-// 用法：node scripts/amdp-debugger-hit-real-dev-smoke.mjs <env路径> <父传输请求号> [对象名前缀]
-const ENV_PATH = process.argv[2] || 'C:/Users/068157/.codex/sap-abap-adt/env/sap-demo.env';
-const envText = readFileSync(resolve(ENV_PATH), 'utf8');
-const envVars = {};
-for (const line of envText.split(/\r?\n/)) { const m = line.match(/^([A-Z_]+)=(.*)$/); if (m) envVars[m[1]] = m[2]; }
+// 用法：node scripts/amdp-debugger-hit-real-dev-smoke.mjs <DEV TOML> <父传输请求号> [对象名前缀]
+const ENV_PATH = process.argv[2];
+const envVars = await singleSystemSmokeCredentials(ENV_PATH);
 // 红线预检：只允许打 sap-demo 专用 DEV 地址
 if (!/^http:\/\//.test(String(envVars.SAP_URL || ''))) { console.error('红线预检失败：SAP_URL 缺失'); process.exit(1); }
 console.log('INFO 目标:', envVars.SAP_URL, 'client', envVars.SAP_CLIENT, 'user', envVars.SAP_USER);
 
 const client = new Client({ name: 'amdp-hit-smoke', version: '1.0.0' }, { capabilities: {} });
-const injectedEnv = { SAP_MCP_ENV_FILE: resolve(ENV_PATH), SAP_MCP_LOG_LEVEL: 'warn' };
+const injectedEnv = { SAP_MCP_LOG_LEVEL: 'warn' };
 if (!envVars.SAP_MCP_CONFIRMATION_MODE) injectedEnv.SAP_MCP_CONFIRMATION_MODE = 'auto'; // 部署级自动确认（仅 DEV）
-const transport = new StdioClientTransport({ command: process.execPath, args: ['./dist/index.js'], cwd: process.cwd(), env: { ...Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string')), ...injectedEnv }, stderr: 'pipe' });
+const transport = new StdioClientTransport({ command: process.execPath, ...smokeServerLaunch(ENV_PATH, injectedEnv), cwd: process.cwd(), stderr: 'pipe' });
 function parse(r) {
   const structured = r?.structuredContent;
   if (structured && typeof structured === 'object') return { ...structured, _structured: structured };
@@ -40,7 +37,7 @@ if (!/^[A-Z0-9]{10}$/.test(TRANSPORT)) { console.error('红线预检失败：请
 await client.connect(transport);
 
 // 唯一类名（传输锁残留防御，同主 smoke）
-const PREFIX = String(process.argv[4] || envVars.SAP_SMOKE_OBJECT_PREFIX || 'Z').trim().toUpperCase();
+const PREFIX = String(process.argv[4] || 'Z').trim().toUpperCase();
 const CLASS_NAME = `${PREFIX}CL_AMDP_DBG_HS${Date.now().toString(16).slice(-6).toUpperCase()}`;
 const SAP_USER = envVars.SAP_USER;
 

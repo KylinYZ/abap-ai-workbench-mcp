@@ -9,15 +9,15 @@
  *   4. runUnitCoverage  —— 对自有验证类运行覆盖率（执行行为：运行被测对象的
  *      测试代码；目标限定 Z001 包内本用户历史 campaign 验证类，零修改）
  *
- * 用法：node ./scripts/wave3-analytics-real-dev-smoke.mjs <sap-dev.env路径> [覆盖率目标类名]
+ * 用法：node ./scripts/wave3-analytics-real-dev-smoke.mjs <sap-dev.toml路径> [覆盖率目标类名]
  */
-import { resolve } from 'path';
+import { smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const environmentFile = process.argv[2];
 const coverageTarget = String(process.argv[3] || 'ZVPCL01').trim().toUpperCase();
-if (!environmentFile) throw new Error('必须显式传入 sap-dev.env 路径；本脚本从不猜测凭据或目标配置。');
+if (!environmentFile) throw new Error('必须显式传入 sap-dev.toml 路径；本脚本从不猜测凭据或目标配置。');
 
 function parse(result) {
   const text = (result.content || [])
@@ -40,20 +40,15 @@ async function call(name, args = {}) {
   return client.callTool({ name, arguments: args }, undefined, { timeout: 300_000 });
 }
 
-const childEnvironment = Object.fromEntries(
-  Object.entries(process.env).filter(([, value]) => typeof value === 'string')
-);
-Object.assign(childEnvironment, {
-  SAP_MCP_ENV_FILE: resolve(environmentFile),
+const settings = {
   SAP_MCP_LOG_LEVEL: 'warn',
-});
+};
 
 const client = new Client({ name: 'wave3-analytics-real-dev-smoke', version: '1.0.0' });
 const transport = new StdioClientTransport({
   command: process.execPath,
-  args: ['./dist/index.js'],
+  ...smokeServerLaunch(environmentFile, settings),
   cwd: process.cwd(),
-  env: childEnvironment,
   stderr: 'pipe'
 });
 

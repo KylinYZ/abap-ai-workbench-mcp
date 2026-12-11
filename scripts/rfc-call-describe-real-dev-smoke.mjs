@@ -9,19 +9,17 @@
  *   4. 安全负例：白名单外 FM 被 RF_CALL_NOT_ALLOWED 拒绝（零网络往返）
  *   5. 参数负例：非法 FM 名被 InvalidParams 拒绝
  *
- * 用法：node ./scripts/rfc-call-describe-real-dev-smoke.mjs <sap-dev.env路径>
+ * 用法：node ./scripts/rfc-call-describe-real-dev-smoke.mjs <sap-dev.toml路径>
  */
-import { resolve } from 'path';
-import { readFileSync } from 'fs';
+import { singleSystemSmokeEnvironment, smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const environmentFile = process.argv[2];
-if (!environmentFile) throw new Error('必须显式传入 sap-dev.env 路径。');
+if (!environmentFile) throw new Error('必须显式传入 sap-dev.toml 路径。');
 
-const envText = readFileSync(environmentFile, 'utf8');
-const urlMatch = envText.match(/SAP_URL\s*=\s*(\S+)/);
-if (!urlMatch || !urlMatch[1].includes('10.30.254.48')) {
+const target = singleSystemSmokeEnvironment(environmentFile);
+if (new URL(target.SAP_URL).hostname !== '10.30.254.48') {
   throw new Error(`SMOKE FAILED: 环境文件 ${environmentFile} 未指向专用 DEV，拒绝继续。`);
 }
 
@@ -40,21 +38,16 @@ function assert(condition, message, payload) {
   process.stdout.write(`PASS ${message}\n`);
 }
 
-const childEnvironment = Object.fromEntries(
-  Object.entries(process.env).filter(([, value]) => typeof value === 'string')
-);
-Object.assign(childEnvironment, {
-  SAP_MCP_ENV_FILE: resolve(environmentFile),
+const settings = {
   SAP_MCP_LOG_LEVEL: 'warn',
   RFC_SYSNR: '01'
-});
+};
 
 const client = new Client({ name: 'rfc-call-describe-real-dev-smoke', version: '1.0.0' });
 const transport = new StdioClientTransport({
   command: process.execPath,
-  args: ['./dist/index.js'],
+  ...smokeServerLaunch(environmentFile, settings),
   cwd: process.cwd(),
-  env: childEnvironment,
   stderr: 'inherit'
 });
 

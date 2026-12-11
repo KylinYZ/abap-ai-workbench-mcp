@@ -2,16 +2,16 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { singleSystemSmokeEnvironment } from './single-system-smoke-environment.mjs';
+import { smokeServerLaunch } from './single-system-smoke-environment.mjs';
 import releaseCapabilities from '../dist/config/SapReleaseCapability.js';
 
 const { isRepositoryCreationKindAvailableForBasisRelease } = releaseCapabilities;
 
 const environmentFile = process.argv[2];
 const objectName = String(process.argv[3] || 'ZVPV001').trim().toUpperCase();
-const packageName = (process.argv[4] ?? process.env.SAP_SMOKE_PACKAGE ?? 'Z001').trim().toUpperCase();
-const transportRequest = (process.argv[5] ?? process.env.SAP_SMOKE_TRANSPORT ?? 'S4HK900009').trim().toUpperCase();
-if (!environmentFile) throw new Error('Pass the explicit sap-dev.env path.');
+const packageName = (process.argv[4] ?? 'Z001').trim().toUpperCase();
+const transportRequest = (process.argv[5] ?? 'S4HK900009').trim().toUpperCase();
+if (!environmentFile) throw new Error('Pass the explicit sap-dev.toml path.');
 if (!/^Z[A-Z0-9_]{1,29}$/.test(objectName)) throw new Error('Preview identity must be a bounded Z repository name.');
 if (packageName.length > 30 || !/^(?:\/[A-Z0-9_]+\/)?[A-Z0-9_]+$/.test(packageName)) {
   throw new Error('Preview package must be a transportable SAP package name of at most 30 characters.');
@@ -20,8 +20,7 @@ if (!/^[A-Z][A-Z0-9]{2}K[0-9]{6}$/.test(transportRequest)) {
   throw new Error('Pass a valid CTS request number, such as S4HK900009.');
 }
 const maturityManifest = JSON.parse(readFileSync(resolve(process.cwd(), 'docs/evidence/repository-creation-maturity-evidence.json'), 'utf8'));
-const childEnvironment = {
-  ...singleSystemSmokeEnvironment(environmentFile),
+const settings = {
   SAP_MCP_TOOL_PROFILE: 'development-workbench',
   SAP_MCP_LOG_LEVEL: 'warn'
 };
@@ -29,9 +28,8 @@ const childEnvironment = {
 const client = new Client({ name: 'repository-verified-domain-preview', version: '1.0.0' });
 const transport = new StdioClientTransport({
   command: process.execPath,
-  args: ['./dist/index.js'],
+  ...smokeServerLaunch(environmentFile, settings),
   cwd: process.cwd(),
-  env: childEnvironment,
   stderr: 'pipe'
 });
 
