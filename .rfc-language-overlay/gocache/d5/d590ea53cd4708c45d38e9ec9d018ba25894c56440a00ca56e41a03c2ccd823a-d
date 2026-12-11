@@ -1,7 +1,0 @@
-./classic_xrfc.go
-./recursive_classic_xrfc.go
-./recursive_xrfc.go
-./recursive_xrfc_codec.go
-./classic_xrfc_test.go
-./recursive_classic_xrfc_test.go
-./recursive_xrfc_test.go

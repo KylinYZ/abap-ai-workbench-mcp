@@ -20,6 +20,7 @@ sap-demo.toml
 
 .tsbuildinfo*
 .jest-cache/
+/.rfc-language-overlay/gocache/
 
 # 仅跟踪使用文档和运行、校验、部署脚本需要的资料
 /docs/*
