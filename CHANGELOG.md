@@ -1,7 +1,7 @@
 # Changelog
 
 
-## [Unreleased]
+## [0.14.0] - 2026-12-11
 
 - Require `--config <absolute TOML path>` for single- and multi-system MCP startup. Keep the single-system tool schemas and route multiple targets by alias. Migrate SAP settings and credential references to TOML. See the [configuration migration guide](docs/npm线上版本迁移指南.md).
 - Report successful ADT deletion independently from an unavailable CTS read-back. Retry HTTP 500 once for the CTS read and require independent verification on the original request if it still fails. Explain the exact TADIR prerequisite for same-name BASIS 751 ZIP creation.

@@ -223,7 +223,7 @@ import type { WorkerCall } from './multi/SystemWorkerProtocol.js';
 const systemWorker = Boolean(process.send && process.env.SAP_MCP_WORKER_SYSTEM);
 const BASIS_PROBE_RETRY_DELAY_MS = 5 * 60 * 1000;
 const LEGACY_CREATION_TOOL_NAMES = new Set(['previewAbapObjectCreation', 'applyAbapObjectCreation', 'getAbapObjectCreationStatus']);
-const SERVER_VERSION = '0.13.5';
+const SERVER_VERSION = '0.14.0';
 
 function describeCdsDiscovery(
   discovery: unknown,
