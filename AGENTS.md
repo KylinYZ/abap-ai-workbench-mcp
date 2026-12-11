@@ -6,13 +6,14 @@
 `abap-adt-api` 包；上游来源和许可证见 `third-party/abap-adt-api/`。
 默认 `focused` profile（别名 `developer`）面向开发人员，提供开发工作台能力；`business` 与 `operations` 分别是业务顾问和运维只读入口；`expert` 保留 DEV 专家兼容面。`safe`、`development` 等旧 profile 继续兼容。
 新用户入口与能力分层见 `docs/产品定位.md`；不要把兼容 profile 名称重新写成产品入口。
+
 ## 当前发布与事实基线
 
-- 当前版本 `0.13.0` 提供批量源码读取、精简入口能力扩展和 BASIS 751 兼容修复。历史版本见 `CHANGELOG.md`，现场验收见 `docs/ED1验证手册.md`。
+- 版本号见 `package.json`，发布记录见 `CHANGELOG.md`。
 - 远程仓库（维护主仓库）：[`KylinYZ/abap-ai-workbench-mcp`](https://github.com/KylinYZ/abap-ai-workbench-mcp)，git remote 名 `origin`；原仓库 `KylinYZ/mcp-abap-adt` 已停更仅留档。上游：`mario-andreschak/mcp-abap-abap-adt-api`（git remote 名 `upstream`）——本项目基于其二次开发，本仓库为后续维护与完善版本；MIT 署名保留，upstream 仅用于对照上游，不作为推送目标。GitHub 访问需走本机代理（`git -c http.proxy=http://127.0.0.1:7890 ...`）。
-- 当前源码 profile 目录：`safe=7`、`development=211`、`diagnostic-readonly=149`、`legacy-full=220`、`development-workbench=188`、`business-readonly=18`、`operations-readonly=58`（以 `src/__tests__/ToolCatalogIntegrity.test.ts` 基线为权威；受控导入三件套 2026-10-08、受控释放三件套 2026-10-21 收录进 development/development-workbench）。
-- 仓库对象创建目录固定 31 类：`REAL_DEV_VERIFIED=28`、`CONTROLLED_IMPLEMENTED=1`、`AUTOMATION_VERIFIED=2`；成熟度以 `docs/evidence/repository-creation-maturity-evidence.json` 为准。
-- 自动化基线：203 个 Jest suites、2278 个 tests（2026-10-21，受控释放轮 +19；上轮 202/2259=JSON pretty 开关 + rowNumber 客户端裁剪轮）。VSP 能力对齐：**64/71**（MCP_SUPERSET=13、EQUIVALENT=51、PARTIAL=3、INTENTIONAL_RESTRICTION=4）；2026-10-08（受控导入轮）`install.deploy-zip` 与 `fileio.import-export` 双行 IR→PARTIAL 离线落地：受控导入三件套 `previewRepositoryObjectImport`/`applyRepositoryObjectImport`/`getRepositoryObjectImportStatus`（仅 DEV + development/development-workbench；preview 挂写槽同面）——abapGit ZIP（zipPath/zipBase64，≤8MiB/≤500 对象）→ `$` 本地包批量 CLAS/INTF/PROG（FUGR/DEVC 显式跳过），immutable plan 冻结逐对象存在性/漂移基线 + 原生确认 + 逐对象"建/改→锁→写→语法检查→激活→readback"，首失败即停、写后异常 OUTCOME_UNKNOWN 终结；v2 双包模式（transportable：CLAS/PROG 建壳/PUT 带 corrNr；local-package：仅 PROG 无传输号——两台验证系统的 $ 本地包 OO 激活损坏）；**激活必须用 typed objectReference（带 adtcore:type/parentUri）**——字符串简写 body 缺字段致激活器无法定位非活动版本（双系统实证，受控创建链已同步修复）；INTF（接口池生成）与 CLAS testclasses（类池生成）激活损坏 skip 语义留档；真机 SMOKE **transportable 11/11 PASS**（sap-dev，`npm run test:import-real-dev`，证据 `docs/evidence/repository-import-real-dev-verified.md`）；2026-10-10 analysis.lint 与 rfc.helper-bridge 双双晋级 EQUIVALENT（analyzeLint=本地 @abaplint/core 引擎纯客户端分析；helperCallRfm=桥 rfc 域 allowlist 硬门受控 FM 调用；真机 SMOKE OK，证据 `docs/evidence/lint-helper-rfc-real-dev-verified.md`）；2026-10-07（五）report 三行晋级 EQUIVALENT（所有者放开报表执行方向；runReport/submitReportJob=受控核包装作业链+spool 解码、getReportVariants=VARID/VARIT 只读；真机 SMOKE OK，证据 `docs/evidence/report-real-dev-verified.md`；runReport 输出为列表文本而非 ALV 结构化行——如实声明）；2026-10-07（四）knowledge-queries 与 analysis.history 双双晋级 EQUIVALENT（cluster_read=readClusterTable 集群表通用读取 + impact=getImpactAnalysis 多跳反向影响面，证据 `docs/evidence/cluster-impact-real-dev-verified.md`）；2026-10-07（三）`git.abapgit` 晋级 EQUIVALENT（abapGit 部署补全 220 CLAS/INTF + zabapgit 表 + 真实 ZIP 导出核对，`npm run test:git-bridge-real-dev`，证据 `docs/evidence/git-bridge-real-dev-verified.md`；遗留 13 个 AFF 序列化器 inactive 留档）；`devtools.execute-abap` 已于 2026-10-06 晋级 EQUIVALENT（受控 ABAP 执行链 executeAbap：临时程序包装 + ABAP Unit 单次运行 + EXEC_RESULT 输出捕获 + 三态失败语义，真机 SMOKE OK，证据见 `docs/evidence/execute-abap-real-dev-verified.md`）；2026-10-07（二）git.abapgit 桥链路真机全通（gitTypes 容错收集 + gitExport 诊断透出，剩余唯一阻塞=abapGit 部署缺 233 对象清单已交付 docs/evidence/sap-dev-backups/abapgit-deploy-missing.json，证据见 `docs/evidence/git-bridge-real-dev-verified.md`）；2026-10-07 knowledge-queries 的 fm_test_data payload 内容层收编（S/2 集群解码器 ClusterDataDecoder：V5/V6/LZH/LZC 全语义移植 + Go oracle 19/19 恒等 + 真机实数据解码，证据见 `docs/evidence/fm-test-data-payload-real-dev-verified.md`；V5 嵌套表 0xAD 为与上游一致的已声明边界）；GAP 清零——`transport.merge-move` 定性 INTENTIONAL_RESTRICTION（ADT 无该资源面、背后 FM 非 remote-enabled、VSP 自身须走 CALL FUNCTION 桥且 merge=删非空请求/move=直改 E071·E071K，撞传输红线），`ui5.write` 受控写链离线落地（previewUi5Operation/applyUi5Operation/getUi5OperationStatus，四 kind create_app/upload_file/delete_file/delete_app，对齐 VSP filestore POST/PUT/DELETE 协议）晋级 PARTIAL，2026-10-05 sap-demo 真机取证：filestore 控制器只读面（写方法 405），维持 PARTIAL、需具备写控制器的目标 DEV；`analysis.history` 的 health 子操作离线收编（analyzeHealth，包级 tests/atc/boundaries/staleness 四信号 + 防缺陷 verdict 语义，执行级门控同 runUnitCoverage；2026-10-05 真机逐信号取证 tests/boundaries/staleness 全通、ATC 受客户端 30s 超时留档）。A8 AMDP 原生调试受控工作流四操作已真机验证，`debug.amdp-adt` EQUIVALENT；F1 程序文本池受控写已真机验证。当前进度见 `docs/evidence/ui5-write-controlled-offline.md`、`docs/evidence/health-summary-offline-alignment.md` 与 `docs/evidence/amdp-debugger-workflow-real-dev-verified.md`。
+- 工具集与数量以 `src/config/ToolProfiles.ts` 和 `src/__tests__/ToolCatalogIntegrity.test.ts` 为准。
+- 对象创建能力以 `src/safe/repositoryCreationCapabilities.ts` 和 `docs/evidence/repository-creation-maturity-evidence.json` 为准。
+- 对象创建和导入后激活必须使用带 `adtcore:type` 和 `parentUri` 的 typed objectReference。字符串简写会导致激活器无法定位非活动版本。
 - 真实 SAP smoke 使用显式指定的私有单目标 DEV TOML。适用专用 sap-demo 环境的用例传入该环境的 TOML（sap-dev 上 S4HK900009 已不可用）。
 - 运行时要求：Node.js >=22.14.0（`.nvmrc` 为 22；Node 18/20 已 EOL，自 0.7.0 起不再支持——为 RFC 基座 open-rfc 的支持合同对齐）。
 
@@ -20,9 +21,7 @@
 
 ```powershell
 npm install
-npm test -- --runInBand
-npm run build
-npm run check:repository-creation-coverage
+npm run verify
 git diff --check
 ```
 
@@ -42,8 +41,7 @@ MCP 启动参数统一使用 `--config <TOML绝对路径>`。修改源码、TOML
 - `src/config/`、`src/lib/`：配置、profile、执行门控、限流、缓存和日志。
 - `src/handlers/`：MCP 工具处理器；低层写入不得绕过 profile 边界。
 - `docs/使用指南.md`：中文安装、接入、工具和运维权威指南；`docs/agent-setup-prompt.md` 是发给 agent 的自动安装配置提示词。
-- `docs/evidence/`：真实 DEV 证据、成熟度 manifest 和当前创建矩阵。
-- `PROGRESS.md`、`BLOCKED.md`：精简状态与阻塞索引；历史细节留在证据/CHANGELOG。
+- `docs/evidence/` 仅保留运行、校验和部署脚本读取的清单与矩阵。新增长期文档时同步检查 `.gitignore` 的例外规则。
 - `sap-mcp.toml.example`：连接和运行参数模板。真实 TOML 和凭据保存在仓库外。
 
 ## 安全边界
@@ -58,4 +56,4 @@ MCP 启动参数统一使用 `--config <TOML绝对路径>`。修改源码、TOML
 
 ## 证据与历史
 
-当前创建状态以 `docs/evidence/repository-validation-campaign-matrix.md` 为准；交接入口为 `docs/evidence/repository-creation-productionization-handoff.md`。`PROGRESS.md` 与 `BLOCKED.md` 只保留当前结论和历史 issue 索引，不再复制逐次会话流水账。
+验收记录、计划、反馈和交接材料仅在本地保留。历史文档可从 `v0.14.0` 标签查看。清单里的 `v0.14.0:路径#片段` 是归档引用，使用 `git show v0.14.0:路径` 读取对应文件。安全边界和源码注释中已归档的文档路径也可按此方式查阅。

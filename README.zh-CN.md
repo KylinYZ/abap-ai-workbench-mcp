@@ -19,7 +19,7 @@
 - 默认加载 18 个开发工具。调试使用 `sapDebug`，质量检查、激活及传输通过 `sap` 的 `develop` 按需调用，其他常用分析使用 `sapAdvanced`。[配置差异](docs/使用指南.md#版本与配置差异)
 - 一个入口连接多个 SAP 系统或 Client，在启动参数中使用 `--config` 指向私有 TOML 文件。[多系统配置](docs/使用指南.md#多系统连接)
 
-[旧版本迁移](docs/npm线上版本迁移指南.md) · [ED1 验证](docs/ED1验证手册.md) · [更新记录](CHANGELOG.md)
+[旧版本迁移](docs/npm线上版本迁移指南.md) · [更新记录](CHANGELOG.md)
 
 ## 来源与许可
 

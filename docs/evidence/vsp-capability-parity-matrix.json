@@ -407,7 +407,7 @@
           "QAS",
           "PRD"
         ],
-        "restrictionReason": "getTransaction 已在真实 DEV 端到端验证（2026-09-18 复测晋级，证据 docs/evidence/transaction-read-real-dev-verified.md）：SE38 → 程序 RSABAPPROGRAM + 描述 \"ABAP Editor\"（EN/DE 双语言）真实返回。第十七轮记录的\"TSTCT datapreview 受限\"实为两层假象的叠加：① TSTCT.SPRSL 是 1 位 SAP 内部语言键，2 位 ISO 字面量（'EN'）超出列宽被 datapreview 拒（真机实测 400）——已修复为查询前经 sapInternalLanguageKey 转内部键（EN→E、DE→D、ZH→1），与知识查询同表；② datapreview 按会话查询预算（约 19 次）耗尽型失败（详见 img-activity 证据）。VSP 的 vit/wb TRAN 端点在该 DEV 无映射的差异保持（本实现走 TSTC/TSTCT 自由 SQL）。",
+        "restrictionReason": "getTransaction 已在真实 DEV 端到端验证（2026-09-18 复测晋级，证据 v0.14.0:docs/evidence/transaction-read-real-dev-verified.md）：SE38 → 程序 RSABAPPROGRAM + 描述 \"ABAP Editor\"（EN/DE 双语言）真实返回。第十七轮记录的\"TSTCT datapreview 受限\"实为两层假象的叠加：① TSTCT.SPRSL 是 1 位 SAP 内部语言键，2 位 ISO 字面量（'EN'）超出列宽被 datapreview 拒（真机实测 400）——已修复为查询前经 sapInternalLanguageKey 转内部键（EN→E、DE→D、ZH→1），与知识查询同表；② datapreview 按会话查询预算（约 19 次）耗尽型失败（详见 img-activity 证据）。VSP 的 vit/wb TRAN 端点在该 DEV 无映射的差异保持（本实现走 TSTC/TSTCT 自由 SQL）。",
         "liftCondition": ""
       },
       "priority": "P2",
@@ -449,7 +449,7 @@
           "QAS",
           "PRD"
         ],
-        "restrictionReason": "getMessages 已在真实 DEV 端到端验证（2026-09-17，证据 docs/evidence/message-class-read-real-dev-verified.md）：标准消息类 00 读回 901 条消息（msgno 前导零保留、按号升序、计数一致）；sap-language=EN/DE 语言覆盖均成功；注入样本（引号分号注释符、多级斜杠）在参数层被 InvalidParams 拒绝（零网络往返）。消息文本写入方向（i18n.write）维持缺口。",
+        "restrictionReason": "getMessages 已在真实 DEV 端到端验证（2026-09-17，证据 v0.14.0:docs/evidence/message-class-read-real-dev-verified.md）：标准消息类 00 读回 901 条消息（msgno 前导零保留、按号升序、计数一致）；sap-language=EN/DE 语言覆盖均成功；注入样本（引号分号注释符、多级斜杠）在参数层被 InvalidParams 拒绝（零网络往返）。消息文本写入方向（i18n.write）维持缺口。",
         "liftCondition": ""
       },
       "priority": "P2",
@@ -663,7 +663,7 @@
           "QAS",
           "PRD"
         ],
-        "restrictionReason": "dependency-context-spike 完成并经真实 DEV 端到端验证（2026-09-17，证据 docs/evidence/context-analysis-real-dev-verified.md）：getDependencyContext 对 ZCL_MCP_SM21_ADT_HTTP 发现 3 依赖、3 契约全解析、prologue 130 行、stats 恒等式通过；契约名与 analyzeDependencies 依赖发现清单交叉一致；parseAbapSource 解析 176 条语句并识别 CLASS_DEFINITION；analyzeSourceEffects 给出 LUW=safe 与 local-analysis 边界声明；source 直传通道零 SAP 往返。真机发现并修复 include 相对源 URI 问题（absolutizeSourceUrl，含恶意相对段拒绝单测）。与 VSP 的剩余差异属增值差异：VSP analyze_deps 另带 abaplint parser 层与 SCAN/CROSS 层多层置信度（本项目单 regex 层）；取源为串行（VSP 5 路并发）。",
+        "restrictionReason": "dependency-context-spike 完成并经真实 DEV 端到端验证（2026-09-17，证据 v0.14.0:docs/evidence/context-analysis-real-dev-verified.md）：getDependencyContext 对 ZCL_MCP_SM21_ADT_HTTP 发现 3 依赖、3 契约全解析、prologue 130 行、stats 恒等式通过；契约名与 analyzeDependencies 依赖发现清单交叉一致；parseAbapSource 解析 176 条语句并识别 CLASS_DEFINITION；analyzeSourceEffects 给出 LUW=safe 与 local-analysis 边界声明；source 直传通道零 SAP 往返。真机发现并修复 include 相对源 URI 问题（absolutizeSourceUrl，含恶意相对段拒绝单测）。与 VSP 的剩余差异属增值差异：VSP analyze_deps 另带 abaplint parser 层与 SCAN/CROSS 层多层置信度（本项目单 regex 层）；取源为串行（VSP 5 路并发）。",
         "liftCondition": ""
       },
       "priority": "P1",
@@ -930,7 +930,7 @@
         "systemRoles": [
           "DEV"
         ],
-        "restrictionReason": "executeAbap 受控执行链已真机验证（2026-10-06，docs/evidence/execute-abap-real-dev-verified.md）：VSP workflows_execute.go ExecuteABAP 执行核移植——用户片段包进一次性 ABAP Unit 测试程序（$TMP、无 transport），激活后单次运行，EXEC_RESULT 断言消息携带输出值出测试沙箱，运行后临时程序即删。三态失败语义同 VSP：syntaxError（激活步 200 内消息或异常）、notRun（ABAP Unit 零测试类——\"空\"不是\"通过\"）、PayloadFailure（exception 优先 + 行号回译到用户代码）；清理失败记 cleanupWarnings 不重试（UNKNOWN_OUTCOME 不回放）。片段执行=executeAbap、类执行=既有 runClass 原子入口，双入口覆盖 VSP execute_abap 任务面。门控与 runUnitCoverage 同级（DEV + workbench/legacy-full + OTHER_MUTATION 写槽串行）。",
+        "restrictionReason": "executeAbap 受控执行链已真机验证（2026-10-06，v0.14.0:docs/evidence/execute-abap-real-dev-verified.md）：VSP workflows_execute.go ExecuteABAP 执行核移植——用户片段包进一次性 ABAP Unit 测试程序（$TMP、无 transport），激活后单次运行，EXEC_RESULT 断言消息携带输出值出测试沙箱，运行后临时程序即删。三态失败语义同 VSP：syntaxError（激活步 200 内消息或异常）、notRun（ABAP Unit 零测试类——\"空\"不是\"通过\"）、PayloadFailure（exception 优先 + 行号回译到用户代码）；清理失败记 cleanupWarnings 不重试（UNKNOWN_OUTCOME 不回放）。片段执行=executeAbap、类执行=既有 runClass 原子入口，双入口覆盖 VSP execute_abap 任务面。门控与 runUnitCoverage 同级（DEV + workbench/legacy-full + OTHER_MUTATION 写槽串行）。",
         "liftCondition": "",
         "alternatePaths": [
           {
@@ -1183,7 +1183,7 @@
           "QAS",
           "PRD"
         ],
-        "restrictionReason": "compareSourceObjects 已在真实 DEV 端到端验证（2026-09-17，证据 docs/evidence/compare-source-real-dev-verified.md）：ZVCL_CAMPAIGN 自比 identical（14 行）；ZVCL_CAMPAIGN vs RFITEMAP 检出真实差异（+1408/-10，unified hunk 头、两侧标注正确、行数统计一致）；非法 objectType/缺字段/非法名字均参数层拒绝。与 VSP 的安全差异：不接受任意 URL，两对象源 URL 服务端解析。",
+        "restrictionReason": "compareSourceObjects 已在真实 DEV 端到端验证（2026-09-17，证据 v0.14.0:docs/evidence/compare-source-real-dev-verified.md）：ZVCL_CAMPAIGN 自比 identical（14 行）；ZVCL_CAMPAIGN vs RFITEMAP 检出真实差异（+1408/-10，unified hunk 头、两侧标注正确、行数统计一致）；非法 objectType/缺字段/非法名字均参数层拒绝。与 VSP 的安全差异：不接受任意 URL，两对象源 URL 服务端解析。",
         "liftCondition": ""
       },
       "priority": "P2",
@@ -1390,7 +1390,7 @@
           "QAS",
           "PRD"
         ],
-        "restrictionReason": "callRfm 已在真实 DEV 端到端验证（2026-09-18，证据 docs/evidence/rfc-call-describe-real-dev-verified.md）：受控只读 RFM 调用——allowlist 硬门（默认 7 个 SAP 标准无副作用 RFM：探测/指纹/表读取/接口元数据/FM 检索/权限仿真；白名单外 RF_CALL_NOT_ALLOWED 且拒绝发生在任何网络往返之前，message 携带当前白名单）→ 载荷透传（顶层参数键大小写归一）→ invokeFmCall 超时/取消链。真机：RFC_SYSTEM_INFO 指纹（RFCSI_EXPORT.RFCSYSID=S4H，裸 RFM 透传保真）、describe 输出驱动 RFC_FUNCTION_SEARCH 组参调用闭环、RFC_READ_TABLE 透传读回 ET_DATA 2 行、白名单外/非法名双负例拒绝。与 VSP 的差异：VSP 面向任意 remote-enabled FM；本项目把安全面收窄为只读 allowlist，业务自定义 RFM 经构造注入扩展（按部署分层放开）。RFC_SIMULATE_AUTH_CHECK 结果的语义化呈现为后续轮次。",
+        "restrictionReason": "callRfm 已在真实 DEV 端到端验证（2026-09-18，证据 v0.14.0:docs/evidence/rfc-call-describe-real-dev-verified.md）：受控只读 RFM 调用——allowlist 硬门（默认 7 个 SAP 标准无副作用 RFM：探测/指纹/表读取/接口元数据/FM 检索/权限仿真；白名单外 RF_CALL_NOT_ALLOWED 且拒绝发生在任何网络往返之前，message 携带当前白名单）→ 载荷透传（顶层参数键大小写归一）→ invokeFmCall 超时/取消链。真机：RFC_SYSTEM_INFO 指纹（RFCSI_EXPORT.RFCSYSID=S4H，裸 RFM 透传保真）、describe 输出驱动 RFC_FUNCTION_SEARCH 组参调用闭环、RFC_READ_TABLE 透传读回 ET_DATA 2 行、白名单外/非法名双负例拒绝。与 VSP 的差异：VSP 面向任意 remote-enabled FM；本项目把安全面收窄为只读 allowlist，业务自定义 RFM 经构造注入扩展（按部署分层放开）。RFC_SIMULATE_AUTH_CHECK 结果的语义化呈现为后续轮次。",
         "liftCondition": ""
       },
       "priority": "P0",
@@ -1431,7 +1431,7 @@
           "QAS",
           "PRD"
         ],
-        "restrictionReason": "describeRfm 已在真实 DEV 端到端验证（2026-09-18，证据 docs/evidence/rfc-call-describe-real-dev-verified.md）：FM 接口元数据 → 参数级结构化描述（方向/ABAP 类型码/关联 DDIC 类型/长度/可选性）+ 仅导入与变更参数构造的轻量 inputSchema（callRfm 组参输入面）+ allowlisted 提示。元数据通道复用 TransportAdapter.getFunctionInterface（OpenRfcTransport 委托 open-rfc Client.getFunctionInterface，RFC_METADATA_GET/RFC_GET_FUNCTION_INTERFACE 同源），describe 不执行目标 FM（真机断言 invoke 零调用）。真机：RFC_READ_TABLE 11 参数（含 S/4 增强形态 USE_ET_DATA_4_RETURN/ET_DATA，与元数据实测交叉印证）。与 VSP 的差异：VSP 经 RFC_METADATA_GET 返回完整接口；本实现输出参数级描述+轻量 inputSchema，表/结构行形状以 associatedType 引用（经 DDIC 元数据工具另查），不递归展开。",
+        "restrictionReason": "describeRfm 已在真实 DEV 端到端验证（2026-09-18，证据 v0.14.0:docs/evidence/rfc-call-describe-real-dev-verified.md）：FM 接口元数据 → 参数级结构化描述（方向/ABAP 类型码/关联 DDIC 类型/长度/可选性）+ 仅导入与变更参数构造的轻量 inputSchema（callRfm 组参输入面）+ allowlisted 提示。元数据通道复用 TransportAdapter.getFunctionInterface（OpenRfcTransport 委托 open-rfc Client.getFunctionInterface，RFC_METADATA_GET/RFC_GET_FUNCTION_INTERFACE 同源），describe 不执行目标 FM（真机断言 invoke 零调用）。真机：RFC_READ_TABLE 11 参数（含 S/4 增强形态 USE_ET_DATA_4_RETURN/ET_DATA，与元数据实测交叉印证）。与 VSP 的差异：VSP 经 RFC_METADATA_GET 返回完整接口；本实现输出参数级描述+轻量 inputSchema，表/结构行形状以 associatedType 引用（经 DDIC 元数据工具另查），不递归展开。",
         "liftCondition": ""
       },
       "priority": "P0",
@@ -1474,7 +1474,7 @@
           "QAS",
           "PRD"
         ],
-        "restrictionReason": "probeRfcSystem 已在真实 DEV 端到端验证（2026-09-18，证据 docs/evidence/rfc-probe-real-dev-verified.md）：open-rfc 纯 TS 客户端直连网关（host 10.30.254.48 + sysnr 01，.vsp.json rfc_sysnr 实测值），RFC_PING 连通 + RFC_SYSTEM_INFO 全量指纹（sysid=S4H release=816 host=sapides dbsys=HDB ip=10.30.254.48 kernel=916）。RFC_SIMULATE_AUTH_CHECK 授权模拟探测尚未纳入（notes 标注）。协议层安全链路全量生效：allowlist 只读门控（白名单外 RF_CALL_NOT_ALLOWED）→ invokeFmCall 超时/取消 → OpenRfcTransport（传输故障剔除、ABAP 异常不剔除）。",
+        "restrictionReason": "probeRfcSystem 已在真实 DEV 端到端验证（2026-09-18，证据 v0.14.0:docs/evidence/rfc-probe-real-dev-verified.md）：open-rfc 纯 TS 客户端直连网关（host 10.30.254.48 + sysnr 01，.vsp.json rfc_sysnr 实测值），RFC_PING 连通 + RFC_SYSTEM_INFO 全量指纹（sysid=S4H release=816 host=sapides dbsys=HDB ip=10.30.254.48 kernel=916）。RFC_SIMULATE_AUTH_CHECK 授权模拟探测尚未纳入（notes 标注）。协议层安全链路全量生效：allowlist 只读门控（白名单外 RF_CALL_NOT_ALLOWED）→ invokeFmCall 超时/取消 → OpenRfcTransport（传输故障剔除、ABAP 异常不剔除）。",
         "liftCondition": ""
       },
       "priority": "P1",
@@ -1654,7 +1654,7 @@
         "systemRoles": [
           "DEV"
         ],
-        "restrictionReason": "四操作受控链已真机验证（2026-10-03，docs/evidence/amdp-debugger-workflow-real-dev-verified.md）：AMDP_START（mainId 自 Location 头、HANA_SESSION_ID 证明 ABAP↔HANA 桥接）、AMDP_SYNC_BREAKPOINTS（bpsync.v1+xml FULL）、AMDP_AWAIT_STOP（SAP 断点裁决 VALID 通路 + 空队列长挂楔住语义收敛）、AMDP_TERMINATE；mainId 由工作流内部登记不接受调用方句柄。第二波（2026-10-04）新增 AMDP_STEP/AMDP_READ_VARIABLE（自动化验证；真机执行依赖断点命中，命中路径实验未打通——过程执行与判定通路真实工作但 ON_BREAK 未递交，环境相关怀疑方向见证据文档，实验 harness 已留档可复验）。表变量数据预览 VSP 自证未打通，不在范围。",
+        "restrictionReason": "四操作受控链已真机验证（2026-10-03，v0.14.0:docs/evidence/amdp-debugger-workflow-real-dev-verified.md）：AMDP_START（mainId 自 Location 头、HANA_SESSION_ID 证明 ABAP↔HANA 桥接）、AMDP_SYNC_BREAKPOINTS（bpsync.v1+xml FULL）、AMDP_AWAIT_STOP（SAP 断点裁决 VALID 通路 + 空队列长挂楔住语义收敛）、AMDP_TERMINATE；mainId 由工作流内部登记不接受调用方句柄。第二波（2026-10-04）新增 AMDP_STEP/AMDP_READ_VARIABLE（自动化验证；真机执行依赖断点命中，命中路径实验未打通——过程执行与判定通路真实工作但 ON_BREAK 未递交，环境相关怀疑方向见证据文档，实验 harness 已留档可复验）。表变量数据预览 VSP 自证未打通，不在范围。",
         "liftCondition": ""
       },
       "priority": "P1",
@@ -1719,7 +1719,7 @@
         "systemRoles": [
           "DEV"
         ],
-        "restrictionReason": "runReport 已真机验证（2026-10-07，docs/evidence/report-real-dev-verified.md，sap-dev）：受控执行核包装 JOB_OPEN → SUBMIT (report) VIA JOB（变体/RSPARAMS）→ JOB_CLOSE → 轮询 TBTCO → TBTCP.LISTIDENT 定位 spool → readSpoolContent 解码 LIST 文本（内置 TemSe 解码器）。**与 VSP 的语义差异如实声明**：输出为列表文本（spool LIST 渲染）而非 VSP 的 ALV 结构化行——ZADT_VSP 桥 report 域的同步 SUBMIT（内嵌服务 ALV 捕获）在 APC 会话内静默终止（真机取证：无 dump、无错误应答、连接即断；VSP Go 客户端\"作业化演进\"注释为此问题的解法痕迹），故本项目采用纯 ADT 作业链：零 helper 依赖、任意 DEV 系统可用。riskLevel 语义：系统 ABAP Unit 风险上限=HARMLESS（sap-dev/sap-demo 实测无法突破），包装器只做作业调度、报表执行在后台作业进程，执行风险由工具面披露。门控：OTHER_MUTATION 执行类，DEV + workbench/legacy-full + 写槽串行。",
+        "restrictionReason": "runReport 已真机验证（2026-10-07，v0.14.0:docs/evidence/report-real-dev-verified.md，sap-dev）：受控执行核包装 JOB_OPEN → SUBMIT (report) VIA JOB（变体/RSPARAMS）→ JOB_CLOSE → 轮询 TBTCO → TBTCP.LISTIDENT 定位 spool → readSpoolContent 解码 LIST 文本（内置 TemSe 解码器）。**与 VSP 的语义差异如实声明**：输出为列表文本（spool LIST 渲染）而非 VSP 的 ALV 结构化行——ZADT_VSP 桥 report 域的同步 SUBMIT（内嵌服务 ALV 捕获）在 APC 会话内静默终止（真机取证：无 dump、无错误应答、连接即断；VSP Go 客户端\"作业化演进\"注释为此问题的解法痕迹），故本项目采用纯 ADT 作业链：零 helper 依赖、任意 DEV 系统可用。riskLevel 语义：系统 ABAP Unit 风险上限=HARMLESS（sap-dev/sap-demo 实测无法突破），包装器只做作业调度、报表执行在后台作业进程，执行风险由工具面披露。门控：OTHER_MUTATION 执行类，DEV + workbench/legacy-full + 写槽串行。",
         "liftCondition": ""
       },
       "priority": "P1",
@@ -1759,7 +1759,7 @@
         "systemRoles": [
           "DEV"
         ],
-        "restrictionReason": "submitReportJob 已真机验证（2026-10-07，docs/evidence/report-real-dev-verified.md，sap-dev）：受控执行核包装——JOB_OPEN → SUBMIT (report) VIA JOB（变体/RSPARAMS）→ JOB_CLOSE 立即调度，EXEC_RESULT 携带 jobname/jobcount；作业在 SAP 后台工作进程异步执行，调用方经既有 listJobs 轮询、listSpoolRequests/readSpoolContent 读取输出（真机闭环：作业 F + spool 内容断言）。报表不存在 fail-fast（TRDIR 预检，不留 aborted 作业）；作业名服务端生成（调用方无自由命名面）；参数值引号翻倍+控制字符剥离+132 位上限+参数名 RSPARAMS 8 位界。完成作业残留于 TBTCO（VSP 同款，属主 SM37 可清）。门控：DEV + workbench/legacy-full + 写槽串行。",
+        "restrictionReason": "submitReportJob 已真机验证（2026-10-07，v0.14.0:docs/evidence/report-real-dev-verified.md，sap-dev）：受控执行核包装——JOB_OPEN → SUBMIT (report) VIA JOB（变体/RSPARAMS）→ JOB_CLOSE 立即调度，EXEC_RESULT 携带 jobname/jobcount；作业在 SAP 后台工作进程异步执行，调用方经既有 listJobs 轮询、listSpoolRequests/readSpoolContent 读取输出（真机闭环：作业 F + spool 内容断言）。报表不存在 fail-fast（TRDIR 预检，不留 aborted 作业）；作业名服务端生成（调用方无自由命名面）；参数值引号翻倍+控制字符剥离+132 位上限+参数名 RSPARAMS 8 位界。完成作业残留于 TBTCO（VSP 同款，属主 SM37 可清）。门控：DEV + workbench/legacy-full + 写槽串行。",
         "liftCondition": ""
       },
       "priority": "P1",
@@ -1802,7 +1802,7 @@
           "QAS",
           "PRD"
         ],
-        "restrictionReason": "getReportVariants 已真机验证（2026-10-07，docs/evidence/report-real-dev-verified.md，sap-dev）：纯 ADT 只读 SQL——VARID 目录（protected 标记）+ VARIT 文本（LANGU 列，英文优先合并）；空清单为有效回答。比 VSP 桥版（仅 name+protected）多返回文本，且零 helper、全只读面可见（含 QAS/PRD 组合面）。真机正例经后台作业独立 LUW 自插 VARID/VARIT（executeAbap 单测上下文回滚 DB 写——造变体必须走作业链），读回+清场闭环。",
+        "restrictionReason": "getReportVariants 已真机验证（2026-10-07，v0.14.0:docs/evidence/report-real-dev-verified.md，sap-dev）：纯 ADT 只读 SQL——VARID 目录（protected 标记）+ VARIT 文本（LANGU 列，英文优先合并）；空清单为有效回答。比 VSP 桥版（仅 name+protected）多返回文本，且零 helper、全只读面可见（含 QAS/PRD 组合面）。真机正例经后台作业独立 LUW 自插 VARID/VARIT（executeAbap 单测上下文回滚 DB 写——造变体必须走作业链），读回+清场闭环。",
         "liftCondition": ""
       },
       "priority": "P1",
@@ -1841,7 +1841,7 @@
         "systemRoles": [
           "DEV"
         ],
-        "restrictionReason": "MCP_SUPERSET 依据：DDIC 数据元素标签受控链（SET_DATA_ELEMENT_PROPERTIES）+ focused/developer 入口的程序文本池原子写（F1 最小方案）+ 受控程序文本池写入链（F1 完整方案，2026-09-30 真机验证，docs/evidence/textpool-controlled-real-dev-verified.md，npm run test:textpool-controlled-real-dev）：previewTextPoolChange/applyTextPoolChange/getTextPoolChangeStatus 三件套（immutable plan + 原生确认 + server 会话锁单次执行 + readback + UNKNOWN_OUTCOME 终止 + 同值短路），协议沿用 text/plain 真机口径（415 取证），@MaxLength 协议不变；整池替换语义与 SE32 保存行为一致。ZTABDATA_TOOL 17 条选择文本实战写入留所有者确认后执行。",
+        "restrictionReason": "MCP_SUPERSET 依据：DDIC 数据元素标签受控链（SET_DATA_ELEMENT_PROPERTIES）+ focused/developer 入口的程序文本池原子写（F1 最小方案）+ 受控程序文本池写入链（F1 完整方案，2026-09-30 真机验证，v0.14.0:docs/evidence/textpool-controlled-real-dev-verified.md，npm run test:textpool-controlled-real-dev）：previewTextPoolChange/applyTextPoolChange/getTextPoolChangeStatus 三件套（immutable plan + 原生确认 + server 会话锁单次执行 + readback + UNKNOWN_OUTCOME 终止 + 同值短路），协议沿用 text/plain 真机口径（415 取证），@MaxLength 协议不变；整池替换语义与 SE32 保存行为一致。ZTABDATA_TOOL 17 条选择文本实战写入留所有者确认后执行。",
         "liftCondition": ""
       },
       "priority": "P2",
@@ -2027,7 +2027,7 @@
           "QAS",
           "PRD"
         ],
-        "restrictionReason": "五子操作全部收编并真机验证（docs/evidence/cluster-impact-real-dev-verified.md）：documentation/img_search/img_activity（2026-09-17/18，getAbapDocumentation/searchImgActivities/getImgActivity）、img_activity 详情（2026-09-18，路径递归不用 JOIN 的 datapreview 兼容口径）、fm_test_data 目录层+payload 内容层（2026-09-25/10-07，getFmTestDataSets includePayload——S/2 集群解码器全语义）、**cluster_read（2026-10-07，readClusterTable）**：任意 INDX 型集群表通用读取——DD03L 动态结构发现（SRTF2/CLUSTR/CLUSTD 校验 + KEYFLAG 键列提取，client 列排除）+ 键列/续块列 SELECT（ORDER BY 键,SRTF2）+ 按键分组 joinFragments + S/2 解码（V5/V6/LZH/LZC 全语义）；截断丢弃最后一个可能不完整集群（VSP 同款）如实上报；解码失败按键记 notes 不冒充完整。真机（sap-demo，只读）：EUFUNC C162_SPEC_GET_BY_ID 读回 2 续块→2 集群全解码（V5/1100）、透明表结构校验拒绝、注入 where 拒绝。门控：只读，focused/workbench/legacy-full/development/diagnostic/operations。",
+        "restrictionReason": "五子操作全部收编并真机验证（v0.14.0:docs/evidence/cluster-impact-real-dev-verified.md）：documentation/img_search/img_activity（2026-09-17/18，getAbapDocumentation/searchImgActivities/getImgActivity）、img_activity 详情（2026-09-18，路径递归不用 JOIN 的 datapreview 兼容口径）、fm_test_data 目录层+payload 内容层（2026-09-25/10-07，getFmTestDataSets includePayload——S/2 集群解码器全语义）、**cluster_read（2026-10-07，readClusterTable）**：任意 INDX 型集群表通用读取——DD03L 动态结构发现（SRTF2/CLUSTR/CLUSTD 校验 + KEYFLAG 键列提取，client 列排除）+ 键列/续块列 SELECT（ORDER BY 键,SRTF2）+ 按键分组 joinFragments + S/2 解码（V5/V6/LZH/LZC 全语义）；截断丢弃最后一个可能不完整集群（VSP 同款）如实上报；解码失败按键记 notes 不冒充完整。真机（sap-demo，只读）：EUFUNC C162_SPEC_GET_BY_ID 读回 2 续块→2 集群全解码（V5/1100）、透明表结构校验拒绝、注入 where 拒绝。门控：只读，focused/workbench/legacy-full/development/diagnostic/operations。",
         "liftCondition": ""
       },
       "priority": "P2",
@@ -2198,7 +2198,7 @@
           "QAS",
           "PRD"
         ],
-        "restrictionReason": "checkPackageBoundaries 已在真实 DEV 端到端验证（2026-09-17，证据 docs/evidence/boundary-check-real-dev-verified.md）：Z001 包枚举 15 个源码对象、串行读源提取 3 条依赖、TADIR 反查全部裁定 STANDARD（该包无跨包 Z 依赖），六类计数之和与依赖总数一致，crossedPackages/violatingObjects/notes 结构完整；白名单与 VIOLATION 裁定分支由单测覆盖（真机数据干净未触发正向违规）。已知边界：动态调用检测（VSP DYNAMIC 裁定）未实现，dynamic 恒 0 并在 notes 标注。",
+        "restrictionReason": "checkPackageBoundaries 已在真实 DEV 端到端验证（2026-09-17，证据 v0.14.0:docs/evidence/boundary-check-real-dev-verified.md）：Z001 包枚举 15 个源码对象、串行读源提取 3 条依赖、TADIR 反查全部裁定 STANDARD（该包无跨包 Z 依赖），六类计数之和与依赖总数一致，crossedPackages/violatingObjects/notes 结构完整；白名单与 VIOLATION 裁定分支由单测覆盖（真机数据干净未触发正向违规）。已知边界：动态调用检测（VSP DYNAMIC 裁定）未实现，dynamic 恒 0 并在 notes 标注。",
         "liftCondition": ""
       },
       "priority": "P2",
@@ -2287,7 +2287,7 @@
         "systemRoles": [
           "DEV"
         ],
-        "restrictionReason": "十个子操作全部收编并真机验证。本轮 **impact 收编（2026-10-07，docs/evidence/cluster-impact-real-dev-verified.md）**：getImpactAnalysis——VSP handleImpact/fetchReverseDeps 骨干移植：目标对象逐层 WBCROSSGT 反向引用采集（NAME LIKE 目标%、每层 300 行、归一化 normalizeLoadName + includeBelongsToName 归属过滤），BFS frontier maxDepth 3 默认/5 上限，查询预算 12 次控界（datapreview 会话预算防线），输出直接调用方/各深度影响集/逐边证据（原始 INCLUDE 池名）；动态调用不解析（VSP 同款 DYNAMIC_CALL 语义，notes 声明）。真机（sap-demo，只读）：ZCL_ABAPGIT_AUTH 影响面 1 对象（ZABAPGIT_FORMS→ZCL_ABAPGIT_AUTH，与部署轮实证引用吻合）、非法 objectType 拒绝。历史子操作：cr_history/co_change（2026-09-18）、loads（2026-09-24 getLoadGraph + buildLoadDependencyGraph 多跳）、tr_boundaries（2026-09-25 getTransportScope 双源组合链）、where_used_config（2026-09-28）、usage_examples（2026-09-29）、health（2026-10-04/05 analyzeHealth 四信号）、impact（本轮）。graph_stats 语义由 analyzeDependencyGraph stats 与 getImpactAnalysis 的 levels/totalAffected 覆盖（快照口径，非全系统常驻图——VSP 同为按请求采集）。遗留如实声明：E070A CR 分组（服务器未配置该属性）；动态调用解析（VSP 同为 DYNAMIC_CALL 不扩展）。 行声明口径（2026-10-07 守卫对齐）：taskPath 含执行类 analyzeHealth——行 profiles 收窄到 development-workbench/legacy-full、systemRoles 收窄到 DEV；只读子操作（cr_history/co_change/loads/where_used_config/usage_examples/impact）实际可见面更宽（development/diagnostic-readonly/operations-readonly 组合面亦收录），此处的行级声明取最严工具口径。",
+        "restrictionReason": "十个子操作全部收编并真机验证。本轮 **impact 收编（2026-10-07，v0.14.0:docs/evidence/cluster-impact-real-dev-verified.md）**：getImpactAnalysis——VSP handleImpact/fetchReverseDeps 骨干移植：目标对象逐层 WBCROSSGT 反向引用采集（NAME LIKE 目标%、每层 300 行、归一化 normalizeLoadName + includeBelongsToName 归属过滤），BFS frontier maxDepth 3 默认/5 上限，查询预算 12 次控界（datapreview 会话预算防线），输出直接调用方/各深度影响集/逐边证据（原始 INCLUDE 池名）；动态调用不解析（VSP 同款 DYNAMIC_CALL 语义，notes 声明）。真机（sap-demo，只读）：ZCL_ABAPGIT_AUTH 影响面 1 对象（ZABAPGIT_FORMS→ZCL_ABAPGIT_AUTH，与部署轮实证引用吻合）、非法 objectType 拒绝。历史子操作：cr_history/co_change（2026-09-18）、loads（2026-09-24 getLoadGraph + buildLoadDependencyGraph 多跳）、tr_boundaries（2026-09-25 getTransportScope 双源组合链）、where_used_config（2026-09-28）、usage_examples（2026-09-29）、health（2026-10-04/05 analyzeHealth 四信号）、impact（本轮）。graph_stats 语义由 analyzeDependencyGraph stats 与 getImpactAnalysis 的 levels/totalAffected 覆盖（快照口径，非全系统常驻图——VSP 同为按请求采集）。遗留如实声明：E070A CR 分组（服务器未配置该属性）；动态调用解析（VSP 同为 DYNAMIC_CALL 不扩展）。 行声明口径（2026-10-07 守卫对齐）：taskPath 含执行类 analyzeHealth——行 profiles 收窄到 development-workbench/legacy-full、systemRoles 收窄到 DEV；只读子操作（cr_history/co_change/loads/where_used_config/usage_examples/impact）实际可见面更宽（development/diagnostic-readonly/operations-readonly 组合面亦收录），此处的行级声明取最严工具口径。",
         "liftCondition": ""
       },
       "priority": "P2",
@@ -2326,7 +2326,7 @@
         "systemRoles": [
           "DEV"
         ],
-        "restrictionReason": "gitTypes/gitExport 两工具真机全链 SMOKE OK（2026-10-07，docs/evidence/git-bridge-real-dev-verified.md，sap-dev）：RFC6455 桥（握手/welcome/git 域路由）+ get_types 逐类型容错收集（部署补全后 158 类型支持、skipped=0、CLAS/INTF 全在列）+ export 真实 ZIP 导出（$ZADT_VSP 13 对象 → 23 文件 38KB、errors=0、ZIP 解包核对 9 个 .clas.abap 含可读 ABAP 类定义、testzip 无损）。本轮完成：① 客户端 data JSON 字符串契约修复（首版当对象解析致成功但全空）与 skipped/errors 字段透出、VALIDATION_FAILED→InvalidParams；② SAP 侧 ZCL_VSP_GIT_SERVICE 三改（get_types 复刻 supported_list 循环逐类型 TRY——上游不接 CX_ROOT 单类型异常拖死全清单、serialize_objects CATCH 扩 cx_root 且错误逐对象透出，经 ADTClient 直连锁改激活，原源码备份 docs/evidence/sap-dev-backups/）；③ **abapGit 部署补全**：定位实装 360/593（缺 233 含 182 序列化器），本项目部署引擎（scripts/deploy-abapgit-missing.mjs：create+lock+PUT+unlock 批量 + 激活收敛循环 preauditRequested=true）补齐 220 个 CLAS/INTF + 建 zabapgit 表（TADIR 孤儿条目实体缺失，createObject(TABL/DT)+DDLS 表源+checkrun 迭代激活）；遗留如实记录：13 个 AFF 序列化器 inactive（locals_def include 创建被该 ADT 版本拒——wrong input data，AFF 类型对象导出受此影响，$ZADT_VSP 等常规包不受影响）；W3MI×7/FUGR/TRAN/DEVC 非 ABAP 面对象未部署（图标/函数组/事务码，序列化链不依赖）。门控：DEV + development-workbench/legacy-full（helper 只在 DEV）。",
+        "restrictionReason": "gitTypes/gitExport 两工具真机全链 SMOKE OK（2026-10-07，v0.14.0:docs/evidence/git-bridge-real-dev-verified.md，sap-dev）：RFC6455 桥（握手/welcome/git 域路由）+ get_types 逐类型容错收集（部署补全后 158 类型支持、skipped=0、CLAS/INTF 全在列）+ export 真实 ZIP 导出（$ZADT_VSP 13 对象 → 23 文件 38KB、errors=0、ZIP 解包核对 9 个 .clas.abap 含可读 ABAP 类定义、testzip 无损）。本轮完成：① 客户端 data JSON 字符串契约修复（首版当对象解析致成功但全空）与 skipped/errors 字段透出、VALIDATION_FAILED→InvalidParams；② SAP 侧 ZCL_VSP_GIT_SERVICE 三改（get_types 复刻 supported_list 循环逐类型 TRY——上游不接 CX_ROOT 单类型异常拖死全清单、serialize_objects CATCH 扩 cx_root 且错误逐对象透出，经 ADTClient 直连锁改激活，原源码备份 v0.14.0:docs/evidence/sap-dev-backups/）；③ **abapGit 部署补全**：定位实装 360/593（缺 233 含 182 序列化器），本项目部署引擎（scripts/deploy-abapgit-missing.mjs：create+lock+PUT+unlock 批量 + 激活收敛循环 preauditRequested=true）补齐 220 个 CLAS/INTF + 建 zabapgit 表（TADIR 孤儿条目实体缺失，createObject(TABL/DT)+DDLS 表源+checkrun 迭代激活）；遗留如实记录：13 个 AFF 序列化器 inactive（locals_def include 创建被该 ADT 版本拒——wrong input data，AFF 类型对象导出受此影响，$ZADT_VSP 等常规包不受影响）；W3MI×7/FUGR/TRAN/DEVC 非 ABAP 面对象未部署（图标/函数组/事务码，序列化链不依赖）。门控：DEV + development-workbench/legacy-full（helper 只在 DEV）。",
         "liftCondition": ""
       },
       "priority": "P1",
@@ -2424,7 +2424,7 @@
         "systemRoles": [
           "DEV"
         ],
-        "restrictionReason": "受控导入工作流已落地并真机验证 PROG 方向（sap-demo 10/10 PASS，证据 docs/evidence/repository-import-real-dev-verified.md）；INTF/CLAS 方向被 sap-demo 环境级激活故障阻塞（任何新建 OO 对象激活报 A class already exists，与建壳路径/目标包/preaudit/transport 无关的四因素对照矩阵留档，同期 executeAbap PROG 正常、受控创建链同形态 09-30 曾全绿）；FUGR 与传输号路径不在 v1 范围。",
+        "restrictionReason": "受控导入工作流已落地并真机验证 PROG 方向（sap-demo 10/10 PASS，证据 v0.14.0:docs/evidence/repository-import-real-dev-verified.md）；INTF/CLAS 方向被 sap-demo 环境级激活故障阻塞（任何新建 OO 对象激活报 A class already exists，与建壳路径/目标包/preaudit/transport 无关的四因素对照矩阵留档，同期 executeAbap PROG 正常、受控创建链同形态 09-30 曾全绿）；FUGR 与传输号路径不在 v1 范围。",
         "liftCondition": "环境恢复后补验 INTF/CLAS 方向（SMOKE 恢复三对象形态全绿）即晋级 EQUIVALENT；FUGR 如有需求按对象粒度另立任务。"
       },
       "priority": "P2",
@@ -2467,7 +2467,7 @@
           "QAS",
           "PRD"
         ],
-        "restrictionReason": "checkInstallPrerequisites 已在真实 DEV 端到端验证（2026-09-17，证据 docs/evidence/install-diagnostics-real-dev-verified.md）：ZADT_VSP helper TADIR 探测 installed=false（该系统从未安装 helper，探测含瞬时 500 重试）；abapGit ADT 服务（/sap/bc/adt/abapgit/repos，v2 Accept）分类 not_installed（资源不存在语义识别）；本地 Node v22 运行时报告；notes 明确不做任何安装动作。本地进程与 ADT 特性诊断由 healthcheck/featureDetails 继续覆盖。",
+        "restrictionReason": "checkInstallPrerequisites 已在真实 DEV 端到端验证（2026-09-17，证据 v0.14.0:docs/evidence/install-diagnostics-real-dev-verified.md）：ZADT_VSP helper TADIR 探测 installed=false（该系统从未安装 helper，探测含瞬时 500 重试）；abapGit ADT 服务（/sap/bc/adt/abapgit/repos，v2 Accept）分类 not_installed（资源不存在语义识别）；本地 Node v22 运行时报告；notes 明确不做任何安装动作。本地进程与 ADT 特性诊断由 healthcheck/featureDetails 继续覆盖。",
         "liftCondition": "helper 前置检查任务（只读 discovery）完成后晋级。"
       },
       "priority": "P2",
@@ -2588,7 +2588,7 @@
           "QAS",
           "PRD"
         ],
-        "restrictionReason": "ui5-readonly 三工具已在真实 DEV 端到端验证（2026-09-17，证据 docs/evidence/ui5-readonly-real-dev-verified.md）：ui5ListApps 解析 filestore Atom feed 3105 条、返回 200 应用（含命名空间 /SAM4U/DASHBRD 形态）；客户端 Z* 通配符过滤正确；ui5GetApp 对 /SAM4U/DASHBRD 返回 17 条文件树（file/folder、路径相对应用根）；ui5GetFileContent 真实读回 .Ui5RepositoryBinaryFiles（92 bytes）；路径穿越输入在参数层被 InvalidParams 拒绝（零网络往返）。应用名单级命名空间白名单 + 文件路径穿越拒绝，URL 由名称拼接整体转义。已知行为：系统忽略 name 查询参数（VSP 同受影响），query 另做客户端通配符过滤（行为增强）。ui5.write 方向维持缺口。",
+        "restrictionReason": "ui5-readonly 三工具已在真实 DEV 端到端验证（2026-09-17，证据 v0.14.0:docs/evidence/ui5-readonly-real-dev-verified.md）：ui5ListApps 解析 filestore Atom feed 3105 条、返回 200 应用（含命名空间 /SAM4U/DASHBRD 形态）；客户端 Z* 通配符过滤正确；ui5GetApp 对 /SAM4U/DASHBRD 返回 17 条文件树（file/folder、路径相对应用根）；ui5GetFileContent 真实读回 .Ui5RepositoryBinaryFiles（92 bytes）；路径穿越输入在参数层被 InvalidParams 拒绝（零网络往返）。应用名单级命名空间白名单 + 文件路径穿越拒绝，URL 由名称拼接整体转义。已知行为：系统忽略 name 查询参数（VSP 同受影响），query 另做客户端通配符过滤（行为增强）。ui5.write 方向维持缺口。",
         "liftCondition": ""
       },
       "priority": "P2",
@@ -2674,7 +2674,7 @@
           "QAS",
           "PRD"
         ],
-        "restrictionReason": "i18n-language-read 四工具已在真实 DEV 端到端验证（2026-09-17，证据 docs/evidence/i18n-language-read-real-dev-verified.md）：getDataElementLabels 对标准元素 LANGU 读回四段标签（EN/DE，含主语言回退行为标注）；getTextPoolInLanguage 对 RFITEMAP 解析 106 条文本池条目（symbols/selections/headings，missing=[]）；getObjectContentInLanguage 读回 1412 行内容；compareObjectLanguages 双语行级对比结构完整（differing 与 entries 一致）；getMessages 的 sap-language 覆盖亦已验证（read.message-class-texts 轮）。注入负例参数层拒绝。消息文本写入方向（i18n.write）维持缺口。",
+        "restrictionReason": "i18n-language-read 四工具已在真实 DEV 端到端验证（2026-09-17，证据 v0.14.0:docs/evidence/i18n-language-read-real-dev-verified.md）：getDataElementLabels 对标准元素 LANGU 读回四段标签（EN/DE，含主语言回退行为标注）；getTextPoolInLanguage 对 RFITEMAP 解析 106 条文本池条目（symbols/selections/headings，missing=[]）；getObjectContentInLanguage 读回 1412 行内容；compareObjectLanguages 双语行级对比结构完整（differing 与 entries 一致）；getMessages 的 sap-language 覆盖亦已验证（read.message-class-texts 轮）。注入负例参数层拒绝。消息文本写入方向（i18n.write）维持缺口。",
         "liftCondition": ""
       },
       "priority": "P2",
@@ -2713,7 +2713,7 @@
         "systemRoles": [
           "DEV"
         ],
-        "restrictionReason": "write_labels（数据元素四段标签）由受控 DDIC 工作流覆盖；write_message_texts 受控链（previewMessageTextChange/applyMessageTextChange/getMessageTextChangeStatus，MessageClassApi + MessageTextWorkflow）已在真实 DEV 端到端验证（2026-09-24，docs/evidence/message-text-write-real-dev-verified.md）：受控创建 → plan 冻结 → 对象 LOCK → PUT（application/* + query 对象锁句柄）→ readback → 同值短路 → 受控清理零残留。比 VSP WriteMessageClassTexts 多 immutable plan、原生确认、readback 核验与 UNKNOWN_OUTCOME 终止语义。真机协议实证：消息级 LOCK_MSG 与对象锁双向 EU510 互斥；PUT 的 Content-Type 必须为 application/*（mc 专用媒体类型会被服务端静默忽略）；GET Accept 须为裸媒体类型。",
+        "restrictionReason": "write_labels（数据元素四段标签）由受控 DDIC 工作流覆盖；write_message_texts 受控链（previewMessageTextChange/applyMessageTextChange/getMessageTextChangeStatus，MessageClassApi + MessageTextWorkflow）已在真实 DEV 端到端验证（2026-09-24，v0.14.0:docs/evidence/message-text-write-real-dev-verified.md）：受控创建 → plan 冻结 → 对象 LOCK → PUT（application/* + query 对象锁句柄）→ readback → 同值短路 → 受控清理零残留。比 VSP WriteMessageClassTexts 多 immutable plan、原生确认、readback 核验与 UNKNOWN_OUTCOME 终止语义。真机协议实证：消息级 LOCK_MSG 与对象锁双向 EU510 互斥；PUT 的 Content-Type 必须为 application/*（mc 专用媒体类型会被服务端静默忽略）；GET Accept 须为裸媒体类型。",
         "liftCondition": "把消息文本写入扩展为通用仓库文本变更任务（复用同一 immutable plan 模板）后进一步收敛。"
       },
       "priority": "P2",
@@ -2798,7 +2798,7 @@
           "QAS",
           "PRD"
         ],
-        "restrictionReason": "getRevisionSource 已在真实 DEV 端到端验证（2026-09-17，证据 docs/evidence/revision-source-real-dev-verified.md）：发现模式返回版本清单（ZVCL_CAMPAIGN 版本标签为传输号 S4HK900009）；index=1 与标签（大小写不敏感）双路径读到同一版本源码（14 行，内容一致）；未知标签/非法名字/非法 objectType 均参数层拒绝。与 VSP 的安全差异：不接受调用方 version_uri，版本与源 URI 全部服务端解析；operations-readonly 已收录 getRevisionSource（与 revisions 清单同级运维诊断）。",
+        "restrictionReason": "getRevisionSource 已在真实 DEV 端到端验证（2026-09-17，证据 v0.14.0:docs/evidence/revision-source-real-dev-verified.md）：发现模式返回版本清单（ZVCL_CAMPAIGN 版本标签为传输号 S4HK900009）；index=1 与标签（大小写不敏感）双路径读到同一版本源码（14 行，内容一致）；未知标签/非法名字/非法 objectType 均参数层拒绝。与 VSP 的安全差异：不接受调用方 version_uri，版本与源 URI 全部服务端解析；operations-readonly 已收录 getRevisionSource（与 revisions 清单同级运维诊断）。",
         "liftCondition": ""
       },
       "priority": "P2",
@@ -2843,7 +2843,7 @@
           "QAS",
           "PRD"
         ],
-        "restrictionReason": "compareRevisions 已在真实 DEV 端到端验证（2026-09-17，证据 docs/evidence/revision-compare-real-dev-verified.md）：ZVCL_CAMPAIGN 版本 S4HK900009 vs current 检出真实差异（+1/-1，hunk @@ -10,5 +10,5 @@——对象激活后被修改）；相同版本对比 identical=true 无 diff 体；标签大小写不敏感与序号双选择器路径一致；未知版本/缺 version1 参数层拒绝。与 VSP 的安全差异：不接受 version_uri 直传，版本与源 URI 服务端解析；version2 缺省 current 与 VSP 一致。",
+        "restrictionReason": "compareRevisions 已在真实 DEV 端到端验证（2026-09-17，证据 v0.14.0:docs/evidence/revision-compare-real-dev-verified.md）：ZVCL_CAMPAIGN 版本 S4HK900009 vs current 检出真实差异（+1/-1，hunk @@ -10,5 +10,5 @@——对象激活后被修改）；相同版本对比 identical=true 无 diff 体；标签大小写不敏感与序号双选择器路径一致；未知版本/缺 version1 参数层拒绝。与 VSP 的安全差异：不接受 version_uri 直传，版本与源 URI 服务端解析；version2 缺省 current 与 VSP 一致。",
         "liftCondition": ""
       },
       "priority": "P2",
@@ -3016,7 +3016,7 @@
           "QAS",
           "PRD"
         ],
-        "restrictionReason": "readRfcTable 已在真实 DEV 端到端验证（2026-09-18，证据 docs/evidence/read-table-real-dev-verified.md）：open-rfc 直链调用 RFC_READ_TABLE——T001 全量 10 行、WHERE 过滤（该 client 无 BUKRS=1000，0 行属正确行为）、列投影（BUKRS/BUTXT）、注入负例参数层拒绝。三项真机缺陷已修复并有单测：① open-rfc 递归序列化器决策门（OpenRfcTransport 缺省注入 classic-xRFC 观测策略，options 可覆盖）；② DELIMITER 为 CHAR1，双字符分隔串被拒，改回 VSP 同款单字符 |；③ WHERE 引号按原样透传（OPTIONS TEXT 是动态 Open SQL 片段，翻倍触发 ABAP DB_Error；此前注释中的 VSP sqlQuote 系误记）。另适配 S/4 增强形态：该 DEV 的 RFC_READ_TABLE 含 USE_ET_DATA_4_RETURN/ET_DATA（经典 DATA 回填已死），经 TransportAdapter.getFunctionInterface（新增可选传输能力）探测双路径并按适配器缓存，旧系统不发开关。已知限制：DELIMITER 单字符下列值含 | 会串列（VSP 同面）；增强系统无投影时不回传 FIELDS 列目录。",
+        "restrictionReason": "readRfcTable 已在真实 DEV 端到端验证（2026-09-18，证据 v0.14.0:docs/evidence/read-table-real-dev-verified.md）：open-rfc 直链调用 RFC_READ_TABLE——T001 全量 10 行、WHERE 过滤（该 client 无 BUKRS=1000，0 行属正确行为）、列投影（BUKRS/BUTXT）、注入负例参数层拒绝。三项真机缺陷已修复并有单测：① open-rfc 递归序列化器决策门（OpenRfcTransport 缺省注入 classic-xRFC 观测策略，options 可覆盖）；② DELIMITER 为 CHAR1，双字符分隔串被拒，改回 VSP 同款单字符 |；③ WHERE 引号按原样透传（OPTIONS TEXT 是动态 Open SQL 片段，翻倍触发 ABAP DB_Error；此前注释中的 VSP sqlQuote 系误记）。另适配 S/4 增强形态：该 DEV 的 RFC_READ_TABLE 含 USE_ET_DATA_4_RETURN/ET_DATA（经典 DATA 回填已死），经 TransportAdapter.getFunctionInterface（新增可选传输能力）探测双路径并按适配器缓存，旧系统不发开关。已知限制：DELIMITER 单字符下列值含 | 会串列（VSP 同面）；增强系统无投影时不回传 FIELDS 列目录。",
         "liftCondition": ""
       },
       "priority": "P1",

@@ -20,3 +20,30 @@ sap-demo.toml
 
 .tsbuildinfo*
 .jest-cache/
+
+# 仅跟踪使用文档和运行、校验、部署脚本需要的资料
+/docs/*
+!/docs/使用指南.md
+!/docs/产品定位.md
+!/docs/npm线上版本迁移指南.md
+!/docs/agent-setup-prompt.md
+!/docs/abap-generation-rules.md
+!/docs/evidence/
+/docs/evidence/*
+!/docs/evidence/repository-creation-maturity-evidence.json
+!/docs/evidence/eclipse-adt-3.60.2-creation-wizard-manifest.json
+!/docs/evidence/vsp-capability-parity-matrix.json
+!/docs/evidence/vsp-capability-parity-matrix.md
+!/docs/evidence/sap-dev-backups/
+/docs/evidence/sap-dev-backups/*
+!/docs/evidence/sap-dev-backups/abapgit-deploy-missing.json
+
+# 本地进度、验收反馈和发布验证副本
+/PROGRESS.md
+/BLOCKED.md
+/abap-ai-workbench-mcp-反馈-*
+/ed1-verify-*
+/.verify-*/
+/.release-verify-*/
+/.release-notes-*.md
+/.release-[0-9]*/

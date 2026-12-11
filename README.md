@@ -19,7 +19,7 @@ The default tool profile is `focused`. Use `business` for dictionary and data wo
 - The default focused profile loads 18 DEV tools. Use `sapDebug` for debugging, `sap` with `action=develop` for quality checks, activation and transport tasks, and `sapAdvanced` for additional reads. [Configuration differences](docs/使用指南.md#版本与配置差异)
 - To connect multiple SAP systems or clients through one MCP entry, use the same `--config` option with multiple `[systems.<alias>]` tables. [Multi-system setup](docs/使用指南.md#多系统连接)
 
-[Migration guide](docs/npm线上版本迁移指南.md) · [ED1 verification](docs/ED1验证手册.md) · [Changelog](CHANGELOG.md)
+[Migration guide](docs/npm线上版本迁移指南.md) · [Changelog](CHANGELOG.md)
 
 ## Attribution and license
 
