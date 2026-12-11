@@ -416,6 +416,13 @@ async function readTaskEvidence(
       throw evidenceMissing('CURRENT_USER_OWNED_REQUEST_REQUIRED');
     }
     if (newImport) {
+      if (directory?.some(row => column(row, 'PGMID') === 'R3TR'
+        && column(row, 'OBJECT') === r3trType && column(row, 'OBJ_NAME') === objectName)) {
+        const reason = 'EXACT_NEW_OBJECT_ABSENCE_REQUIRED';
+        throw new SafeAbapError('TRANSPORT_INVALID', 'CTS_VALIDATION',
+          `ZIP import cannot create ${objectName} while TADIR contains R3TR ${r3trType} ${objectName}. Verify the entry in SAP before creating a fresh preview.`,
+          { compatibilityEvidence: { channel: 'CURRENT_USER_TASK', reason, objectType: r3trType, objectName } });
+      }
       if (!directory || directory.length !== 0) throw evidenceMissing('EXACT_NEW_OBJECT_ABSENCE_REQUIRED');
     } else if (!directory || directory.length !== 1
       || column(directory[0], 'PGMID') !== 'R3TR'

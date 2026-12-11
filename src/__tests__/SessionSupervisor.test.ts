@@ -66,6 +66,23 @@ describe('SessionSupervisor', () => {
     await expect(Promise.all([first, second])).resolves.toEqual(['first', 'second']);
   });
 
+  test('measures session age from the replacement session after recovery', async () => {
+    let now = 0;
+    const reconnect = jest.fn().mockResolvedValue(undefined);
+    const supervisor = new SessionSupervisor(fakeClient(reconnect), {
+      now: () => now,
+      writeSessionRecovery: { canRecover: () => true }
+    });
+    await supervisor.execute('login', async () => undefined);
+    now = 12_000;
+    expect(supervisor.snapshot().sessionAgeSeconds).toBe(12);
+    supervisor.recordNonReplayableFailure(expired(400));
+    await expect(supervisor.recoverWriteSessionIfNeeded(true)).resolves.toBe(true);
+    expect(supervisor.snapshot().sessionAgeSeconds).toBe(0);
+    now = 14_000;
+    expect(supervisor.snapshot().sessionAgeSeconds).toBe(2);
+  });
+
   test('never replays a mutating operation after session expiry', async () => {
     const reconnect = jest.fn().mockResolvedValue(undefined);
     const supervisor = new SessionSupervisor(fakeClient(reconnect));
@@ -348,7 +365,7 @@ describe('SessionSupervisor', () => {
       expect(supervisor.snapshot().writeRecoveryPending).toBe(true);
     });
 
-    test.each(['previewAbapObjectCreation', 'previewRepositoryObjectCreation'])(
+    test.each(['previewAbapObjectCreation', 'previewRepositoryObjectCreation', 'previewRepositoryObjectCleanup'])(
       'recovers once at the next gated %s after apply cleanup', async toolName => {
       const { supervisor, reconnect } = setup();
       const gate = new ToolExecutionGate(1, 10);

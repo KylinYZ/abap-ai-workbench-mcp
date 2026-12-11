@@ -10,6 +10,7 @@ import type {
   RepositoryCleanupRecoveryProvenance
 } from './repositoryCleanupTypes.js';
 import { quoteSqlToken } from './TransportRegistration.js';
+import { backendDiagnostic } from './PreviewDiagnostics.js';
 
 interface RepositoryCleanupAdtClient {
   searchObject(query: string, objType?: string, max?: number): Promise<SearchResult[]>;
@@ -42,6 +43,7 @@ const RECOVERABLE_CREATION_STATUSES: ReadonlySet<RepositoryCreationPlanStatus> =
 ]);
 
 class RepositoryCleanupOutcomeUnknownError extends Error {}
+class CleanupTransportReadError extends Error {}
 type CleanupTransportDisposition = 'DELETION_ENTRY_VERIFIED' | 'NEUTRAL_ENTRIES_VERIFIED' | 'NO_TRANSPORT_ENTRY_VERIFIED';
 
 export class RepositoryObjectCleanupWorkflow {
@@ -207,6 +209,7 @@ export class RepositoryObjectCleanupWorkflow {
     this.assertValidationIdentity(previewed.target.objectKind, previewed.target.objectName, previewed.target.parentName);
     const plan = this.plans.begin(cleanupPlanId, this.context);
     const resources = [...(plan.resources || [])];
+    const deletedSummary = `Deleted and confirmed absent in ADT: ${resources.map(resource => `${resource.objectKind} ${resource.objectName}`).join(', ')}.`;
     try {
       for (const resource of resources) {
         const recovery = Boolean(plan.recoveryOf && resource === resources.at(-1));
@@ -243,8 +246,10 @@ export class RepositoryObjectCleanupWorkflow {
           'Repository cleanup transport evidence mixes deletion and neutral object entries.'
         );
       }
-      const resultSummary = `Deleted and verified ${resources.map(resource => `${resource.objectKind} ${resource.objectName}`).join(', ')}.`;
       const transportDisposition = dispositions[0] || 'DELETION_ENTRY_VERIFIED';
+      const resultSummary = transportDisposition === 'NEUTRAL_ENTRIES_VERIFIED'
+        ? `${deletedSummary} Neutral CTS entries remain. Same-name ZIP import on BASIS 751 requires the exact TADIR entry to be absent.`
+        : deletedSummary;
       return {
         status: 'success',
         plan: this.plans.settle(
@@ -252,7 +257,20 @@ export class RepositoryObjectCleanupWorkflow {
           transportDisposition === 'DELETION_ENTRY_VERIFIED' ? 'COMPLETED' : 'COMPLETED_LOCAL_ABSENCE',
           { resultSummary, transportDisposition }
         )
-      };    } catch (error) {
+      };
+    } catch (error) {
+      if (error instanceof CleanupTransportReadError) {
+        const nextStep = `Verify the entries on request ${plan.transportRequest} in SE10 or ADT. The deletion has already been verified.`;
+        this.record(plan, 'TRANSPORT_ENTRY_CHECK_FAILED', false, error.message);
+        return {
+          status: 'partial',
+          nextStep,
+          plan: this.plans.settle(plan.cleanupPlanId, 'COMPLETED_WITH_CTS_CHECK_FAILED', {
+            resultSummary: `${deletedSummary} CTS entries could not be verified. ${nextStep}`,
+            primaryError: { code: 'VERIFICATION_FAILED', stage: 'cleanup-transport', message: error.message }
+          })
+        };
+      }
       if (error instanceof RepositoryCleanupOutcomeUnknownError) {
         const settled = this.plans.settle(plan.cleanupPlanId, 'OUTCOME_UNKNOWN', {
           primaryError: { code: 'UNKNOWN_OUTCOME', stage: 'cleanup-delete', message: errorMessage(error) }
@@ -555,7 +573,16 @@ export class RepositoryObjectCleanupWorkflow {
       objectType: resource.transportObjectType || resource.adtType.split('/')[0],
       objectName: resource.transportObjectName
     }, ...(resource.transportCompanionKeys || [])]);
-    const details = await this.readCleanupTransport(transportRequest, keyGroups.flat());
+    const read = () => this.readCleanupTransport(transportRequest, keyGroups.flat());
+    const details = await read().catch(error => {
+      if (backendDiagnostic(error).httpStatus === 500) return read();
+      throw error;
+    }).catch(error => {
+      const { httpStatus } = backendDiagnostic(error);
+      throw new CleanupTransportReadError(
+        `CTS entry verification failed${httpStatus === undefined ? '' : ` (HTTP ${httpStatus})`}.`
+      );
+    });
     const entries = dedupeTransportEntries([...(details.objects || []), ...(details.tasks || []).flatMap(task => task.objects || [])]);
     const dispositions = keyGroups.map(keys => classifyTransportKeyGroup(entries, keys, allowNoEntryEvidence));
     if (dispositions.every(item => item === 'DELETION_ENTRY_VERIFIED')) return 'DELETION_ENTRY_VERIFIED';

@@ -6,6 +6,7 @@ export type RepositoryCleanupPlanStatus =
   | 'APPLYING'
   | 'COMPLETED'
   | 'COMPLETED_LOCAL_ABSENCE'
+  | 'COMPLETED_WITH_CTS_CHECK_FAILED'
   | 'FAILED'
   | 'OUTCOME_UNKNOWN'
   | 'EXPIRED';

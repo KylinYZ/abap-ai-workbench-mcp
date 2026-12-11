@@ -38,7 +38,7 @@ export interface SessionSupervisorOptions {
 /** These preflight previews may recover the primary session while holding its write gate. */
 export function isWriteSessionRecoveryBoundary(toolName: string): boolean {
   return ['previewAbapObjectCreation', 'previewRepositoryObjectCreation',
-    'previewAbapChange', 'previewRepositoryObjectImport'].includes(toolName);
+    'previewAbapChange', 'previewRepositoryObjectImport', 'previewRepositoryObjectCleanup'].includes(toolName);
 }
 
 /**
@@ -251,6 +251,7 @@ export class SessionSupervisor {
     }
     if (event.type === 'reconnect') {
       this.pendingWriteRecoveryGeneration = undefined;
+      this.sessionStartedAt = undefined;
       this.markConnected();
       this.lastReconnectAt = timestamp;
       return;
@@ -274,7 +275,8 @@ export class SessionSupervisor {
       mode: 'stateful',
       state: this.state,
       generation: this.generation,
-      ...(this.sessionStartedAt ? { sessionAgeSeconds: Math.max(0, Math.floor((timestamp - this.sessionStartedAt) / 1000)) } : {}),
+      ...(this.sessionStartedAt !== undefined
+        ? { sessionAgeSeconds: Math.max(0, Math.floor((timestamp - this.sessionStartedAt) / 1000)) } : {}),
       ...(this.lastKeepaliveAt ? { lastKeepaliveAt: new Date(this.lastKeepaliveAt).toISOString() } : {}),
       ...(this.lastReconnectAt ? { lastReconnectAt: new Date(this.lastReconnectAt).toISOString() } : {}),
       ...(this.writeRecoveryApplies() ? { writeRecoveryPending: this.pendingWriteRecoveryGeneration !== undefined } : {}),
@@ -289,6 +291,7 @@ export class SessionSupervisor {
         .then(() => {
           this.generation += 1;
           this.pendingWriteRecoveryGeneration = undefined;
+          this.sessionStartedAt = undefined;
           this.markConnected();
           this.lastReconnectAt = this.now();
         })
@@ -307,7 +310,7 @@ export class SessionSupervisor {
   private markConnected(): void {
     if (this.explicitlyLoggedOut || this.pendingWriteRecoveryGeneration !== undefined) return;
     this.state = 'connected';
-    this.sessionStartedAt = this.sessionStartedAt || this.now();
+    this.sessionStartedAt ??= this.now();
     this.lastErrorType = undefined;
   }
 

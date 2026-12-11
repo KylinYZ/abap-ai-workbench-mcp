@@ -795,6 +795,39 @@ describe('RepositoryObjectCleanupWorkflow recovery binding (recover-failed-creat
     });
   });
 
+  it.each([true, false])('retries the CTS read once after deletion (recovers: %s)', async recovers => {
+    const client = cleanupClient([{ name: 'ZVPROG10', type: 'PROG/P', url: '/programs/zvprog10' }]);
+    const workflow = cleanupWorkflow(client, 'cleanup-cts-check');
+    await workflow.preview({
+      transportRequest: 'S4HK900009', objectKind: 'PROGRAM', name: 'ZVPROG10'
+    });
+    const original = client.transportDetails.getMockImplementation();
+    let postDeleteReads = 0;
+    client.transportDetails.mockImplementation(async () => {
+      if (client.deleteObject.mock.calls.length && (++postDeleteReads === 1 || !recovers)) {
+        throw Object.assign(new Error('Request failed with status code 500'), { status: 500 });
+      }
+      return original();
+    });
+
+    const result = await workflow.apply('cleanup-cts-check');
+    expect(postDeleteReads).toBe(2);
+    expect(client.deleteObject).toHaveBeenCalledTimes(1);
+    const plan = workflow.status('cleanup-cts-check');
+    expect(plan.stages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ stage: 'ABSENCE_VERIFIED', success: true })
+    ]));
+    if (recovers) {
+      expect(result).toMatchObject({ status: 'success', plan: { status: 'COMPLETED' } });
+    } else {
+      expect(result).toMatchObject({ status: 'partial', plan: { status: 'COMPLETED_WITH_CTS_CHECK_FAILED' } });
+      expect(plan.primaryError?.message).toContain('HTTP 500');
+      expect(result.nextStep).toContain('S4HK900009');
+      await expect(workflow.apply('cleanup-cts-check')).rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
+      expect(client.deleteObject).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it('stays unavailable when no creation plan store is wired', async () => {
     const client = cleanupClient([{ name: 'ZVPROG9', type: 'PROG/P', url: '/programs/zvprog9' }]);
     const workflow = cleanupWorkflow(client, 'recovery-unwired');
