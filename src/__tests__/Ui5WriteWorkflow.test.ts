@@ -307,6 +307,20 @@ describe('Ui5WriteWorkflow apply state machine', () => {
     expect(raw.ui5GetFileContent).not.toHaveBeenCalled();
   });
 
+  it('allows delete_app when only the content at an existing file path changes', async () => {
+    const { workflow, files, raw } = harness({
+      ...APP_WITH_FILE,
+      files: { [TARGET_FILE_KEY]: '<h1>old</h1>' }
+    });
+    const previewed: any = await workflow.preview({ kind: 'delete_app', appName: 'ZAPP_SIMPLE' });
+    files[TARGET_FILE_KEY] = '<h1>updated</h1>';
+
+    await expect(workflow.applyConfirmed(previewed.plan.ui5WritePlanId)).resolves.toMatchObject({ status: 'success', sameValue: false });
+    expect(raw.ui5DeleteApp).toHaveBeenCalledTimes(1);
+    expect(raw.ui5DeleteApp).toHaveBeenCalledWith({ appName: 'ZAPP_SIMPLE' });
+    expect(raw.ui5GetFileContent).not.toHaveBeenCalled();
+  });
+
   it('allows delete_app when the tree entries are returned in a different order', async () => {
     const { workflow, apps, raw } = harness({
       apps: { ZAPP_SIMPLE: [{ path: '/.project', type: 'file' }, { path: '/WebContent', type: 'folder' }] }
