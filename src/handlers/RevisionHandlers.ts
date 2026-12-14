@@ -1,10 +1,12 @@
 import { McpError, ErrorCode } from "../lib/McpErrorCompat.js";
 import { BaseHandler } from './BaseHandler.js';
 import type { ToolDefinition } from '../types/tools.js';
-import { AbapObjectStructure, classIncludes } from '../adt/index.js';
+import type { ADTClient } from '../adt/index.js';
 import { serializeJsonText } from '../lib/jsonResponse';
 
-export class RevisionHandlers extends BaseHandler {
+type RevisionClient = Pick<ADTClient, 'revisions'>;
+
+export class RevisionHandlers extends BaseHandler<RevisionClient> {
     getTools(): ToolDefinition[] {
         return [
             {

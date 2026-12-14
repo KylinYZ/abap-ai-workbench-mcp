@@ -1,10 +1,12 @@
 import { McpError, ErrorCode } from "../lib/McpErrorCompat.js";
 import { BaseHandler } from './BaseHandler.js';
 import type { ToolDefinition } from '../types/tools.js';
-import { ADTClient } from "../adt/index.js";
+import type { ADTClient } from "../adt/index.js";
 import { serializeJsonText } from '../lib/jsonResponse';
 
-export class FeedHandlers extends BaseHandler {
+type FeedClient = Pick<ADTClient, 'feeds' | 'dumps'>;
+
+export class FeedHandlers extends BaseHandler<FeedClient> {
     getTools(): ToolDefinition[] {
         return [
             {

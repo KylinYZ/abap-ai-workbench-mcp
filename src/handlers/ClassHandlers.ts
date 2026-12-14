@@ -4,7 +4,9 @@ import type { ToolDefinition } from '../types/tools.js';
 import { ADTClient, isClassStructure } from '../adt/index.js';
 import { serializeJsonText } from '../lib/jsonResponse';
 
-export class ClassHandlers extends BaseHandler {
+type ClassClient = Pick<ADTClient, 'objectStructure' | 'classComponents'>;
+
+export class ClassHandlers extends BaseHandler<ClassClient> {
     getTools(): ToolDefinition[] {
         return [
             {

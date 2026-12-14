@@ -1,11 +1,13 @@
-import { ADTClient } from '../adt/index.js';
+import type { ADTClient } from '../adt/index.js';
 import { BaseHandler } from './BaseHandler.js';
 import type { ToolDefinition } from '../types/tools.js';
 import { serializeJsonText } from '../lib/jsonResponse';
 import { assertReadOnlyQuery, tableProjection } from '../lib/requestLimits.js';
 import { encodeTable, tabularFormatProperty } from '../lib/tabularResponse.js';
 
-export class QueryHandlers extends BaseHandler {
+type QueryClient = Pick<ADTClient, 'tableContents' | 'runQuery'>;
+
+export class QueryHandlers extends BaseHandler<QueryClient> {
     getTools(): ToolDefinition[] {
         return [
             {

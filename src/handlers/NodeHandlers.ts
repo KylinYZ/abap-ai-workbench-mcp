@@ -1,10 +1,12 @@
 import { McpError, ErrorCode } from "../lib/McpErrorCompat.js";
 import { BaseHandler } from './BaseHandler.js';
 import type { ToolDefinition } from '../types/tools.js';
-import { NodeParents, NodeStructure } from "../adt/index.js";
+import type { ADTClient } from "../adt/index.js";
 import { serializeJsonText } from '../lib/jsonResponse';
 
-export class NodeHandlers extends BaseHandler {
+type NodeClient = Pick<ADTClient, 'nodeContents' | 'mainPrograms'>;
+
+export class NodeHandlers extends BaseHandler<NodeClient> {
     getTools(): ToolDefinition[] {
         return [
             {

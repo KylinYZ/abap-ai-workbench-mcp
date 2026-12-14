@@ -1,9 +1,15 @@
 import { McpError, ErrorCode } from "../lib/McpErrorCompat.js";
 import { BaseHandler } from './BaseHandler.js';
 import type { ToolDefinition } from '../types/tools.js';
+import type { ADTClient } from '../adt/index.js';
 import { serializeJsonText } from '../lib/jsonResponse';
 
-export class DiscoveryHandlers extends BaseHandler {
+type DiscoveryClient = Pick<ADTClient,
+    'featureDetails' | 'collectionFeatureDetails' | 'findCollectionByUrl' | 'loadTypes' |
+    'adtDiscovery' | 'adtCoreDiscovery' | 'adtCompatibiliyGraph'
+>;
+
+export class DiscoveryHandlers extends BaseHandler<DiscoveryClient> {
     getTools(): ToolDefinition[] {
         return [
             {
