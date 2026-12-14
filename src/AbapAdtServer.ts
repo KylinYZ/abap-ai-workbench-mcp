@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'crypto';
+import { createHash } from 'crypto';
 import { AsyncLocalStorage } from 'async_hooks';
 // 0.9.0：协议栈迁移到官方 v2 双栈包（2026-07-28 modern + 2025 legacy）；0.9.1：能力收编批次；0.9.2：analysis.lint 与 rfc.helper-bridge 晋级 64/71 + 受控导入三件套；0.10.0：S/4 低版本适配（BASIS 7.50/7.51 版本能力协商 + RFC 读表 72 字符兼容，见 CHANGELOG）；0.10.1：工具响应 JSON 格式化开关 SAP_MCP_JSON_PRETTY + tableContents/runQuery rowNumber 客户端裁剪（datapreview 服务端 +1 口径）。
 // 低层 Server 保留自管工具目录模式；stdio 传输生命周期由 serveStdio 拥有。
@@ -6,7 +6,7 @@ import { Server, inputRequired } from "@modelcontextprotocol/server";
 import { McpError, ErrorCode } from "./lib/McpErrorCompat.js";
 import { attachInternalResult, isEmitStructuredContentEnabled, readInternalResult, serializeJsonText } from "./lib/jsonResponse.js";
 import { createMrtrElicitPort, ConfirmationRequiredError } from "./lib/MrtrElicitation.js";
-import { ADTClient, createImportObjectShell, createReportJobClient, runUnitTest, selectCdsCreationCompatibility,
+import { ADTClient, createReportJobClient, runUnitTest, selectCdsCreationCompatibility,
   selectControlledStructureContentType, session_types, STRUCTURE_COLLECTION_PATH, TABLE_V2_MEDIA_TYPE,
   type AdtDiscoveryResult } from "./adt/index.js";
 import type { CompatibilityObservation } from './config/SapCompatibilityObservation.js';
@@ -76,30 +76,7 @@ import { TransportReleasePlanStore } from './safe/TransportReleasePlanStore.js';
 import { TransportCleanupWorkflow } from './safe/TransportCleanupWorkflow.js';
 import { TransportReleaseWorkflow } from './safe/TransportReleaseWorkflow.js';
 import { RepositoryObjectCreationRegistry } from './safe/RepositoryObjectCreationRegistry.js';
-import { RepositoryObjectCreationPlanStore } from './safe/RepositoryObjectCreationPlanStore.js';
-import { RepositoryObjectCreationWorkflow } from './safe/RepositoryObjectCreationWorkflow.js';
-import { RepositoryObjectCleanupPlanStore } from './safe/RepositoryObjectCleanupPlanStore.js';
-import { RepositoryObjectCleanupWorkflow } from './safe/RepositoryObjectCleanupWorkflow.js';
-import { RepositoryCreationConfirmationChallengeStore } from './safe/RepositoryCreationConfirmationChallengeStore.js';
-import { createRepositoryCreationConfirmationProvider } from './safe/RepositoryCreationConfirmationProvider.js';
 import { INITIAL_REPOSITORY_CREATION_CAPABILITIES } from './safe/repositoryCreationCapabilities.js';
-import { PackageCreationAdapter } from './safe/adapters/PackageCreationAdapter.js';
-import { DatabaseTableCreationAdapter } from './safe/adapters/DatabaseTableCreationAdapter.js';
-import { AbapSourceCreationAdapter, FunctionGroupIncludeCreationAdapter } from './safe/adapters/AbapSourceCreationAdapter.js';
-import { FunctionGroupCreationAdapter } from './safe/adapters/FunctionGroupCreationAdapter.js';
-import { SourceObjectCreationAdapter } from './safe/adapters/SourceObjectCreationAdapter.js';
-import { ServiceBindingCreationAdapter } from './safe/adapters/ServiceBindingCreationAdapter.js';
-import { StructureCreationAdapter } from './safe/adapters/StructureCreationAdapter.js';
-import { TypeGroupCreationAdapter } from './safe/adapters/TypeGroupCreationAdapter.js';
-import { TableTypeCreationAdapter } from './safe/adapters/TableTypeCreationAdapter.js';
-import { LockObjectCreationAdapter } from './safe/adapters/LockObjectCreationAdapter.js';
-import { LogicalExternalSchemaCreationAdapter } from './safe/adapters/LogicalExternalSchemaCreationAdapter.js';
-import { NumberRangeObjectCreationAdapter } from './safe/adapters/NumberRangeObjectCreationAdapter.js';
-import { SapObjectTypeCreationAdapter } from './safe/adapters/SapObjectTypeCreationAdapter.js';
-import { SapObjectNodeTypeCreationAdapter } from './safe/adapters/SapObjectNodeTypeCreationAdapter.js';
-import { ChangeDocumentObjectCreationAdapter } from './safe/adapters/ChangeDocumentObjectCreationAdapter.js';
-import { DataElementCreationAdapter, DomainCreationAdapter } from './safe/adapters/DdicPrimitiveCreationAdapter.js';
-import { MessageClassCreationAdapter } from './safe/adapters/MessageClassCreationAdapter.js';
 import { SafeAbapError } from './safe/errors.js';
 import { SafetyPolicy } from './safe/SafetyPolicy.js';
 import { RuntimeGuardrails, type RuntimeGuardrailValues } from './config/RuntimeGuardrails.js';
@@ -132,8 +109,10 @@ import { createCdsAnalysisClient } from './adt/CdsDependencyApi.js';
 import {
   createSourceGrepClient
 } from './adt/SourceGrepApi.js';
-import { TextPoolHandlers } from './handlers/TextPoolHandlers.js';
-import { TextPoolWorkflow } from './safe/TextPoolWorkflow.js';
+import { createMetadataWriteHandlers } from './handlers/createMetadataWriteHandlers.js';
+import type { ControlledConfirmation } from './handlers/controlledWritePorts.js';
+import { createRepositoryHandlers } from './handlers/createRepositoryHandlers.js';
+import { createRepositoryImportHandlers } from './handlers/createRepositoryImportHandlers.js';
 import { UI5_WRITE_TOOL_NAMES, Ui5WriteHandlers } from './handlers/Ui5WriteHandlers.js';
 import { IMPORT_TOOL_NAMES, RepositoryObjectImportHandlers } from './handlers/RepositoryObjectImportHandlers.js';
 import { HEALTH_TOOL_NAMES, HealthHandlers } from './handlers/HealthHandlers.js';
@@ -144,7 +123,6 @@ import { HelperRfcBridge } from './adt/HelperRfcApi.js';
 import { AnalyzeLintHandlers } from './handlers/AnalyzeLintHandlers.js';
 import type { HealthCapability } from './adt/HealthApi.js';
 import { Ui5WriteWorkflow } from './safe/Ui5WriteWorkflow.js';
-import { RepositoryObjectImportWorkflow, type RepositoryImportAdtClient } from './safe/RepositoryObjectImportWorkflow.js';
 import { createUi5WriteClient } from './adt/Ui5FilestoreApi.js';
 import {
   createUnitCoverageClient
@@ -161,14 +139,8 @@ import {
 } from './adt/CrossReferenceApi.js';
 import { createUi5FilestoreClient } from './adt/Ui5FilestoreApi.js';
 import { createSpoolJobClient, bindSpoolJobQueryRunner } from './adt/SpoolJobApi.js';
-import { DescriptionChangeHandlers } from './handlers/DescriptionChangeHandlers.js';
-import { DescriptionChangeWorkflow } from './safe/DescriptionChangeWorkflow.js';
-import { MessageTextWorkflow } from './safe/MessageTextWorkflow.js';
-import { MessageTextHandlers } from './handlers/MessageTextHandlers.js';
 import { CLONE_TOOL_NAMES, CloneObjectHandlers } from './handlers/CloneObjectHandlers.js';
-import { CloneObjectWorkflow } from './safe/CloneObjectWorkflow.js';
 import { RENAME_TOOL_NAMES, RenameControlledHandlers } from './handlers/RenameControlledHandlers.js';
-import { RenameControlledWorkflow } from './safe/RenameControlledWorkflow.js';
 import { RFC_PROBE_TOOL_NAMES, RfcProbeHandlers } from './handlers/RfcProbeHandlers.js';
 import { OpenRfcTransport } from './rfc/open-rfc-transport.js';
 import { RfcConnectionPool } from './rfc/pool.js';
@@ -312,11 +284,9 @@ export class AbapAdtServer extends Server {
   private applicationLogHandlers: ApplicationLogHandlers;
   private crossReferenceHandlers: CrossReferenceHandlers;
   private readonly readHandlers: ReturnType<typeof createReadHandlers>;
-  private descriptionChangeHandlers: DescriptionChangeHandlers;
-  private messageTextHandlers: MessageTextHandlers;
+  private readonly metadataWrites: ReturnType<typeof createMetadataWriteHandlers>;
   declare private cloneObjectHandlers: CloneObjectHandlers;
   declare private renameControlledHandlers: RenameControlledHandlers;
-  private textPoolHandlers: TextPoolHandlers;
   declare private ui5WriteHandlers: Ui5WriteHandlers;
   declare private repositoryObjectImportHandlers: RepositoryObjectImportHandlers;
   declare private healthHandlers: HealthHandlers;
@@ -630,77 +600,27 @@ export class AbapAdtServer extends Server {
       this.safetyPolicy.auditPath || path.resolve(process.cwd(), '.sap-mcp-audit-disabled'),
       systemWorker ? process.env.SAP_MCP_WORKER_SYSTEM : undefined
     );
-    // 受控描述修改（crud.set-description）：与 DDIC 属性受控链同面的写工作流
-    //（plan + 原生确认 + 锁链单次执行 + readback），仅 DEV 受控 profiles。
-    const metadataPorts = {
-      http: this.adtClient.httpClient,
-      locks: {
-        lock: async (url: string, mode: string) => ({ ...await this.adtClient.lock(url, mode) }),
-        unLock: (url: string, handle: string) => this.adtClient.unLock(url, handle)
-      }
+    const confirmation: ControlledConfirmation = {
+      supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
+      autoApprove: () => this.safetyPolicy.confirmationAutoApprove,
+      elicitInput: (params, timeoutMs) => this.elicitViaActiveRequest(params, timeoutMs)
     };
-    const descriptionWorkflow = new DescriptionChangeWorkflow({
-      ...metadataPorts,
+    const writeOptions = {
+      client: this.adtClient,
       policy: this.safetyPolicy,
-      audit: auditLogger
-    }, this.safetyPolicy.planTtlMs, this.guardrails.changePlanMaxEntries);
-    this.descriptionChangeHandlers = new DescriptionChangeHandlers(descriptionWorkflow, {
-      supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
-      // 部署级自动确认开关：SAP_MCP_CONFIRMATION_MODE=auto（仅 DEV）时各确认链跳过人工表单
-      autoApprove: () => this.safetyPolicy.confirmationAutoApprove,
-      elicitInput: (params, timeoutMs) => this.elicitViaActiveRequest(params, timeoutMs)
-    });
-    // 受控消息类文本写入（i18n.write 的 write_message_texts）：与描述链同面的
-    // 受控写工作流（plan + 原生确认 + stateful 锁链单次执行 + readback）。
-    const messageTextWorkflow = new MessageTextWorkflow({
-      ...metadataPorts,
-      policy: this.safetyPolicy,
-      audit: auditLogger
-    }, this.safetyPolicy.planTtlMs, this.guardrails.changePlanMaxEntries);
-    this.messageTextHandlers = new MessageTextHandlers(messageTextWorkflow, {
-      supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
-      // 部署级自动确认开关：SAP_MCP_CONFIRMATION_MODE=auto（仅 DEV）时各确认链跳过人工表单
-      autoApprove: () => this.safetyPolicy.confirmationAutoApprove,
-      elicitInput: (params, timeoutMs) => this.elicitViaActiveRequest(params, timeoutMs)
-    });
-    // 受控程序文本池写入（F1 完整方案，report.text-elements 受控化收尾）：
-    // 与消息文本链同面的受控写工作流（plan + 原生确认 + 程序对象锁单次执行 +
-    // readback）。锁句柄由本 server 会话持有（真机实证跨会话句柄被拒）。
-    const textPoolWorkflow = new TextPoolWorkflow({
-      read: async (program, category) => {
-        const result = await this.adtClient.getTextElements(
-          `/sap/bc/adt/programs/programs/${program.toLowerCase()}`, category);
-        return result.textElements.map(e => ({
-          id: e.id, text: e.text,
-          ...(e.maxLength && e.maxLength > 0 ? { maxLength: e.maxLength } : {})
-        }));
-      },
-      write: (program, category, elements, lockHandle, transport) =>
-        this.adtClient.setTextElements(
-          `/sap/bc/adt/programs/programs/${program.toLowerCase()}`, category, elements, lockHandle, transport),
-      locks: {
-        lock: async (programUrl, mode) => await this.adtClient.lock(programUrl, mode),
-        unLock: async (programUrl, handle) => await this.adtClient.unLock(programUrl, handle)
-      },
-      policy: this.safetyPolicy,
-      audit: auditLogger
-    }, this.safetyPolicy.planTtlMs, this.guardrails.changePlanMaxEntries);
-    this.textPoolHandlers = new TextPoolHandlers(this.withWriteGate(textPoolWorkflow), {
-      supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
-      autoApprove: () => this.safetyPolicy.confirmationAutoApprove,
-      elicitInput: (params, timeoutMs) => this.elicitViaActiveRequest(params, timeoutMs),
-      planSummary: planId => {
-        const plan = textPoolWorkflow.status(planId);
-        return { program: plan.program, category: plan.category, newCount: plan.newElements.length,
-          systemHost: plan.systemHost, client: plan.client };
-      }
-    });
+      audit: auditLogger,
+      maxEntries: this.guardrails.changePlanMaxEntries,
+      confirmation
+    };
+    this.metadataWrites = createMetadataWriteHandlers({ ...writeOptions, gate: this.executionGate });
     // 受控 UI5 filestore 写入（F5：ui5.write 关缺口）：四 kind（create_app/
     // upload_file/delete_file/delete_app）受控链。写域必须绑定 stateful 主会话
     // （this.adtClient.httpClient），与读域 stateless client 分离；filestore 写
     // 不走 workbench 对象锁，事务边界由 preview 冻结 + apply 漂移复核/readback 补齐。
-    this.deferHandler('ui5WriteHandlers', () => this.createUi5WriteHandlers(readClient, auditLogger));
-    this.deferHandler('repositoryObjectImportHandlers', () => this.createRepositoryImportHandlers(readClient, auditLogger, knownBasisRelease));
+    this.deferHandler('ui5WriteHandlers', () => this.createUi5WriteHandlers(readClient, auditLogger, confirmation));
+    this.deferHandler('repositoryObjectImportHandlers', () => createRepositoryImportHandlers({
+      ...writeOptions, readClient, knownBasisRelease, parallelReads: this.sessionResilience.statelessReads
+    }));
 
     const creationWorkflow = lazy(() => new AbapObjectCreationWorkflow(
       this.adtClient,
@@ -718,7 +638,16 @@ export class AbapAdtServer extends Server {
       error => { this.sessionSupervisor?.recordNonReplayableFailure(error); }
     ));
     const repositoryConfirmationEnvironment = { SAP_MCP_CONFIRMATION_PROVIDER: process.env.SAP_MCP_CONFIRMATION_PROVIDER };
-    const repositoryHandlers = lazy(() => this.createRepositoryHandlers(creationWorkflow(), auditLogger, repositoryConfirmationEnvironment));
+    const repositoryHandlers = lazy(() => createRepositoryHandlers({
+      ...writeOptions,
+      gate: this.executionGate,
+      registry: this.repositoryCreationRegistry(),
+      creationWorkflow: creationWorkflow(),
+      environment: repositoryConfirmationEnvironment,
+      observeCompatibility: this.observeCompatibility,
+      effectiveBasisRelease: () => this.effectiveBasisRelease(),
+      resolveBasisRelease: () => this.resolveBasisRelease()
+    }));
     this.deferHandler('repositoryObjectCreationHandlers', () => repositoryHandlers().creation);
     this.deferHandler('cloneObjectHandlers', () => repositoryHandlers().clone());
     this.deferHandler('renameControlledHandlers', () => repositoryHandlers().rename());
@@ -769,19 +698,7 @@ export class AbapAdtServer extends Server {
     });
   }
 
-  private withWriteGate<Input, Status>(workflow: {
-    preview(input: Input): Promise<Record<string, unknown>>;
-    applyConfirmed(id: string): Promise<Record<string, unknown>>;
-    status(id: string): Status;
-  }) {
-    return {
-      preview: (input: Input) => workflow.preview(input),
-      applyConfirmed: (id: string) => this.executionGate.run(() => workflow.applyConfirmed(id)),
-      status: (id: string) => workflow.status(id)
-    };
-  }
-
-  private createUi5WriteHandlers(readClient: ADTClient, auditLogger: AuditLogger): Ui5WriteHandlers {
+  private createUi5WriteHandlers(readClient: ADTClient, auditLogger: AuditLogger, confirmation: ControlledConfirmation): Ui5WriteHandlers {
     const ui5WriteWorkflow = new Ui5WriteWorkflow({
       client: createUi5WriteClient(this.adtClient.httpClient),
       readClient: createUi5FilestoreClient(readClient.httpClient),
@@ -789,241 +706,13 @@ export class AbapAdtServer extends Server {
       audit: auditLogger
     }, this.safetyPolicy.planTtlMs, this.guardrails.changePlanMaxEntries);
     return new Ui5WriteHandlers(ui5WriteWorkflow, {
-      supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
-      autoApprove: () => this.safetyPolicy.confirmationAutoApprove,
-      elicitInput: (params, timeoutMs) => this.elicitViaActiveRequest(params, timeoutMs),
+      ...confirmation,
       planSummary: planId => {
         const plan = ui5WriteWorkflow.status(planId);
         return { kind: plan.kind, appName: plan.appName, filePath: plan.filePath,
           fileCount: plan.oldState.fileCount, systemHost: plan.systemHost, client: plan.client };
       }
     });
-  }
-
-  private createRepositoryImportHandlers(
-    readClient: ADTClient, auditLogger: AuditLogger, knownBasisRelease: () => Promise<number | undefined>
-  ): RepositoryObjectImportHandlers {
-    // 受控对象导入链（deploy-zip/fileio.import-export 关缺口）：abapGit ZIP →
-    // $ 本地包批量受控导入（preview 冻结逐对象存在性/漂移基线 → 原生确认 →
-    // 逐对象建/改+锁链+语法检查+激活+readback）。锁/写/激活是 stateful 专属，
-    // 必须绑写域主会话 adtClient（与受控创建链同面）；建壳走无传输号路径
-    // （本地包对象不进 CTS，corrNr 不携带）。
-    const repositoryImportClient: RepositoryImportAdtClient = {
-      searchObject: (query, objType, max) => this.adtClient.searchObject(query, objType, max),
-      objectStructure: (objectUrl, version) => this.adtClient.objectStructure(objectUrl, version),
-      getObjectSource: (objectSourceUrl, options) => this.adtClient.getObjectSource(objectSourceUrl, options),
-      setObjectSource: (objectSourceUrl, source, lockHandle, transport) =>
-        this.adtClient.setObjectSource(objectSourceUrl, source, lockHandle, transport),
-      lock: (objectUrl, accessMode) => this.adtClient.lock(objectUrl, accessMode),
-      unLock: (objectUrl, lockHandle) => this.adtClient.unLock(objectUrl, lockHandle),
-      activate: (object, preauditRequested) => this.adtClient.activate(object, preauditRequested),
-      activateBatch: (objects, preauditRequested) => this.adtClient.activate(objects, preauditRequested),
-      readControlledPackage: packageName => this.adtClient.readControlledPackage(packageName),
-      transportInfo: (objectUrl, devClass, operation) => this.adtClient.transportInfo(objectUrl, devClass, operation),
-      transportDetails: transportNumber => this.adtClient.transportDetails(transportNumber),
-      runQuery: (sql, limit, decode) => this.adtClient.runQuery(sql, limit, decode),
-      createImportShell: input => createImportObjectShell(this.adtClient.httpClient, input)
-    };
-    const repositoryImportWorkflow = new RepositoryObjectImportWorkflow({
-      client: repositoryImportClient,
-      readClient,
-      parallelReads: this.sessionResilience.statelessReads,
-      resolveBasisRelease: knownBasisRelease,
-      policy: this.safetyPolicy,
-      audit: auditLogger
-    }, this.safetyPolicy.planTtlMs, this.guardrails.changePlanMaxEntries);
-    return new RepositoryObjectImportHandlers(repositoryImportWorkflow, {
-      supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
-      // 部署级自动确认开关：SAP_MCP_CONFIRMATION_MODE=auto（仅 DEV）时各确认链跳过人工表单
-      autoApprove: () => this.safetyPolicy.confirmationAutoApprove,
-      elicitInput: (params, timeoutMs) => this.elicitViaActiveRequest(params, timeoutMs),
-      planSummary: planId => {
-        const plan = repositoryImportWorkflow.status(planId);
-        return {
-          packageName: plan.packageName,
-          objectCount: plan.objects.length,
-          createCount: plan.objects.filter(item => item.action === 'create').length,
-          updateCount: plan.objects.filter(item => item.action === 'update').length,
-          skipCount: plan.skips.length,
-          systemHost: plan.systemHost,
-          client: plan.client
-        };
-      }
-    });
-  }
-
-  private createRepositoryHandlers(
-    creationWorkflow: AbapObjectCreationWorkflow, auditLogger: AuditLogger, environment: NodeJS.ProcessEnv
-  ) {
-    const repositoryCreationRegistry = this.repositoryCreationRegistry();
-    const repositoryCreationContext = {
-      systemHost: this.safetyPolicy.systemHost,
-      client: this.safetyPolicy.client,
-      sapUser: this.safetyPolicy.sapUser,
-      systemRole: this.safetyPolicy.systemRole,
-      toolProfile: this.safetyPolicy.toolProfile,
-      allowedNamespaces: [...this.safetyPolicy.allowedNamespaces]
-    };
-    const repositoryCreationPlanStore = new RepositoryObjectCreationPlanStore(
-      this.safetyPolicy.planTtlMs,
-      () => Date.now(),
-      undefined,
-      this.guardrails.changePlanMaxEntries
-    );
-    const repositoryCreationWorkflow = new RepositoryObjectCreationWorkflow(
-      repositoryCreationRegistry,
-      repositoryCreationContext,
-      repositoryCreationPlanStore,
-      [
-        new AbapSourceCreationAdapter('PROGRAM', creationWorkflow),
-        new FunctionGroupCreationAdapter(creationWorkflow),
-        new AbapSourceCreationAdapter('FUNCTION_MODULE', creationWorkflow),
-        new FunctionGroupIncludeCreationAdapter(creationWorkflow),
-        new PackageCreationAdapter(this.adtClient, this.safetyPolicy),
-        new DatabaseTableCreationAdapter(this.adtClient, this.safetyPolicy),
-        new StructureCreationAdapter(this.adtClient, this.safetyPolicy),
-        new TypeGroupCreationAdapter(this.adtClient, this.safetyPolicy),
-        new TableTypeCreationAdapter(this.adtClient, this.safetyPolicy),
-        new LockObjectCreationAdapter(this.adtClient, this.safetyPolicy),
-        new LogicalExternalSchemaCreationAdapter(this.adtClient, this.safetyPolicy),
-        new NumberRangeObjectCreationAdapter(this.adtClient, this.safetyPolicy),
-        new SapObjectTypeCreationAdapter(this.adtClient, this.safetyPolicy),
-        new SapObjectNodeTypeCreationAdapter(this.adtClient, this.safetyPolicy),
-        new ChangeDocumentObjectCreationAdapter(this.adtClient, this.safetyPolicy),
-        new DomainCreationAdapter(this.adtClient, this.safetyPolicy, this.observeCompatibility),
-        new DataElementCreationAdapter(this.adtClient, this.safetyPolicy, this.observeCompatibility,
-          () => this.effectiveBasisRelease()),
-        new MessageClassCreationAdapter(this.adtClient, this.safetyPolicy, this.observeCompatibility),
-        new SourceObjectCreationAdapter('ABAP_CLASS', this.adtClient, this.safetyPolicy, {
-          observe: this.observeCompatibility
-        }),
-        new SourceObjectCreationAdapter('ABAP_INTERFACE', this.adtClient, this.safetyPolicy),
-        new SourceObjectCreationAdapter('PROGRAM_INCLUDE', this.adtClient, this.safetyPolicy),
-        new SourceObjectCreationAdapter('CDS_DATA_DEFINITION', this.adtClient, this.safetyPolicy, {
-          observe: this.observeCompatibility,
-          currentBasisRelease: () => this.effectiveBasisRelease()
-        }),
-        new SourceObjectCreationAdapter('CDS_ACCESS_CONTROL', this.adtClient, this.safetyPolicy),
-        new SourceObjectCreationAdapter('CDS_METADATA_EXTENSION', this.adtClient, this.safetyPolicy),
-        new SourceObjectCreationAdapter('CDS_ANNOTATION_DEFINITION', this.adtClient, this.safetyPolicy),
-        new SourceObjectCreationAdapter('SERVICE_DEFINITION', this.adtClient, this.safetyPolicy),
-        new SourceObjectCreationAdapter('BEHAVIOR_DEFINITION', this.adtClient, this.safetyPolicy),
-        new SourceObjectCreationAdapter('CDS_TYPE', this.adtClient, this.safetyPolicy),
-        new SourceObjectCreationAdapter('CDS_ASPECT', this.adtClient, this.safetyPolicy),
-        new SourceObjectCreationAdapter('CDS_ENTITY_BUFFER', this.adtClient, this.safetyPolicy),
-        new ServiceBindingCreationAdapter(this.adtClient, this.safetyPolicy)
-      ],
-      // M2-A：低 BASIS 版本收窄 RAP 时代 kind（BDEF/SRVD 等，ED1/1610 真机
-      // BDEF=0/SRVD=0 实证）；指纹不可得 = 不收窄，行为零变化。
-      () => this.resolveBasisRelease()
-    );
-    const repositoryConfirmationSessionId = randomUUID();
-    const repositoryConfirmationChallenges = new RepositoryCreationConfirmationChallengeStore();
-    const repositoryConfirmationProvider = createRepositoryCreationConfirmationProvider({
-      environment,
-      platform: process.platform,
-      // 部署级自动确认开关：auto 模式下工厂返回直接放行的 AutoConfig provider
-      confirmationAutoApprove: this.safetyPolicy.confirmationAutoApprove,
-      supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
-      elicitInput: (params, timeoutMs) => this.elicitViaActiveRequest(params, timeoutMs)
-    });
-    const repositoryCleanupWorkflow = new RepositoryObjectCleanupWorkflow(
-      this.adtClient,
-      repositoryCreationRegistry,
-      repositoryCreationContext,
-      new RepositoryObjectCleanupPlanStore(
-        this.safetyPolicy.planTtlMs,
-        () => Date.now(),
-        undefined,
-        this.guardrails.changePlanMaxEntries
-      ),
-      repositoryCreationPlanStore,
-      () => this.resolveBasisRelease()
-    );
-    const creation = new RepositoryObjectCreationHandlers(
-      repositoryCreationRegistry,
-      repositoryCreationContext,
-      repositoryCreationWorkflow,
-      {
-        provider: repositoryConfirmationProvider,
-        challengeStore: repositoryConfirmationChallenges,
-        sessionId: repositoryConfirmationSessionId,
-        applyConfirmed: creationPlanId => this.executionGate.run(() => repositoryCreationWorkflow.apply(creationPlanId)),
-        audit: event => auditLogger.append({
-          correlationId: `repository-confirmation:${event.plan.creationPlanId}`,
-          creationPlanId: event.plan.creationPlanId,
-          eventType: `REPOSITORY_CREATION_CONFIRMATION_${event.challengeStatus}`,
-          systemHost: event.plan.systemHost,
-          client: event.plan.client,
-          systemRole: event.plan.systemRole,
-          objectType: event.plan.target.objectKind,
-          objectName: event.plan.target.objectName,
-          parentObject: event.plan.target.parentName,
-          packageName: event.plan.target.packageName || event.plan.target.parentName,
-          transportRequest: event.plan.transportRequest,
-          targetHash: event.plan.payloadHash,
-          confirmationMode: event.providerMode,
-          resultSummary: event.action,
-          success: event.challengeStatus !== 'CANCELLED'
-        })
-      },
-      repositoryCleanupWorkflow,
-      {
-        provider: repositoryConfirmationProvider,
-        sessionId: `${repositoryConfirmationSessionId}:cleanup`,
-        applyConfirmed: cleanupPlanId => this.executionGate.run(() => repositoryCleanupWorkflow.apply(cleanupPlanId)),
-        audit: event => auditLogger.append({
-          correlationId: `repository-cleanup-confirmation:${event.plan.cleanupPlanId}`,
-          creationPlanId: event.plan.cleanupPlanId,
-          eventType: `REPOSITORY_CLEANUP_CONFIRMATION_${event.challengeStatus}`,
-          systemHost: event.plan.systemHost,
-          client: event.plan.client,
-          systemRole: event.plan.systemRole,
-          objectType: event.plan.target.objectKind,
-          objectName: event.plan.target.objectName,
-          packageName: event.plan.target.packageName,
-          transportRequest: event.plan.transportRequest,
-          targetHash: event.plan.payloadHash,
-          confirmationMode: event.providerMode,
-          resultSummary: event.action,
-          success: event.challengeStatus !== 'CANCELLED'
-        })
-      },
-      // M2-A：list/describe 的 registry 清单按 release 收窄（RAP 时代 kind 隐藏）。
-      () => this.resolveBasisRelease()
-    );
-    // 受控对象克隆（crud.clone-object 一站式工作流）：preview 只做源码快照与
-    // 声明改名（只读 GET + 本地字符串操作），apply 委托既有受控创建链
-    //（壳创建/锁/写/语法检查/激活/源码 hash 比对/失败补偿，单确认单执行）。
-    const cloneWorkflow = lazy(() => new CloneObjectWorkflow({
-      http: this.adtClient.httpClient,
-      creation: repositoryCreationWorkflow,
-      policy: this.safetyPolicy,
-      audit: auditLogger
-    }, this.safetyPolicy.planTtlMs, this.guardrails.changePlanMaxEntries));
-    const clone = () => new CloneObjectHandlers(this.withWriteGate(cloneWorkflow()), {
-      supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
-      // 部署级自动确认开关：SAP_MCP_CONFIRMATION_MODE=auto（仅 DEV）时各确认链跳过人工表单
-      autoApprove: () => this.safetyPolicy.confirmationAutoApprove,
-      elicitInput: (params, timeoutMs) => this.elicitViaActiveRequest(params, timeoutMs)
-    });
-    // 受控对象重命名（refactor.rename 一站式）：preview 只读快照+改名冻结，
-    // apply 单确认两步——①复用克隆工作流落地新对象（受控创建链保证）；
-    // ②复用受控清理链删除旧对象；删除失败按 PARTIAL_RENAME 终结（双对象
-    // 保留待人工处置，不自动重试不回滚）。确认型工具，外层 gate 豁免。
-    const rename = () => new RenameControlledHandlers(this.withWriteGate(new RenameControlledWorkflow({
-      http: this.adtClient.httpClient,
-      clone: cloneWorkflow(),
-      cleanup: repositoryCleanupWorkflow,
-      policy: this.safetyPolicy,
-      audit: auditLogger
-    }, this.safetyPolicy.planTtlMs, this.guardrails.changePlanMaxEntries)), {
-      supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
-      // 部署级自动确认开关：SAP_MCP_CONFIRMATION_MODE=auto（仅 DEV）时各确认链跳过人工表单
-      autoApprove: () => this.safetyPolicy.confirmationAutoApprove,
-      elicitInput: (params, timeoutMs) => this.elicitViaActiveRequest(params, timeoutMs)
-    });
-    return { creation, clone, rename };
   }
 
   private createSafeAbapHandlers(
@@ -1642,17 +1331,17 @@ export class AbapAdtServer extends Server {
           return this.safeAdvancedHandlers.handle(toolName, limitedArguments);
         }
         if ((this.safetyPolicy.toolProfile === 'development' || this.safetyPolicy.toolProfile === 'development-workbench')
-          && this.descriptionChangeHandlers.supports(toolName)) {
-          return this.descriptionChangeHandlers.handle(toolName, limitedArguments);
+          && this.metadataWrites.description.supports(toolName)) {
+          return this.metadataWrites.description.handle(toolName, limitedArguments);
         }
         if ((this.safetyPolicy.toolProfile === 'development' || this.safetyPolicy.toolProfile === 'development-workbench')
-          && this.messageTextHandlers.supports(toolName)) {
-          return this.messageTextHandlers.handle(toolName, limitedArguments);
+          && this.metadataWrites.messages.supports(toolName)) {
+          return this.metadataWrites.messages.handle(toolName, limitedArguments);
         }
         // 受控程序文本池写入（F1 完整方案）：同型分派（DEV + workbench/development）。
         if ((this.safetyPolicy.toolProfile === 'development' || this.safetyPolicy.toolProfile === 'development-workbench')
-          && this.textPoolHandlers.supports(toolName)) {
-          return this.textPoolHandlers.handle(toolName, limitedArguments);
+          && this.metadataWrites.textPool.supports(toolName)) {
+          return this.metadataWrites.textPool.handle(toolName, limitedArguments);
         }
         // 受控 UI5 filestore 写入（F5：ui5.write）：同型分派（DEV + workbench/development）。
         if ((this.safetyPolicy.toolProfile === 'development' || this.safetyPolicy.toolProfile === 'development-workbench')
