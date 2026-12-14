@@ -7,6 +7,7 @@ import { toolOperationClass } from '../config/ToolOperationPolicy.js';
 import { usesCompactToolCatalog } from '../config/ToolProfiles.js';
 import { buildStaticToolCatalog } from '../config/StaticToolCatalog.js';
 import { resolveConfiguredBasisRelease } from '../config/SapReleaseCapability.js';
+import { normalizeFocusedSapAction, resolveFocusedSapDelegate } from '../handlers/FocusedTaskHandlers.js';
 import { ErrorCode, McpError } from '../lib/McpErrorCompat.js';
 import { mrtrCallBinding } from '../lib/MrtrElicitation.js';
 import type { ToolDefinition } from '../types/tools.js';
@@ -161,12 +162,7 @@ export class MultiSystemServer extends Server {
       } }, signal, continuation?.generation);
     } catch (error) {
       if (!(error instanceof WorkerTransportError)) throw error;
-      const development = call.name === 'sap' && args.action === 'develop'
-        && args.params && typeof args.params === 'object' && !Array.isArray(args.params)
-        ? args.params as Record<string, unknown> : undefined;
-      const operation = development?.action === 'call' && typeof development.tool === 'string'
-        ? toolOperationClass(development.tool) : toolOperationClass(call.name);
-      const unknown = error.requestDispatched && operation !== 'local' && operation !== 'read-only';
+      const unknown = error.requestDispatched && isOutcomeUnknown(call.name, args);
       const code = unknown ? 'OUTCOME_UNKNOWN' : error.code;
       const message = unknown
         ? 'The worker stopped before returning the result. Read SAP and audit independently before making another change.'
@@ -218,6 +214,29 @@ export class MultiSystemServer extends Server {
     this.continuations.set(token, entry);
     return token;
   }
+}
+
+function isOutcomeUnknown(name: string, args: Record<string, unknown>): boolean {
+  const operation = toolOperationClass(effectiveWorkerTool(name, args));
+  return operation !== 'local' && operation !== 'read-only';
+}
+
+function effectiveWorkerTool(name: string, args: Record<string, unknown>): string {
+  if (name !== 'sap') return name;
+
+  const params = args.params;
+  if (args.action === 'develop' && params && typeof params === 'object' && !Array.isArray(params)) {
+    const { action, tool } = params as Record<string, unknown>;
+    if (action === 'call' && typeof tool === 'string') return tool;
+  }
+
+  let action: string;
+  try {
+    action = normalizeFocusedSapAction(args.action);
+  } catch {
+    return name;
+  }
+  return resolveFocusedSapDelegate(action, params) ?? name;
 }
 
 function targetInfo(system: SapSystemConfig) {

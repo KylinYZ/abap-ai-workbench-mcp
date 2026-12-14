@@ -1,7 +1,7 @@
 import type { ToolDefinition } from '../types/tools.js';
 import type { ToolProfile } from '../safe/types.js';
 import { isRawAdvancedMutationTool, isToolAllowedForSystemRole } from './ToolOperationPolicy.js';
-import { filterToolsForBasisRelease } from './SapReleaseCapability.js';
+import { isToolAvailableForBasisRelease } from './SapReleaseCapability.js';
 
 export const READ_ONLY_LEGACY_TOOL_NAMES = new Set([
   'transportInfo', 'hasTransportConfig', 'transportConfigurations', 'getTransportConfiguration',
@@ -296,8 +296,7 @@ export function selectProfileTools(
   const roleFiltered = systemRole === 'DEV'
     ? selected
     : selected.filter(tool => isToolAllowedForSystemRole(tool.name, systemRole));
-  return filterToolsForBasisRelease(roleFiltered.map(tool => tool.name), basisRelease)
-    .map(name => roleFiltered.find(tool => tool.name === name) as ToolDefinition);
+  return roleFiltered.filter(tool => isToolAvailableForBasisRelease(tool.name, basisRelease));
 }
 
 const LEGACY_ABAP_CREATION_TOOLS = new Set([

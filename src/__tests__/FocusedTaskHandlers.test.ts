@@ -22,6 +22,7 @@ describe('FocusedTaskHandlers', () => {
     ['table', 'describeClassicTable', { tableName: 'T000' }],
     ['edit', 'previewAbapChange', { objectType: 'PROGRAM', objectName: 'ZTEST', newSource: 'REPORT ztest.' }],
     ['create', 'previewRepositoryObjectCreation', { objectKind: 'PROGRAM', name: 'ZTEST' }],
+    ['  TeSt  ', 'unitTestEvaluation', { clas: 'ZCL_TEST' }],
     ['debug', 'debuggerStackTrace', {}],
     ['transport', 'transportInfo', { objSourceUrl: '/sap/bc/adt/oo/classes/zcl_test' }]
   ])('delegates %s to %s', async (action, delegatedTool, params) => {
@@ -33,6 +34,7 @@ describe('FocusedTaskHandlers', () => {
     const result = await handlers.handle('sap', { action, params });
     expect(callTool).toHaveBeenCalledWith(delegatedTool, params);
     expect((result as any).structuredContent.result.delegatedTool).toBe(delegatedTool);
+    expect((result as any).structuredContent.result.action).toBe(action.trim().toLowerCase());
     if (delegatedTool === 'previewAbapChange') {
       expect((result as any).structuredContent.result.result.plan.changePlanId).toBe('plan-1');
     }

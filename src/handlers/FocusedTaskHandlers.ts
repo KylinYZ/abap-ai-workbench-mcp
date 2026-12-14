@@ -60,51 +60,22 @@ export class FocusedTaskHandlers {
     if (toolName === 'sapDoctor') return this.runDoctor();
     if (toolName !== 'sap') throw new McpError(ErrorCode.MethodNotFound, `Unknown focused task tool: ${toolName}`);
 
-    const action = String(argumentsValue.action || '').trim().toLowerCase() as FocusedAction;
+    const action = normalizeFocusedSapAction(argumentsValue.action) as FocusedAction;
     const actions = this.actions();
     if (!actions.includes(action)) {
       throw new McpError(400, `sap action must be one of: ${actions.join(', ')}.`);
     }
     if (action === 'help') return render({ action, actions: this.help().filter(item => actions.includes(item.action)) });
     const params = isRecord(argumentsValue.params) ? argumentsValue.params : {};
-    const delegatedTool = this.delegatedTool(action, params);
+    const delegatedTool = resolveFocusedSapDelegate(action, params);
     if (!delegatedTool) throw new McpError(400, `sap action '${action}' is not available.`);
-    const result = unwrapResult(await this.callTool(delegatedTool.name, delegatedTool.argumentsValue));
+    const result = unwrapResult(await this.callTool(delegatedTool, focusedSapArguments(delegatedTool, params)));
     return render({
       action,
-      delegatedTool: delegatedTool.name,
+      delegatedTool,
       result,
       nextStep: nextStep(action, result)
     });
-  }
-
-  private delegatedTool(action: FocusedAction, params: Record<string, unknown>): { name: string; argumentsValue: Record<string, unknown> } | undefined {
-    switch (action) {
-      case 'system': return { name: 'inspectSapSystem', argumentsValue: {} };
-      case 'read': return { name: 'inspectAbapObject', argumentsValue: params };
-      case 'search': return { name: 'searchObject', argumentsValue: params };
-      case 'table': return { name: 'describeClassicTable', argumentsValue: params };
-      case 'dump': return { name: 'readRuntimeDumps', argumentsValue: params };
-      case 'edit': return { name: 'previewAbapChange', argumentsValue: params };
-      case 'create': return { name: 'previewRepositoryObjectCreation', argumentsValue: repositoryCreationParams(params) };
-      case 'check': return { name: 'syntaxCheckCode', argumentsValue: params };
-      case 'test': return { name: 'unitTestEvaluation', argumentsValue: params };
-      case 'debug': return { name: 'debuggerStackTrace', argumentsValue: params };
-      case 'quality': return { name: 'previewQualityCheck', argumentsValue: params };
-      case 'transport': {
-        const { objectUrl, ...transportParams } = params;
-        return {
-          name: 'transportInfo',
-          argumentsValue: { ...transportParams, objSourceUrl: transportParams.objSourceUrl ?? objectUrl }
-        };
-      }
-      case 'diagnose':
-        if (typeof params.from === 'string' || typeof params.to === 'string') return { name: 'readRuntimeDumps', argumentsValue: params };
-        if (typeof params.tableName === 'string') return { name: 'describeClassicTable', argumentsValue: params };
-        if (typeof params.objectName === 'string') return { name: 'inspectAbapObject', argumentsValue: params };
-        return { name: 'inspectSapSystem', argumentsValue: {} };
-      default: return undefined;
-    }
   }
 
   private help(): Array<{ action: FocusedAction; purpose: string; params: Record<string, unknown> }> {
@@ -151,6 +122,47 @@ export class FocusedTaskHandlers {
       checks.push({ name: 'sap-adt', status: 'FAIL', detail: 'SAP capability probe failed.' });
       return render({ status: 'CHECK_REQUIRED', checks, compatibility: this.compatibilityReport?.(), nextSteps: ['Verify SAP_URL, SAP_USER, SAP_CLIENT, and SAP_MCP_SYSTEM_ROLE.', 'Retry sapDoctor after confirming ADT login and authorization.'] });
     }
+  }
+}
+
+export function normalizeFocusedSapAction(action: unknown): string {
+  return String(action || '').trim().toLowerCase();
+}
+
+export function resolveFocusedSapDelegate(action: string, params: unknown): string | undefined {
+  switch (action) {
+    case 'system': return 'inspectSapSystem';
+    case 'read': return 'inspectAbapObject';
+    case 'search': return 'searchObject';
+    case 'table': return 'describeClassicTable';
+    case 'dump': return 'readRuntimeDumps';
+    case 'edit': return 'previewAbapChange';
+    case 'create': return 'previewRepositoryObjectCreation';
+    case 'check': return 'syntaxCheckCode';
+    case 'test': return 'unitTestEvaluation';
+    case 'debug': return 'debuggerStackTrace';
+    case 'quality': return 'previewQualityCheck';
+    case 'transport': return 'transportInfo';
+    case 'diagnose':
+      if (isRecord(params)) {
+        if (typeof params.from === 'string' || typeof params.to === 'string') return 'readRuntimeDumps';
+        if (typeof params.tableName === 'string') return 'describeClassicTable';
+        if (typeof params.objectName === 'string') return 'inspectAbapObject';
+      }
+      return 'inspectSapSystem';
+    default: return undefined;
+  }
+}
+
+function focusedSapArguments(tool: string, params: Record<string, unknown>): Record<string, unknown> {
+  switch (tool) {
+    case 'inspectSapSystem': return {};
+    case 'previewRepositoryObjectCreation': return repositoryCreationParams(params);
+    case 'transportInfo': {
+      const { objectUrl, ...transportParams } = params;
+      return { ...transportParams, objSourceUrl: transportParams.objSourceUrl ?? objectUrl };
+    }
+    default: return params;
   }
 }
 
