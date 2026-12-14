@@ -8,7 +8,7 @@
 
 1. 准备 Node.js 22.14+ 和已开通 ADT 权限的 SAP 账号。
 2. 复制 `sap-mcp.toml.example` 到本机私有路径，在 TOML 中填写 SAP 地址、三位 Client、账号、密码或凭据命令和实际环境角色。
-3. 将 MCP 启动命令设为 `npx -y abap-ai-workbench-mcp@0.14.0 --config <TOML绝对路径>`。旧版用户请先把 SAP 参数迁入 TOML，再完整重启客户端。[Codex 和 ZCode 配置](docs/使用指南.md#客户端配置)
+3. 使用 npx 时，启动命令为 `npx -y abap-ai-workbench-mcp@0.15.0 --config <TOML绝对路径>`。其他安装方式保留原启动入口。可沿用 0.14.0 的 TOML；更早版本请先把 SAP 参数迁入 TOML，再完整重启客户端。[Codex 和 ZCode 配置](docs/使用指南.md#客户端配置)
 4. 重启客户端，调用 `sapDoctor` 检查 ADT 连通，再用 `sap` 的 `help` 或 `search` 动作开始使用。
 
 工具集默认 `focused`。日常查表可选 `business`，运行排查可选 `operations`。系统角色决定执行范围，QAS 和 PRD 只开放本地及只读操作。[工具集与系统角色](docs/使用指南.md#工具集与系统角色)

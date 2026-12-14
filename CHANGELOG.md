@@ -1,6 +1,14 @@
 # Changelog
 
 
+## [0.15.0] - 2026-12-14
+
+- Use the same controlled repository creation tools in focused and development profiles. Clarify the creation prerequisites for classes on SAP_BASIS 751.
+- Serialize creation preflight reads on the primary ADT session. Classify delegated multi-system calls by the operation actually performed when reporting worker failures.
+- Bound preview sizes, verify confirmed writes and check cleanup results during renames.
+- Consolidate tool registration and reject duplicate handlers. Add offline benchmarks for server startup, plan retention and source caching.
+- Upgrading from 0.14.0: keep your existing TOML and launch method. Update the package and fully restart the MCP client.
+
 ## [0.14.0] - 2026-12-11
 
 - Require `--config <absolute TOML path>` for single- and multi-system MCP startup. Keep the single-system tool schemas and route multiple targets by alias. Migrate SAP settings and credential references to TOML. See the [configuration migration guide](docs/npm线上版本迁移指南.md).
