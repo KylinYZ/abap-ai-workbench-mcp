@@ -107,18 +107,31 @@ const legacyHandlers = {
 };
 
 type LegacyHandlerKey = keyof typeof legacyHandlers;
-const legacyRoutes = new Map<string, LegacyHandlerKey>();
+type ToolRegistration<Owner extends string = string> = { tool: ToolDefinition; owner: Owner };
+let legacyRegistry: ReadonlyMap<string, ToolRegistration<LegacyHandlerKey>> | undefined;
 
 export function legacyHandlerFor(name: string): LegacyHandlerKey | undefined {
-  if (!legacyRoutes.size) {
-    for (const key of Object.keys(legacyHandlers) as LegacyHandlerKey[]) {
-      for (const tool of legacyHandlers[key].prototype.getTools()) {
-        if (legacyRoutes.has(tool.name)) throw new Error(`Duplicate tool route '${tool.name}'.`);
-        legacyRoutes.set(tool.name, key);
-      }
-    }
+  return (legacyRegistry ??= buildLegacyToolRegistry()).get(name)?.owner;
+}
+
+function buildLegacyToolRegistry(): Map<string, ToolRegistration<LegacyHandlerKey>> {
+  const registry = new Map<string, ToolRegistration<LegacyHandlerKey>>();
+  for (const owner of Object.keys(legacyHandlers) as LegacyHandlerKey[]) {
+    registerTools(registry, owner, legacyHandlers[owner].prototype.getTools());
   }
-  return legacyRoutes.get(name);
+  return registry;
+}
+
+function registerTools<Owner extends string>(
+  registry: Map<string, ToolRegistration<Owner>>, owner: Owner, tools: ToolDefinition[]
+): void {
+  for (const tool of tools) {
+    const existing = registry.get(tool.name);
+    if (existing) {
+      throw new Error(`Duplicate MCP tool name '${tool.name}' registered by '${existing.owner}' and '${owner}'.`);
+    }
+    registry.set(tool.name, { tool, owner });
+  }
 }
 
 function definitions(...handlers: Array<{ prototype: { getTools(): ToolDefinition[] } }>): ToolDefinition[] {
@@ -203,17 +216,26 @@ export function buildConfiguredToolCatalog(options: CatalogOptions): ToolDefinit
     ...report.filter(tool => tool.name === 'getReportVariants'), ...definitions(AnalyzeLintHandlers)
   ];
   const focused = FocusedTaskHandlers.getTools(compact);
+  const legacyRegistrations = buildLegacyToolRegistry();
+  const healthcheck: ToolDefinition = {
+    name: 'healthcheck', description: 'Check local MCP process health and configured target identity without contacting SAP',
+    inputSchema: { type: 'object', properties: {} }
+  };
   const legacy: ToolDefinition[] = [
-    ...definitions(...Object.values(legacyHandlers)),
-    { name: 'healthcheck', description: 'Check local MCP process health and configured target identity without contacting SAP',
-      inputSchema: { type: 'object', properties: {} } }
+    ...Array.from(legacyRegistrations.values(), registration => registration.tool),
+    healthcheck
   ];
-  assertToolCatalogClassified([
-    ...safe, ...debug, ...advanced, ...quality, ...activation, ...transport, ...cds, ...coverage, ...runtime, ...focused, ...legacy,
-    advancedReadTool, debugTool
-  ].map(tool => tool.name));
-  return selectProfileTools(profile, safe, legacy, runtime, debug, role, advanced, quality, focused, activation, transport, cds, coverage)
+  const registry = new Map<string, ToolRegistration>(legacyRegistrations);
+  const groups = {
+    safe, debug, advanced, quality, activation, transport, cds, coverage, runtime, focused,
+    local: [healthcheck], compact: [advancedReadTool, debugTool]
+  };
+  for (const [owner, tools] of Object.entries(groups)) registerTools(registry, owner, tools);
+  assertToolCatalogClassified([...registry.keys()]);
+  const catalog = selectProfileTools(profile, safe, legacy, runtime, debug, role, advanced, quality, focused, activation, transport, cds, coverage)
     .map(withCanonicalToolMetadata);
+  legacyRegistry = legacyRegistrations;
+  return catalog;
 }
 
 function withCanonicalToolMetadata(tool: ToolDefinition): ToolDefinition {
