@@ -58,23 +58,13 @@ import { AbapObjectResolver } from './safe/AbapObjectResolver.js';
 import { AuditLogger } from './safe/AuditLogger.js';
 import { ChangePlanStore } from './safe/ChangePlanStore.js';
 import { CreationPlanStore } from './safe/CreationPlanStore.js';
-import { DebugControlWorkflow } from './safe/DebugControlWorkflow.js';
-import { DebugOperationPlanStore } from './safe/DebugOperationPlanStore.js';
-import { DebugSessionAuthorizationStore } from './safe/DebugSessionAuthorizationStore.js';
+import { createSafeDebugHandlers, createSafeActivationHandlers, createSafeTransportHandlers } from './handlers/createControlHandlers.js';
 import { AdvancedOperationPlanStore } from './safe/AdvancedOperationPlanStore.js';
 import { DdicPropertyChangeWorkflow } from './safe/DdicPropertyChangeWorkflow.js';
 import { PackageChangeWorkflow } from './safe/PackageChangeWorkflow.js';
 import { RapOperationWorkflow } from './safe/RapOperationWorkflow.js';
 import { QualityCheckPlanStore } from './safe/QualityCheckPlanStore.js';
 import { QualityCheckWorkflow } from './safe/QualityCheckWorkflow.js';
-import { ObjectActivationPlanStore } from './safe/ObjectActivationPlanStore.js';
-import { ObjectActivationWorkflow } from './safe/ObjectActivationWorkflow.js';
-import { TransportCreationPlanStore } from './safe/TransportCreationPlanStore.js';
-import { TransportCreationWorkflow } from './safe/TransportCreationWorkflow.js';
-import { TransportCleanupPlanStore } from './safe/TransportCleanupPlanStore.js';
-import { TransportReleasePlanStore } from './safe/TransportReleasePlanStore.js';
-import { TransportCleanupWorkflow } from './safe/TransportCleanupWorkflow.js';
-import { TransportReleaseWorkflow } from './safe/TransportReleaseWorkflow.js';
 import { RepositoryObjectCreationRegistry } from './safe/RepositoryObjectCreationRegistry.js';
 import { INITIAL_REPOSITORY_CREATION_CAPABILITIES } from './safe/repositoryCreationCapabilities.js';
 import { SafeAbapError } from './safe/errors.js';
@@ -654,11 +644,21 @@ export class AbapAdtServer extends Server {
     this.deferHandler('safeAbapHandlers', () => this.createSafeAbapHandlers(
       creationWorkflow(), changePlans(), auditLogger, objectResolver, readClient, readObjectResolver, knownBasisRelease
     ));
-    this.deferHandler('safeDebugHandlers', () => this.createSafeDebugHandlers(sapUrl, sapUser, sapPassword, sapClient, sapLanguage, auditLogger));
+    const controlOptions = { ...writeOptions, gate: this.executionGate };
+    this.deferHandler('safeDebugHandlers', () => {
+      const listenerClient = this.compactCatalog ? new ADTClient(sapUrl, sapUser, sapPassword, sapClient, sapLanguage, {
+        ...adtClientOptions(this.guardrails), keepAlive: false, restrictToConfiguredTarget: systemWorker
+      }) : undefined;
+      if (listenerClient) this.closeResources.push(() => listenerClient.close());
+      return createSafeDebugHandlers(controlOptions, listenerClient);
+    });
     this.deferHandler('safeAdvancedHandlers', () => this.createSafeAdvancedHandlers(objectResolver, auditLogger));
     this.deferHandler('safeQualityHandlers', () => this.createSafeQualityHandlers(objectResolver, readClient, readObjectResolver, auditLogger));
-    this.deferHandler('safeActivationHandlers', () => this.createSafeActivationHandlers(auditLogger, knownBasisRelease));
-    this.deferHandler('safeTransportCreationHandlers', () => this.createSafeTransportHandlers(readClient, auditLogger, knownBasisRelease));
+    this.deferHandler('safeActivationHandlers', () => createSafeActivationHandlers(controlOptions, knownBasisRelease));
+    this.deferHandler('safeTransportCreationHandlers', () => createSafeTransportHandlers(
+      controlOptions, knownBasisRelease,
+      this.sessionResilience.statelessReads ? { client: readClient, gate: this.readExecutionGate } : undefined
+    ));
 
     this.focusedTaskHandlers = new FocusedTaskHandlers(
       // sap 委托链按"被委托工具"的操作分类选槽与域：委托只读工具（如
@@ -739,48 +739,6 @@ export class AbapAdtServer extends Server {
     });
   }
 
-  private createSafeDebugHandlers(
-    sapUrl: string, sapUser: string, sapPassword: string, sapClient: string, sapLanguage: string, auditLogger: AuditLogger
-  ): SafeDebugHandlers {
-    const listenerClient = this.compactCatalog ? new ADTClient(sapUrl, sapUser, sapPassword, sapClient, sapLanguage, {
-      ...adtClientOptions(this.guardrails), keepAlive: false, restrictToConfiguredTarget: systemWorker
-    }) : undefined;
-    if (listenerClient) this.closeResources.push(() => listenerClient.close());
-    const listenerGate = new ToolExecutionGate(1, 0);
-    const debugWorkflow = new DebugControlWorkflow(
-      this.adtClient,
-      this.safetyPolicy,
-      new DebugOperationPlanStore(
-        this.safetyPolicy.planTtlMs,
-        () => Date.now(),
-        undefined,
-        this.guardrails.changePlanMaxEntries
-      ),
-      new DebugSessionAuthorizationStore(
-        this.safetyPolicy.debugAuthTtlMs,
-        () => Date.now(),
-        undefined,
-        this.guardrails.changePlanMaxEntries
-      ),
-      auditLogger,
-      listenerClient
-    );
-    return new SafeDebugHandlers(debugWorkflow, {
-      supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
-      // 部署级自动确认开关：SAP_MCP_CONFIRMATION_MODE=auto（仅 DEV）时各确认链跳过人工表单
-      autoApprove: () => this.safetyPolicy.confirmationAutoApprove,
-      elicitInput: (params, timeoutMs) => this.elicitViaActiveRequest(params, timeoutMs),
-      applyConfirmed: input => {
-        const gate = listenerClient && debugWorkflow.status(input.debugOperationPlanId).operation.kind === 'CREATE_LISTENER'
-          ? listenerGate : this.executionGate;
-        return gate.run(() => debugWorkflow.applyOperation(input));
-      },
-      authorizeConfirmed: (targetUser, debuggeeId) => this.executionGate.run(
-        () => debugWorkflow.authorizeConfirmed(targetUser, debuggeeId)
-      )
-    });
-  }
-
   private createSafeAdvancedHandlers(objectResolver: AbapObjectResolver, auditLogger: AuditLogger): SafeAdvancedHandlers {
     const advancedPlans = new AdvancedOperationPlanStore(
       this.safetyPolicy.planTtlMs,
@@ -841,110 +799,6 @@ export class AbapAdtServer extends Server {
       autoApprove: () => this.safetyPolicy.confirmationAutoApprove,
       elicitInput: (params, timeoutMs) => this.elicitViaActiveRequest(params, timeoutMs),
       runConfirmed: (qualityPlanId, confirmationMode) => this.executionGate.run(() => qualityWorkflow.run(qualityPlanId, confirmationMode))
-    });
-
-  }
-
-  private createSafeActivationHandlers(auditLogger: AuditLogger, knownBasisRelease: () => Promise<number | undefined>): SafeActivationHandlers {
-    // 受控对象激活工作流（关闭矩阵缺口 devtools.activate）：
-    // preview 只读收集未激活对象并冻结 plan；apply 经原生确认后在执行门内单次激活。
-    const activationPlans = new ObjectActivationPlanStore(
-      this.safetyPolicy.planTtlMs,
-      () => Date.now(),
-      undefined,
-      this.guardrails.changePlanMaxEntries
-    );
-    const activationWorkflow = new ObjectActivationWorkflow(
-      this.adtClient,
-      this.safetyPolicy,
-      activationPlans,
-      auditLogger,
-      knownBasisRelease
-    );
-    return new SafeActivationHandlers(activationWorkflow, {
-      supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
-      // 部署级自动确认开关：SAP_MCP_CONFIRMATION_MODE=auto（仅 DEV）时各确认链跳过人工表单
-      autoApprove: () => this.safetyPolicy.confirmationAutoApprove,
-      elicitInput: (params, timeoutMs) => this.elicitViaActiveRequest(params, timeoutMs),
-      applyConfirmed: (activationPlanId, confirmationMode) => this.executionGate.run(() => activationWorkflow.apply(activationPlanId, confirmationMode))
-    });
-
-  }
-
-  private createSafeTransportHandlers(
-    readClient: ADTClient, auditLogger: AuditLogger, knownBasisRelease: () => Promise<number | undefined>
-  ): SafeTransportCreationHandlers {
-    // 受控传输请求创建工作流（cts.create-request 专属动作，仅创建）：
-    // preview 只读 CTS 预检并冻结 plan；apply 经原生确认后在执行门内单次创建
-    // 并读回验证；释放/删除/改属主不在本链路面。
-    const transportCreationPlans = new TransportCreationPlanStore(
-      this.safetyPolicy.planTtlMs,
-      () => Date.now(),
-      undefined,
-      this.guardrails.changePlanMaxEntries
-    );
-    const transportCreationWorkflow = new TransportCreationWorkflow(
-      this.adtClient,
-      this.safetyPolicy,
-      transportCreationPlans,
-      auditLogger,
-      knownBasisRelease
-    );
-    // 受控传输请求清理工作流（空请求边界：未释放+零对象+本人属主才可删）：
-    // preview 只读核验三条红线并冻结 plan；apply 经原生确认后在执行门内单次
-    // 删除 + 缺席验证；非空/已释放/他人请求仍不可删。
-    const transportCleanupPlans = new TransportCleanupPlanStore(
-      this.safetyPolicy.planTtlMs,
-      () => Date.now(),
-      undefined,
-      this.guardrails.changePlanMaxEntries
-    );
-    const transportCleanupWorkflow = new TransportCleanupWorkflow(
-      this.adtClient,
-      this.safetyPolicy,
-      transportCleanupPlans,
-      auditLogger
-    );
-    // 受控传输请求释放工作流（受控释放边界：状态 D+本人属主，仅标准释放）：
-    // preview 只读核验两条红线并冻结 plan；apply 经原生确认后在执行门内单次
-    // 释放 + 轮询读回验证 status=R；无锁/ATC 绕行，他人/已释放请求不可释放。
-    const transportReleasePlans = new TransportReleasePlanStore(
-      this.safetyPolicy.planTtlMs,
-      () => Date.now(),
-      undefined,
-      this.guardrails.changePlanMaxEntries
-    );
-    const transportReleaseWorkflow = new TransportReleaseWorkflow(
-      this.adtClient,
-      this.safetyPolicy,
-      transportReleasePlans,
-      auditLogger,
-      undefined,
-      this.sessionResilience.statelessReads ? {
-        release: number => this.executionGate.run(() => this.adtClient.transportRelease(number)),
-        readback: number => this.readExecutionGate.run(() => readClient.transportDetails(number))
-      } : undefined
-    );
-    return new SafeTransportCreationHandlers(transportCreationWorkflow, {
-      supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
-      // 部署级自动确认开关：SAP_MCP_CONFIRMATION_MODE=auto（仅 DEV）时各确认链跳过人工表单
-      autoApprove: () => this.safetyPolicy.confirmationAutoApprove,
-      elicitInput: (params, timeoutMs) => this.elicitViaActiveRequest(params, timeoutMs),
-      applyConfirmed: (planId, confirmationMode) => this.executionGate.run(() => transportCreationWorkflow.apply(planId, confirmationMode))
-    }, transportCleanupWorkflow, {
-      supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
-      // 部署级自动确认开关：SAP_MCP_CONFIRMATION_MODE=auto（仅 DEV）时各确认链跳过人工表单
-      autoApprove: () => this.safetyPolicy.confirmationAutoApprove,
-      elicitInput: (params, timeoutMs) => this.elicitViaActiveRequest(params, timeoutMs),
-      applyConfirmed: (planId, confirmationMode) => this.executionGate.run(() => transportCleanupWorkflow.apply(planId, confirmationMode))
-    }, transportReleaseWorkflow, {
-      supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
-      // 部署级自动确认开关：SAP_MCP_CONFIRMATION_MODE=auto（仅 DEV）时各确认链跳过人工表单
-      autoApprove: () => this.safetyPolicy.confirmationAutoApprove,
-      elicitInput: (params, timeoutMs) => this.elicitViaActiveRequest(params, timeoutMs),
-      applyConfirmed: (planId, confirmationMode) => this.sessionResilience.statelessReads
-        ? transportReleaseWorkflow.apply(planId, confirmationMode)
-        : this.executionGate.run(() => transportReleaseWorkflow.apply(planId, confirmationMode))
     });
 
   }
