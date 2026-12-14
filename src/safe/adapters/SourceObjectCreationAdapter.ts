@@ -88,15 +88,13 @@ export class SourceObjectCreationAdapter implements RepositoryObjectCreationAdap
     }
     assertSourceFrame(this.objectKind, name, source, referencedObjectName)
 
-    const [targetMatches, packageMatches, referenceMatches] = await Promise.all([
-      creationPreviewRead('OBJECT_SEARCH', '/sap/bc/adt/repository/informationsystem/search',
-        () => this.client.searchObject(name, adtType, 10)),
-      creationPreviewRead('PACKAGE_SEARCH', '/sap/bc/adt/repository/informationsystem/search',
-        () => this.client.searchObject(packageName, 'DEVC/K', 10)),
-      referencedObjectName
-        ? this.client.searchObject(referencedObjectName, referenceSearchType(this.objectKind), 10)
-        : Promise.resolve([])
-    ])
+    const targetMatches = await creationPreviewRead('OBJECT_SEARCH', '/sap/bc/adt/repository/informationsystem/search',
+      () => this.client.searchObject(name, adtType, 10))
+    const packageMatches = await creationPreviewRead('PACKAGE_SEARCH', '/sap/bc/adt/repository/informationsystem/search',
+      () => this.client.searchObject(packageName, 'DEVC/K', 10))
+    const referenceMatches = referencedObjectName
+      ? await this.client.searchObject(referencedObjectName, referenceSearchType(this.objectKind), 10)
+      : []
     assertTargetAbsent(targetMatches, name, adtType)
     const packageObject = exactMatch(packageMatches, packageName, 'DEVC/K')
     if (!packageObject) throw new Error(`Package ${packageName} was not found.`)
@@ -132,12 +130,10 @@ export class SourceObjectCreationAdapter implements RepositoryObjectCreationAdap
     }
     assertValidation(await creationPreviewRead('OBJECT_VALIDATION', CONTRACTS[this.objectKind].validationPath,
       () => this.client.validateControlledSourceObject(input)), name)
-    const [transportInfo, transportDetails] = await Promise.all([
-      creationPreviewRead('CTS_PREFLIGHT', '/sap/bc/adt/cts/transportchecks',
-        () => this.client.transportInfo(packageObject['adtcore:uri'], packageName, 'I')),
-      creationPreviewRead('CTS_DETAILS', `/sap/bc/adt/cts/transportrequests/${transportRequest}`,
-        () => this.client.transportDetails(transportRequest))
-    ])
+    const transportInfo = await creationPreviewRead('CTS_PREFLIGHT', '/sap/bc/adt/cts/transportchecks',
+      () => this.client.transportInfo(packageObject['adtcore:uri'], packageName, 'I'))
+    const transportDetails = await creationPreviewRead('CTS_DETAILS', `/sap/bc/adt/cts/transportrequests/${transportRequest}`,
+      () => this.client.transportDetails(transportRequest))
     assertTransportAvailable(transportInfo, transportDetails, transportRequest)
     const objectUrl = controlledSourceObjectUrl(this.objectKind, name)
 
@@ -199,10 +195,8 @@ export class SourceObjectCreationAdapter implements RepositoryObjectCreationAdap
       recordStage('REVALIDATE_REFERENCE', true, payload.reference.name)
     }
     assertValidation(await this.client.validateControlledSourceObject(input), input.name)
-    const [transportInfo, transportDetails] = await Promise.all([
-      this.client.transportInfo(payload.packageUrl, input.packageName, 'I'),
-      this.client.transportDetails(input.transportRequest)
-    ])
+    const transportInfo = await this.client.transportInfo(payload.packageUrl, input.packageName, 'I')
+    const transportDetails = await this.client.transportDetails(input.transportRequest)
     assertTransportAvailable(transportInfo, transportDetails, input.transportRequest)
     recordStage('VALIDATE_TRANSPORT', true)
 
@@ -503,10 +497,10 @@ async function provePostCreateSourceOwnership(
   if (!Object.values(metadataChecks).every(Boolean)) {
     throw new Error(`SAP active shell metadata for ${input.name} does not prove ownership (${Object.entries(metadataChecks).filter(([, matched]) => !matched).map(([key]) => key).join(',')}).`)
   }
-  const [transportInfo, transportDetails] = await Promise.all([
-    client.transportInfo(objectUrl, input.packageName, 'I'),
-    client.transportDetails(input.transportRequest)
-  ])
+  const transportInfoRequest = client.transportInfo(objectUrl, input.packageName, 'I')
+  const [transportInfo, transportDetails] = input.objectKind === 'ABAP_CLASS'
+    ? await Promise.all([transportInfoRequest, client.transportDetails(input.transportRequest)])
+    : [await transportInfoRequest, await client.transportDetails(input.transportRequest)]
   assertTransportAvailable(transportInfo, transportDetails, input.transportRequest)
   if (String(transportInfo.OBJECTNAME || transportInfo.LOCKS?.OBJECT_KEY?.OBJ_NAME || '').toUpperCase() !== input.name
     || String(transportInfo.URI || '') !== objectUrl) {

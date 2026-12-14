@@ -31,10 +31,10 @@ export class MessageClassCreationAdapter implements RepositoryObjectCreationAdap
     const messages = parseMessages(request.messages)
     this.policy.assertMutationAllowed(name)
     this.policy.assertTransportablePackage(packageName)
-    const [targetMatches, packageMatches] = await Promise.all([
-      creationPreviewRead('OBJECT_SEARCH', '/sap/bc/adt/repository/informationsystem/search', () => this.client.searchObject(name, 'MSAG/N', 10)),
-      creationPreviewRead('PACKAGE_SEARCH', '/sap/bc/adt/repository/informationsystem/search', () => this.client.searchObject(packageName, 'DEVC/K', 10))
-    ])
+    const targetMatches = await creationPreviewRead('OBJECT_SEARCH', '/sap/bc/adt/repository/informationsystem/search',
+      () => this.client.searchObject(name, 'MSAG/N', 10))
+    const packageMatches = await creationPreviewRead('PACKAGE_SEARCH', '/sap/bc/adt/repository/informationsystem/search',
+      () => this.client.searchObject(packageName, 'DEVC/K', 10))
     assertTargetAbsent(targetMatches, name, 'MSAG/N')
     const packageObject = packageMatches.find(item => item['adtcore:name'].toUpperCase() === packageName && item['adtcore:type'].toUpperCase() === 'DEVC/K')
     if (!packageObject) throw new Error(`Package ${packageName} was not found.`)
@@ -48,10 +48,10 @@ export class MessageClassCreationAdapter implements RepositoryObjectCreationAdap
     if (!this.client.validateNewObject || !this.client.createObjectStateless) throw new Error('Controlled stateless message class creation is unavailable in this ADT client.')
     const validateNewObject = this.client.validateNewObject.bind(this.client)
     assertValidation(await creationPreviewRead('OBJECT_VALIDATION', '/sap/bc/adt/messageclass/validation', () => validateNewObject({ objtype: 'MSAG/N', objname: name, description, packagename: packageName } satisfies ValidateOptions)), name)
-    const [transportInfo, transportDetails] = await Promise.all([
-      creationPreviewRead('CTS_PREFLIGHT', '/sap/bc/adt/cts/transportchecks', () => this.client.transportInfo(packageObject['adtcore:uri'], packageName, 'I')),
-      creationPreviewRead('CTS_DETAILS', `/sap/bc/adt/cts/transportrequests/${transportRequest}`, () => this.client.transportDetails(transportRequest))
-    ])
+    const transportInfo = await creationPreviewRead('CTS_PREFLIGHT', '/sap/bc/adt/cts/transportchecks',
+      () => this.client.transportInfo(packageObject['adtcore:uri'], packageName, 'I'))
+    const transportDetails = await creationPreviewRead('CTS_DETAILS', `/sap/bc/adt/cts/transportrequests/${transportRequest}`,
+      () => this.client.transportDetails(transportRequest))
     assertTransportAvailable(transportInfo, transportDetails, transportRequest)
     const objectUrl = `/sap/bc/adt/messageclass/${name.toLowerCase()}`
     return {
@@ -69,10 +69,8 @@ export class MessageClassCreationAdapter implements RepositoryObjectCreationAdap
     recordStage('REVALIDATE_ABSENCE', true)
     if (!this.client.validateNewObject) throw new Error('Controlled message class validation is unavailable in this ADT client.')
     assertValidation(await this.client.validateNewObject({ objtype: 'MSAG/N', objname: payload.name, description: payload.description, packagename: payload.packageName } satisfies ValidateOptions), payload.name)
-    const [transportInfo, transportDetails] = await Promise.all([
-      this.client.transportInfo(payload.packageUrl, payload.packageName, 'I'),
-      this.client.transportDetails(payload.transportRequest)
-    ])
+    const transportInfo = await this.client.transportInfo(payload.packageUrl, payload.packageName, 'I')
+    const transportDetails = await this.client.transportDetails(payload.transportRequest)
     assertTransportAvailable(transportInfo, transportDetails, payload.transportRequest)
     recordStage('VALIDATE_TRANSPORT', true)
     if (!this.client.createObjectStateless) throw new Error('Controlled stateless message class creation is unavailable in this ADT client.')

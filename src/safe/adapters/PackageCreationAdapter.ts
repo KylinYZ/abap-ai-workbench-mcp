@@ -39,10 +39,8 @@ export class PackageCreationAdapter implements RepositoryObjectCreationAdapter {
     this.policy.assertMutationAllowed(name)
     this.policy.assertTransportablePackage(parentPackageName)
 
-    const [targetMatches, parentMatches] = await Promise.all([
-      this.client.searchObject(name, 'DEVC/K', 10),
-      this.client.searchObject(parentPackageName, 'DEVC/K', 10)
-    ])
+    const targetMatches = await this.client.searchObject(name, 'DEVC/K', 10)
+    const parentMatches = await this.client.searchObject(parentPackageName, 'DEVC/K', 10)
     assertTargetAbsent(targetMatches, name, 'DEVC/K')
     const parent = parentMatches.find(item => item['adtcore:name'].toUpperCase() === parentPackageName && item['adtcore:type'].toUpperCase() === 'DEVC/K')
     if (!parent) throw new Error(`Parent package ${parentPackageName} was not found.`)
@@ -71,10 +69,8 @@ export class PackageCreationAdapter implements RepositoryObjectCreationAdapter {
     assertValidation(await this.client.validateControlledPackage(input, 'basic'), name)
     await this.client.getControlledPackageConstraints(input)
     assertValidation(await this.client.validateControlledPackage(input, 'full'), name)
-    const [transportInfo, transportDetails] = await Promise.all([
-      this.client.transportInfo(parent['adtcore:uri'], parentPackageName, 'I'),
-      this.client.transportDetails(transportRequest)
-    ])
+    const transportInfo = await this.client.transportInfo(parent['adtcore:uri'], parentPackageName, 'I')
+    const transportDetails = await this.client.transportDetails(transportRequest)
     assertTransportAvailable(transportInfo, transportDetails, transportRequest)
 
     return {
@@ -101,10 +97,8 @@ export class PackageCreationAdapter implements RepositoryObjectCreationAdapter {
     assertTargetAbsent(await this.client.searchObject(input.name, 'DEVC/K', 10), input.name, 'DEVC/K')
     recordStage('REVALIDATE_ABSENCE', true)
     assertValidation(await this.client.validateControlledPackage(input, 'full'), input.name)
-    const [transportInfo, transportDetails] = await Promise.all([
-      this.client.transportInfo(payload.parentPackageUrl, input.parentPackageName, 'I'),
-      this.client.transportDetails(input.transportRequest)
-    ])
+    const transportInfo = await this.client.transportInfo(payload.parentPackageUrl, input.parentPackageName, 'I')
+    const transportDetails = await this.client.transportDetails(input.transportRequest)
     assertTransportAvailable(transportInfo, transportDetails, input.transportRequest)
     recordStage('VALIDATE_TRANSPORT', true)
 

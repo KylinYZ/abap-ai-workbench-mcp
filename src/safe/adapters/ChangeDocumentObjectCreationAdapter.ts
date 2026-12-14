@@ -76,10 +76,8 @@ export class ChangeDocumentObjectCreationAdapter implements RepositoryObjectCrea
     this.policy.assertMutationAllowed(name)
     this.policy.assertTransportablePackage(packageName)
 
-    const [targetMatches, packageMatches] = await Promise.all([
-      this.client.searchObject(name, 'CHDO/CHD', 10),
-      this.client.searchObject(packageName, 'DEVC/K', 10)
-    ])
+    const targetMatches = await this.client.searchObject(name, 'CHDO/CHD', 10)
+    const packageMatches = await this.client.searchObject(packageName, 'DEVC/K', 10)
     assertTargetAbsent(targetMatches, name, 'CHDO/CHD')
     const packageObject = packageMatches.find(item => item['adtcore:name'].toUpperCase() === packageName
       && item['adtcore:type'].toUpperCase() === 'DEVC/K')
@@ -113,10 +111,8 @@ export class ChangeDocumentObjectCreationAdapter implements RepositoryObjectCrea
     const contract = await readChangeDocumentObjectContract(this.client)
     assertControlledChangeDocumentObjectContract(contract)
     const shellContentType = await resolveShellContentType(this.client)
-    const [transportInfo, transportDetails] = await Promise.all([
-      this.client.transportInfo(packageObject['adtcore:uri'], packageName, 'I'),
-      this.client.transportDetails(transportRequest)
-    ])
+    const transportInfo = await this.client.transportInfo(packageObject['adtcore:uri'], packageName, 'I')
+    const transportDetails = await this.client.transportDetails(transportRequest)
     assertTransportAvailable(transportInfo, transportDetails, transportRequest)
     const objectUrl = controlledChangeDocumentObjectUrl(name)
 
@@ -188,10 +184,8 @@ export class ChangeDocumentObjectCreationAdapter implements RepositoryObjectCrea
       throw new Error('ADT Change Document Object shell content type changed after preview.')
     }
     recordStage('REVALIDATE_CONTRACT', true)
-    const [transportInfo, transportDetails] = await Promise.all([
-      this.client.transportInfo(payload.packageUrl, payload.input.packageName, 'I'),
-      this.client.transportDetails(payload.input.transportRequest)
-    ])
+    const transportInfo = await this.client.transportInfo(payload.packageUrl, payload.input.packageName, 'I')
+    const transportDetails = await this.client.transportDetails(payload.input.transportRequest)
     assertTransportAvailable(transportInfo, transportDetails, payload.input.transportRequest)
     recordStage('VALIDATE_TRANSPORT', true)
 

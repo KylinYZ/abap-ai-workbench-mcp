@@ -78,10 +78,8 @@ export class DdicPrimitiveCreationAdapter implements RepositoryObjectCreationAda
     this.policy.assertMutationAllowed(name)
     this.policy.assertTransportablePackage(packageName)
 
-    const [targetMatches, packageMatches] = await Promise.all([
-      this.client.searchObject(name, definition.adtType, 10),
-      this.client.searchObject(packageName, 'DEVC/K', 10)
-    ])
+    const targetMatches = await this.client.searchObject(name, definition.adtType, 10)
+    const packageMatches = await this.client.searchObject(packageName, 'DEVC/K', 10)
     assertTargetAbsent(targetMatches, name, definition.adtType)
     const packageObject = packageMatches.find(item => item['adtcore:name'].toUpperCase() === packageName
       && item['adtcore:type'].toUpperCase() === 'DEVC/K')
@@ -97,10 +95,8 @@ export class DdicPrimitiveCreationAdapter implements RepositoryObjectCreationAda
     if (!this.client.validateNewObject) throw new Error('Controlled DDIC primitive validation is unavailable in this ADT client.')
     const validation = await this.client.validateNewObject(validationOptions(definition, name, description, packageName))
     assertValidation(validation, name)
-    const [transportInfo, transportDetails] = await Promise.all([
-      this.client.transportInfo(packageObject['adtcore:uri'], packageName, 'I'),
-      this.client.transportDetails(transportRequest)
-    ])
+    const transportInfo = await this.client.transportInfo(packageObject['adtcore:uri'], packageName, 'I')
+    const transportDetails = await this.client.transportDetails(transportRequest)
     assertTransportAvailable(transportInfo, transportDetails, transportRequest)
 
     const compatibility = this.kind === 'DATA_ELEMENT'
@@ -160,10 +156,8 @@ export class DdicPrimitiveCreationAdapter implements RepositoryObjectCreationAda
     if (payload.kind === 'DATA_ELEMENT' && (payload.properties as DataElementProperties).typeName) {
       await assertDomainReference(this.client, (payload.properties as DataElementProperties).typeName)
     }
-    const [transportInfo, transportDetails] = await Promise.all([
-      this.client.transportInfo(payload.packageUrl, payload.packageName, 'I'),
-      this.client.transportDetails(payload.transportRequest)
-    ])
+    const transportInfo = await this.client.transportInfo(payload.packageUrl, payload.packageName, 'I')
+    const transportDetails = await this.client.transportDetails(payload.transportRequest)
     assertTransportAvailable(transportInfo, transportDetails, payload.transportRequest)
     recordStage('VALIDATE_TRANSPORT', true)
 

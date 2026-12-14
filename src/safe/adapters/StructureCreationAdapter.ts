@@ -55,10 +55,10 @@ export class StructureCreationAdapter implements RepositoryObjectCreationAdapter
     assertStructureSource(name, source)
     this.policy.assertMutationAllowed(name)
     this.policy.assertTransportablePackage(packageName)
-    const [targetMatches, packageMatches] = await Promise.all([
-      creationPreviewRead('OBJECT_SEARCH', '/sap/bc/adt/repository/informationsystem/search', () => this.client.searchObject(name, 'TABL/DS', 10)),
-      creationPreviewRead('PACKAGE_SEARCH', '/sap/bc/adt/repository/informationsystem/search', () => this.client.searchObject(packageName, 'DEVC/K', 10))
-    ])
+    const targetMatches = await creationPreviewRead('OBJECT_SEARCH', '/sap/bc/adt/repository/informationsystem/search',
+      () => this.client.searchObject(name, 'TABL/DS', 10))
+    const packageMatches = await creationPreviewRead('PACKAGE_SEARCH', '/sap/bc/adt/repository/informationsystem/search',
+      () => this.client.searchObject(packageName, 'DEVC/K', 10))
     assertTargetAbsent(targetMatches, name, 'TABL/DS')
     const packageObject = packageMatches.find(item => item['adtcore:name'].toUpperCase() === packageName && item['adtcore:type'].toUpperCase() === 'DEVC/K')
     if (!packageObject) throw new Error(`Package ${packageName} was not found.`)
@@ -66,10 +66,10 @@ export class StructureCreationAdapter implements RepositoryObjectCreationAdapter
     const input = identityInput(this.policy, packageMetadata, { name, description, packageName, transportRequest })
     assertValidation(await creationPreviewRead('OBJECT_VALIDATION', '/sap/bc/adt/ddic/structures/validation', () => validateStructure(this.client, input)), name)
     const contentType = await resolveStructureContentType(this.client)
-    const [transportInfo, transportDetails] = await Promise.all([
-      creationPreviewRead('CTS_PREFLIGHT', '/sap/bc/adt/cts/transportchecks', () => this.client.transportInfo(packageObject['adtcore:uri'], packageName, 'I')),
-      creationPreviewRead('CTS_DETAILS', `/sap/bc/adt/cts/transportrequests/${transportRequest}`, () => this.client.transportDetails(transportRequest))
-    ])
+    const transportInfo = await creationPreviewRead('CTS_PREFLIGHT', '/sap/bc/adt/cts/transportchecks',
+      () => this.client.transportInfo(packageObject['adtcore:uri'], packageName, 'I'))
+    const transportDetails = await creationPreviewRead('CTS_DETAILS', `/sap/bc/adt/cts/transportrequests/${transportRequest}`,
+      () => this.client.transportDetails(transportRequest))
     assertTransportAvailable(transportInfo, transportDetails, transportRequest)
     const objectUrl = controlledStructureUrl(name)
     const sourceUrl = controlledStructureSourceUrl(name)
@@ -93,10 +93,8 @@ export class StructureCreationAdapter implements RepositoryObjectCreationAdapter
     assertValidation(await validateStructure(this.client, payload.input), payload.input.name)
     const currentContentType = await resolveStructureContentType(this.client)
     if (currentContentType !== payload.contentType) throw new Error('ADT structure creation content type changed after preview.')
-    const [transportInfo, transportDetails] = await Promise.all([
-      this.client.transportInfo(payload.packageUrl, payload.input.packageName, 'I'),
-      this.client.transportDetails(payload.input.transportRequest)
-    ])
+    const transportInfo = await this.client.transportInfo(payload.packageUrl, payload.input.packageName, 'I')
+    const transportDetails = await this.client.transportDetails(payload.input.transportRequest)
     assertTransportAvailable(transportInfo, transportDetails, payload.input.transportRequest)
     recordStage('VALIDATE_TRANSPORT', true)
     try {

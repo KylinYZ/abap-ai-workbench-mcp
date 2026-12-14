@@ -51,11 +51,9 @@ export class ServiceBindingCreationAdapter implements RepositoryObjectCreationAd
     this.policy.assertTransportablePackage(input.packageName)
     assertBindingCategory(input.bindingType, input.bindingCategory)
 
-    const [targetMatches, packageMatches, serviceDefinitionMatches] = await Promise.all([
-      this.client.searchObject(input.name, 'SRVB/SVB', 10),
-      this.client.searchObject(input.packageName, 'DEVC/K', 10),
-      this.client.searchObject(input.serviceDefinition, 'SRVD/SRV', 10)
-    ])
+    const targetMatches = await this.client.searchObject(input.name, 'SRVB/SVB', 10)
+    const packageMatches = await this.client.searchObject(input.packageName, 'DEVC/K', 10)
+    const serviceDefinitionMatches = await this.client.searchObject(input.serviceDefinition, 'SRVD/SRV', 10)
     assertTargetAbsent(targetMatches, input.name, 'SRVB/SVB')
     const packageObject = exactMatch(packageMatches, input.packageName, 'DEVC/K')
     if (!packageObject) throw new Error(`Package ${input.packageName} was not found.`)
@@ -83,10 +81,8 @@ export class ServiceBindingCreationAdapter implements RepositoryObjectCreationAd
     const validate = this.client.validateControlledServiceBinding
     if (!validate) throw new Error('The ADT client does not expose controlled service binding validation.')
     assertValidation(await validate.call(this.client, controlledInput), input.name)
-    const [transportInfo, transportDetails] = await Promise.all([
-      this.client.transportInfo(packageObject['adtcore:uri'], input.packageName, 'I'),
-      this.client.transportDetails(input.transportRequest)
-    ])
+    const transportInfo = await this.client.transportInfo(packageObject['adtcore:uri'], input.packageName, 'I')
+    const transportDetails = await this.client.transportDetails(input.transportRequest)
     assertTransportAvailable(transportInfo, transportDetails, input.transportRequest)
     const bindingUrl = controlledServiceBindingUrl(input.name)
     return {
@@ -122,10 +118,8 @@ export class ServiceBindingCreationAdapter implements RepositoryObjectCreationAd
     const create = this.client.createControlledServiceBinding
     if (!validate || !create) throw new Error('The ADT client does not expose controlled service binding operations.')
     assertValidation(await validate.call(this.client, input), input.name)
-    const [transportInfo, transportDetails] = await Promise.all([
-      this.client.transportInfo(payload.packageUrl, input.packageName, 'I'),
-      this.client.transportDetails(input.transportRequest)
-    ])
+    const transportInfo = await this.client.transportInfo(payload.packageUrl, input.packageName, 'I')
+    const transportDetails = await this.client.transportDetails(input.transportRequest)
     assertTransportAvailable(transportInfo, transportDetails, input.transportRequest)
     recordStage('VALIDATE_TRANSPORT', true)
 

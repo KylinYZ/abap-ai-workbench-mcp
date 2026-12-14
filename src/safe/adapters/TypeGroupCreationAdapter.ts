@@ -53,10 +53,8 @@ export class TypeGroupCreationAdapter implements RepositoryObjectCreationAdapter
     assertTypeGroupSource(name, source)
     this.policy.assertMutationAllowed(name)
     this.policy.assertTransportablePackage(packageName)
-    const [targetMatches, packageMatches] = await Promise.all([
-      this.client.searchObject(name, 'TYPE/DG', 10),
-      this.client.searchObject(packageName, 'DEVC/K', 10)
-    ])
+    const targetMatches = await this.client.searchObject(name, 'TYPE/DG', 10)
+    const packageMatches = await this.client.searchObject(packageName, 'DEVC/K', 10)
     assertTargetAbsent(targetMatches, name, 'TYPE/DG')
     const packageObject = packageMatches.find(item => item['adtcore:name'].toUpperCase() === packageName
       && item['adtcore:type'].toUpperCase() === 'DEVC/K')
@@ -65,10 +63,8 @@ export class TypeGroupCreationAdapter implements RepositoryObjectCreationAdapter
     const input = identityInput(this.policy, packageMetadata, { name, description, packageName, transportRequest })
     assertValidation(await validateTypeGroup(this.client, input), name)
     const contentType = await resolveTypeGroupContentType(this.client)
-    const [transportInfo, transportDetails] = await Promise.all([
-      this.client.transportInfo(packageObject['adtcore:uri'], packageName, 'I'),
-      this.client.transportDetails(transportRequest)
-    ])
+    const transportInfo = await this.client.transportInfo(packageObject['adtcore:uri'], packageName, 'I')
+    const transportDetails = await this.client.transportDetails(transportRequest)
     assertTransportAvailable(transportInfo, transportDetails, transportRequest)
     const objectUrl = controlledTypeGroupUrl(name)
     const sourceUrl = controlledTypeGroupSourceUrl(name)
@@ -100,10 +96,8 @@ export class TypeGroupCreationAdapter implements RepositoryObjectCreationAdapter
     assertValidation(await validateTypeGroup(this.client, payload.input), payload.input.name)
     const currentContentType = await resolveTypeGroupContentType(this.client)
     if (currentContentType !== payload.contentType) throw new Error('ADT type group creation content type changed after preview.')
-    const [transportInfo, transportDetails] = await Promise.all([
-      this.client.transportInfo(payload.packageUrl, payload.input.packageName, 'I'),
-      this.client.transportDetails(payload.input.transportRequest)
-    ])
+    const transportInfo = await this.client.transportInfo(payload.packageUrl, payload.input.packageName, 'I')
+    const transportDetails = await this.client.transportDetails(payload.input.transportRequest)
     assertTransportAvailable(transportInfo, transportDetails, payload.input.transportRequest)
     recordStage('VALIDATE_TRANSPORT', true)
 
@@ -303,10 +297,8 @@ async function provePostCreateTypeGroupOwnership(
     || !sameControlledMasterSystem(metadata['adtcore:masterSystem'], input.masterSystem)) {
     throw new Error(`SAP active type group metadata for ${input.name} does not prove ownership.`)
   }
-  const [transportInfo, transportDetails] = await Promise.all([
-    client.transportInfo(objectUrl, input.packageName, 'I'),
-    client.transportDetails(input.transportRequest)
-  ])
+  const transportInfo = await client.transportInfo(objectUrl, input.packageName, 'I')
+  const transportDetails = await client.transportDetails(input.transportRequest)
   assertTransportAvailable(transportInfo, transportDetails, input.transportRequest)
   if (String(transportInfo.OBJECTNAME || transportInfo.LOCKS?.OBJECT_KEY?.OBJ_NAME || '').toUpperCase() !== input.name
     || String(transportInfo.URI || '') !== objectUrl) {

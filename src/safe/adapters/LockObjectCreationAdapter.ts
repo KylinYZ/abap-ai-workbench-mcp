@@ -45,11 +45,9 @@ export class LockObjectCreationAdapter implements RepositoryObjectCreationAdapte
     const transportRequest = this.policy.assertTransportFormat(String(request.transportRequest || ''))
     this.policy.assertMutationAllowed(policyName)
     this.policy.assertTransportablePackage(packageName)
-    const [targetMatches, packageMatches, tableMatches] = await Promise.all([
-      this.client.searchObject(name, 'ENQU/DL', 10),
-      this.client.searchObject(packageName, 'DEVC/K', 10),
-      this.client.searchObject(primaryTable, 'TABL/DT', 10)
-    ])
+    const targetMatches = await this.client.searchObject(name, 'ENQU/DL', 10)
+    const packageMatches = await this.client.searchObject(packageName, 'DEVC/K', 10)
+    const tableMatches = await this.client.searchObject(primaryTable, 'TABL/DT', 10)
     assertTargetAbsent(targetMatches, name, 'ENQU/DL')
     const packageObject = packageMatches.find(item => item['adtcore:name'].toUpperCase() === packageName && item['adtcore:type'].toUpperCase() === 'DEVC/K')
     if (!packageObject) throw new Error(`Package ${packageName} was not found.`)
@@ -59,10 +57,8 @@ export class LockObjectCreationAdapter implements RepositoryObjectCreationAdapte
     const input = identityInput(this.policy, packageMetadata, { name, description, packageName, primaryTable, transportRequest })
     assertValidation(await validateLockObject(this.client, input), name)
     const contentType = await resolveLockObjectContentType(this.client)
-    const [transportInfo, transportDetails] = await Promise.all([
-      this.client.transportInfo(packageObject['adtcore:uri'], packageName, 'I'),
-      this.client.transportDetails(transportRequest)
-    ])
+    const transportInfo = await this.client.transportInfo(packageObject['adtcore:uri'], packageName, 'I')
+    const transportDetails = await this.client.transportDetails(transportRequest)
     assertTransportAvailable(transportInfo, transportDetails, transportRequest)
     const objectUrl = controlledLockObjectUrl(name)
     return {
@@ -97,10 +93,8 @@ export class LockObjectCreationAdapter implements RepositoryObjectCreationAdapte
     assertValidation(await validateLockObject(this.client, payload.input), payload.input.name)
     const currentContentType = await resolveLockObjectContentType(this.client)
     if (currentContentType !== payload.contentType) throw new Error('ADT lock object creation content type changed after preview.')
-    const [transportInfo, transportDetails] = await Promise.all([
-      this.client.transportInfo(payload.packageUrl, payload.input.packageName, 'I'),
-      this.client.transportDetails(payload.input.transportRequest)
-    ])
+    const transportInfo = await this.client.transportInfo(payload.packageUrl, payload.input.packageName, 'I')
+    const transportDetails = await this.client.transportDetails(payload.input.transportRequest)
     assertTransportAvailable(transportInfo, transportDetails, payload.input.transportRequest)
     recordStage('VALIDATE_TRANSPORT', true)
     let creation

@@ -63,10 +63,10 @@ export class DatabaseTableCreationAdapter implements RepositoryObjectCreationAda
     const source = buildDatabaseTableDdl({ name, description, fields } satisfies DatabaseTableDefinitionInput)
     const settings = normalizeSettings(request.technicalSettings)
 
-    const [targetMatches, packageMatches] = await Promise.all([
-      creationPreviewRead('OBJECT_SEARCH', '/sap/bc/adt/repository/informationsystem/search', () => this.client.searchObject(name, 'TABL/DT', 10)),
-      creationPreviewRead('PACKAGE_SEARCH', '/sap/bc/adt/repository/informationsystem/search', () => this.client.searchObject(packageName, 'DEVC/K', 10))
-    ])
+    const targetMatches = await creationPreviewRead('OBJECT_SEARCH', '/sap/bc/adt/repository/informationsystem/search',
+      () => this.client.searchObject(name, 'TABL/DT', 10))
+    const packageMatches = await creationPreviewRead('PACKAGE_SEARCH', '/sap/bc/adt/repository/informationsystem/search',
+      () => this.client.searchObject(packageName, 'DEVC/K', 10))
     assertTargetAbsent(targetMatches, name, 'TABL/DT')
     const parent = packageMatches.find(item => item['adtcore:name'].toUpperCase() === packageName && item['adtcore:type'].toUpperCase() === 'DEVC/K')
     if (!parent) throw new Error(`Package ${packageName} was not found.`)
@@ -107,10 +107,10 @@ export class DatabaseTableCreationAdapter implements RepositoryObjectCreationAda
       throw new Error(`Package ${packageName} did not expose the identity metadata required for controlled creation.`)
     }
     if (context?.basisRelease !== 751) assertValidation(await this.validateShell(name, description), name)
-    const [transportInfo, transportDetails] = await Promise.all([
-      creationPreviewRead('CTS_PREFLIGHT', '/sap/bc/adt/cts/transportchecks', () => this.client.transportInfo(parent['adtcore:uri'], packageName, 'I')),
-      creationPreviewRead('CTS_DETAILS', `/sap/bc/adt/cts/transportrequests/${transportRequest}`, () => this.client.transportDetails(transportRequest))
-    ])
+    const transportInfo = await creationPreviewRead('CTS_PREFLIGHT', '/sap/bc/adt/cts/transportchecks',
+      () => this.client.transportInfo(parent['adtcore:uri'], packageName, 'I'))
+    const transportDetails = await creationPreviewRead('CTS_DETAILS', `/sap/bc/adt/cts/transportrequests/${transportRequest}`,
+      () => this.client.transportDetails(transportRequest))
     assertTransportAvailable(transportInfo, transportDetails, transportRequest)
     return {
       target: { objectKind: 'DATABASE_TABLE', objectName: name, adtType: 'TABL/DT', parentName: packageName },
@@ -157,10 +157,8 @@ export class DatabaseTableCreationAdapter implements RepositoryObjectCreationAda
     assertTargetAbsent(await this.client.searchObject(payload.name, 'TABL/DT', 10), payload.name, 'TABL/DT')
     recordStage('REVALIDATE_ABSENCE', true)
     assertValidation(await this.client.validateControlledTableShell(payload), payload.name)
-    const [transportInfo, transportDetails] = await Promise.all([
-      this.client.transportInfo(payload.packageUrl, payload.packageName, 'I'),
-      this.client.transportDetails(payload.transportRequest)
-    ])
+    const transportInfo = await this.client.transportInfo(payload.packageUrl, payload.packageName, 'I')
+    const transportDetails = await this.client.transportDetails(payload.transportRequest)
     assertTransportAvailable(transportInfo, transportDetails, payload.transportRequest)
     recordStage('VALIDATE_TRANSPORT', true)
 

@@ -53,10 +53,8 @@ export class TableTypeCreationAdapter implements RepositoryObjectCreationAdapter
     this.policy.assertMutationAllowed(name)
     this.policy.assertTransportablePackage(packageName)
 
-    const [targetMatches, packageMatches] = await Promise.all([
-      this.client.searchObject(name, 'TTYP/DA', 10),
-      this.client.searchObject(packageName, 'DEVC/K', 10)
-    ])
+    const targetMatches = await this.client.searchObject(name, 'TTYP/DA', 10)
+    const packageMatches = await this.client.searchObject(packageName, 'DEVC/K', 10)
     assertTargetAbsent(targetMatches, name, 'TTYP/DA')
     const packageObject = packageMatches.find(item => item['adtcore:name'].toUpperCase() === packageName
       && item['adtcore:type'].toUpperCase() === 'DEVC/K')
@@ -64,10 +62,8 @@ export class TableTypeCreationAdapter implements RepositoryObjectCreationAdapter
     const packageMetadata = await this.client.readControlledPackage(packageName)
     const input = identityInput(this.policy, packageMetadata, { name, description, packageName, transportRequest })
     assertValidation(await validateTableType(this.client, input), name)
-    const [transportInfo, transportDetails] = await Promise.all([
-      this.client.transportInfo(packageObject['adtcore:uri'], packageName, 'I'),
-      this.client.transportDetails(transportRequest)
-    ])
+    const transportInfo = await this.client.transportInfo(packageObject['adtcore:uri'], packageName, 'I')
+    const transportDetails = await this.client.transportDetails(transportRequest)
     assertTransportAvailable(transportInfo, transportDetails, transportRequest)
     const objectUrl = controlledTableTypeUrl(name)
     return {
@@ -112,10 +108,8 @@ export class TableTypeCreationAdapter implements RepositoryObjectCreationAdapter
       throw new Error('ADT ABAP type capabilities changed after preview.')
     }
     assertValidation(await validateTableType(this.client, payload.input), payload.input.name)
-    const [transportInfo, transportDetails] = await Promise.all([
-      this.client.transportInfo(payload.packageUrl, payload.input.packageName, 'I'),
-      this.client.transportDetails(payload.input.transportRequest)
-    ])
+    const transportInfo = await this.client.transportInfo(payload.packageUrl, payload.input.packageName, 'I')
+    const transportDetails = await this.client.transportDetails(payload.input.transportRequest)
     assertTransportAvailable(transportInfo, transportDetails, payload.input.transportRequest)
     recordStage('VALIDATE_TRANSPORT', true)
 
