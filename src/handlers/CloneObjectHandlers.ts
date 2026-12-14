@@ -40,7 +40,7 @@ export interface CloneObjectConfirmationOptions {
 
 export class CloneObjectHandlers {
   constructor(
-    private readonly workflow: CloneObjectWorkflow,
+    private readonly workflow: Pick<CloneObjectWorkflow, 'preview' | 'applyConfirmed' | 'status'>,
     private readonly confirmation: CloneObjectConfirmationOptions
   ) {}
 

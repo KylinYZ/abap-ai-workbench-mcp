@@ -12,6 +12,7 @@ import type { ToolDefinition } from '../types/tools.js';
 import { SafeAbapError } from '../safe/errors.js';
 import type { Ui5WriteWorkflow } from '../safe/Ui5WriteWorkflow.js';
 import { serializeJsonText } from '../lib/jsonResponse';
+import { rethrowControlledConfirmationError } from './controlledConfirmationError.js';
 
 export const UI5_WRITE_TOOL_NAMES = new Set(['previewUi5Operation', 'applyUi5Operation', 'getUi5OperationStatus']);
 
@@ -107,8 +108,7 @@ export class Ui5WriteHandlers {
       }
       throw new McpError(ErrorCode.MethodNotFound, `Unknown UI5 write tool: ${toolName}`);
     } catch (error) {
-      if (error instanceof McpError || error instanceof SafeAbapError) throw error;
-      throw new McpError(ErrorCode.InternalError, `${toolName} failed.`);
+      rethrowControlledConfirmationError(toolName, error);
     }
   }
 

@@ -42,7 +42,7 @@ export interface RenameConfirmationOptions {
 
 export class RenameControlledHandlers {
   constructor(
-    private readonly workflow: RenameControlledWorkflow,
+    private readonly workflow: Pick<RenameControlledWorkflow, 'preview' | 'applyConfirmed' | 'status'>,
     private readonly confirmation: RenameConfirmationOptions
   ) {}
 
@@ -74,7 +74,7 @@ export class RenameControlledHandlers {
       },
       {
         name: 'applyControlledRename',
-        description: 'Open one native confirmation and apply one frozen rename plan exactly once: creates the new object via the controlled creation chain (shell, lock, source write, syntax check, activation, source-hash verification) and deletes the old object via the controlled cleanup chain. If the delete fails, the new object is kept and the old is left untouched (partial rename).',
+        description: 'Apply one confirmed rename plan exactly once. Creates and verifies the new object, then checks the old source under lock before cleanup. A partial result keeps the new object; verify the old object and transport entries before any further action.',
         inputSchema: {
           type: 'object', additionalProperties: false,
           properties: { renamePlanId: { type: 'string', description: 'Plan id from previewControlledRename.', minLength: 1 } },
@@ -99,17 +99,18 @@ export class RenameControlledHandlers {
   async handle(toolName: string, argumentsValue: Record<string, unknown> = {}): Promise<Record<string, any>> {
     try {
       if (toolName === 'previewControlledRename') {
-        return success(await this.workflow.preview(argumentsValue as never));
+        return response(await this.workflow.preview(argumentsValue as never));
       }
       if (toolName === 'applyControlledRename') {
         const planId = String(argumentsValue.renamePlanId || '');
         if (!planId) throw new McpError(ErrorCode.InvalidParams, 'applyControlledRename requires renamePlanId.');
         // 原生确认（form elicitation）→ 单次执行
         await this.confirm(planId);
-        return success(await this.workflow.applyConfirmed(planId));
+        const result = await this.workflow.applyConfirmed(planId);
+        return response(result, result.status === 'partial' ? 'partial' : 'success');
       }
       if (toolName === 'getControlledRenameStatus') {
-        return success(await Promise.resolve(this.workflow.status(String(argumentsValue.renamePlanId || ''))));
+        return response(await Promise.resolve(this.workflow.status(String(argumentsValue.renamePlanId || ''))));
       }
       throw new McpError(ErrorCode.MethodNotFound, `Unknown controlled rename tool: ${toolName}`);
     } catch (error) {
@@ -143,8 +144,8 @@ export class RenameControlledHandlers {
   }
 }
 
-function success(result: unknown): Record<string, any> {
-  const structuredContent = { status: 'success', result };
+function response(result: unknown, status: 'success' | 'partial' = 'success'): Record<string, any> {
+  const structuredContent = { status, result };
   return {
     content: [{ type: 'text', text: serializeJsonText(structuredContent) }],
     structuredContent

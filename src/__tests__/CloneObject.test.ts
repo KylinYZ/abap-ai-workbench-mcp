@@ -105,6 +105,22 @@ describe('CloneObjectWorkflow', () => {
     expect(audit.append).toHaveBeenCalledWith(expect.objectContaining({ eventType: 'CLONE_PREVIEW_CREATED' }));
   });
 
+  it('expires exactly at the advertised deadline even when storage happens later', async () => {
+    const { http, delegate } = makeWorkflow(PROGRAM_SOURCE('zvsrc'));
+    let time = 1000;
+    const workflow = new CloneObjectWorkflow({
+      http, creation: delegate, policy: policy as never, audit, now: () => time++
+    }, 500);
+    const preview = await workflow.preview({
+      objectType: 'PROGRAM', sourceName: 'ZVSRC', targetName: 'ZVDST', packageName: 'Z001', transport: 'S4HK900009'
+    });
+    const { clonePlanId, expiresAt } = preview.plan as { clonePlanId: string; expiresAt: string };
+    time = Date.parse(expiresAt) - 1;
+    expect(workflow.status(clonePlanId).status).toBe('PREVIEWED');
+    await expect(workflow.applyConfirmed(clonePlanId)).rejects.toMatchObject({ code: 'PLAN_EXPIRED' });
+    expect(delegate.preview).not.toHaveBeenCalled();
+  });
+
   it('delegates apply to the controlled creation chain with the renamed frozen source', async () => {
     const { workflow, delegate } = makeWorkflow(PROGRAM_SOURCE('zvsrc'));
     const preview = await workflow.preview({

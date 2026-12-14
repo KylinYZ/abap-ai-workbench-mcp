@@ -48,17 +48,18 @@ export interface DescriptionInfo {
 
 /** ADT HTTP 端口（本项目 AdtHTTP 的窄视图）。 */
 export interface DescriptionHttp {
-  request(url: string, init: { method: string; headers?: Record<string, string>; body?: string }): Promise<{
+  request(url: string, init: { method: 'GET' | 'PUT'; headers?: Record<string, string>; body?: string }): Promise<{
     status: number;
     body: string;
-    headers: Record<string, string>;
+    headers: Record<string, unknown>;
   }>;
 }
 
 /** 读对象主 XML（Accept 通配；PUT 需要回传原 Content-Type）。 */
 export async function readObjectMetadata(h: DescriptionHttp, objectURL: string): Promise<ObjectMetadata> {
   const response = await h.request(objectURL, { method: 'GET', headers: { Accept: '*/*' } });
-  let contentType = response.headers?.['content-type'] ?? response.headers?.['Content-Type'] ?? '';
+  const header = response.headers?.['content-type'] ?? response.headers?.['Content-Type'];
+  let contentType = typeof header === 'string' ? header : '';
   const semi = contentType.indexOf(';');
   if (semi >= 0) contentType = contentType.slice(0, semi).trim();
   return { body: response.body, contentType };
@@ -104,6 +105,8 @@ export async function setDescription(
     name: string;
     description: string;
     transport?: string;
+    assertCurrent?: (current: DescriptionInfo) => void;
+    onPut?: () => void;
   }
 ): Promise<{ objectURL: string; oldDescription: string; newDescription: string; limit: number; sameValue: boolean }> {
   const objectURL = descriptionObjectURL(input.objectType, input.name);
@@ -116,6 +119,7 @@ export async function setDescription(
   // 预读：取旧描述与长度限制
   const before = await readObjectMetadata(h, objectURL);
   const info = descriptionOf(before.body);
+  input.assertCurrent?.(info);
   if (info.limit > 0 && [...description].length > info.limit) {
     throw new Error(`the description is ${[...description].length} characters; ${objectURL} allows ${info.limit}`);
   }
@@ -136,9 +140,11 @@ export async function setDescription(
     }
     const underLock = await readObjectMetadata(h, objectURL);
     const current = descriptionOf(underLock.body);
+    input.assertCurrent?.(current);
     const updated = replaceDescriptionAttribute(underLock.body, description);
     const params = new URLSearchParams({ lockHandle });
     if (input.transport) params.set('corrNr', input.transport);
+    input.onPut?.();
     await h.request(`${objectURL}?${params.toString()}`, {
       method: 'PUT',
       headers: { 'Content-Type': underLock.contentType || 'application/vnd.sap.as+xml' },

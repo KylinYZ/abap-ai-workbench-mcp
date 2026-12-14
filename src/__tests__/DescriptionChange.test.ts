@@ -98,7 +98,7 @@ describe('DescriptionChangeWorkflow', () => {
     request: jest.fn(async () => ({ status: 200, body: METADATA(description), headers: { 'content-type': 'application/xml' } }))
   });
 
-  function buildWorkflow(http: unknown, locks?: unknown) {
+  function buildWorkflow(http: unknown, locks?: unknown, now?: () => number, ttlMs?: number, maxEntries?: number) {
     return new DescriptionChangeWorkflow({
       http: http as never,
       locks: (locks ?? {
@@ -106,8 +106,9 @@ describe('DescriptionChangeWorkflow', () => {
         unLock: jest.fn().mockResolvedValue({})
       }) as never,
       policy: policy as never,
-      audit: audit as never
-    });
+      audit: audit as never,
+      now
+    }, ttlMs, maxEntries);
   }
 
   it('freezes a preview plan after read-only inspection', async () => {
@@ -150,6 +151,89 @@ describe('DescriptionChangeWorkflow', () => {
     // 这里用未消费 plan 的 status 查询 + 双 planId 场景验证拒绝逻辑：
     expect(workflow.status(planId).status).toBe('PREVIEWED');
     await expect(buildWorkflow(metadataHttp('X')).applyConfirmed('nonexistent')).rejects.toMatchObject({ code: 'PLAN_NOT_FOUND' });
+  });
+
+  it('rejects a stale preview even when the description now equals the proposed value', async () => {
+    let current = 'Old';
+    const http = makeHttp(() => ({ status: 200, body: METADATA(current), headers: {} }));
+    const locks = { lock: jest.fn(), unLock: jest.fn() };
+    const workflow = buildWorkflow(http, locks);
+    const { plan } = await workflow.preview({ objectType: 'PROG', name: 'ZTEST', description: 'New' }) as any;
+    current = 'New';
+    await expect(workflow.applyConfirmed(plan.descriptionPlanId)).rejects.toMatchObject({ code: 'STATE_DRIFT' });
+    expect(workflow.status(plan.descriptionPlanId).status).toBe('FAILED');
+    expect(locks.lock).not.toHaveBeenCalled();
+    expect(http.request.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'GET']);
+  });
+
+  it('rejects drift occurring during lock acquisition and releases the handle without PUT', async () => {
+    let clock = 0;
+    let current = 'Old';
+    const http = makeHttp(() => ({ status: 200, body: METADATA(current), headers: {} }));
+    const locks = {
+      lock: jest.fn(async () => { current = 'Changed while acquiring the lock'; return { LOCK_HANDLE: 'H' }; }),
+      unLock: jest.fn().mockResolvedValue(undefined)
+    };
+    const workflow = buildWorkflow(http, locks, () => clock, 10);
+    const { plan } = await workflow.preview({ objectType: 'PROG', name: 'ZTEST', description: 'New' }) as any;
+    await expect(workflow.applyConfirmed(plan.descriptionPlanId)).rejects.toMatchObject({ code: 'STATE_DRIFT' });
+    expect(http.request.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'GET', 'GET']);
+    expect(locks.unLock).toHaveBeenCalledWith('/sap/bc/adt/programs/programs/ztest', 'H');
+    clock = 10;
+    expect(workflow.status(plan.descriptionPlanId).status).toBe('FAILED');
+    await expect(workflow.applyConfirmed(plan.descriptionPlanId)).rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
+  });
+
+  it('keeps the plan APPLYING across TTL and allows only one PUT', async () => {
+    let clock = 0;
+    let current = 'Old';
+    let grantLock!: (handle: { lockHandle: string }) => void;
+    const pendingLock = new Promise<{ lockHandle: string }>(resolve => { grantLock = resolve; });
+    const locks = { lock: jest.fn(() => pendingLock), unLock: jest.fn().mockResolvedValue(undefined) };
+    const http = makeHttp((_url, init) => {
+      if (init.method === 'PUT') current = 'New';
+      return { status: 200, body: METADATA(current), headers: {} };
+    });
+    const workflow = buildWorkflow(http, locks, () => clock, 10, 1);
+    const input = { objectType: 'PROG', name: 'ZTEST', description: 'New' } as const;
+    const { plan } = await workflow.preview(input) as any;
+    const applying = workflow.applyConfirmed(plan.descriptionPlanId);
+    clock = 10;
+    expect(workflow.status(plan.descriptionPlanId).status).toBe('APPLYING');
+    await expect(workflow.applyConfirmed(plan.descriptionPlanId)).rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
+    await expect(workflow.preview(input)).rejects.toMatchObject({ code: 'PLAN_CAPACITY_FULL' });
+    grantLock({ lockHandle: 'H' });
+    await expect(applying).resolves.toMatchObject({ plan: { status: 'SUCCEEDED' } });
+    expect(workflow.status(plan.descriptionPlanId).status).toBe('SUCCEEDED');
+    expect(locks.lock).toHaveBeenCalledTimes(1);
+    expect(http.request.mock.calls.filter(([, init]) => init.method === 'PUT')).toHaveLength(1);
+  });
+
+  it('expires an unconsumed plan at its advertised TTL', async () => {
+    let clock = 0;
+    const http = metadataHttp('Old');
+    const workflow = buildWorkflow(http, undefined, () => clock, 10);
+    const { plan } = await workflow.preview({ objectType: 'PROG', name: 'ZTEST', description: 'New' }) as any;
+    expect(plan.expiresAt).toBe(new Date(10).toISOString());
+    clock = 10;
+    expect(workflow.status(plan.descriptionPlanId).status).toBe('EXPIRED');
+    await expect(workflow.applyConfirmed(plan.descriptionPlanId)).rejects.toMatchObject({ code: 'PLAN_EXPIRED' });
+    expect(http.request).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports UNKNOWN_OUTCOME after attempting PUT and releases the handle', async () => {
+    let clock = 0;
+    const http = makeHttp((_url, init) => {
+      if (init.method === 'PUT') throw new Error('PUT timeout');
+      return { status: 200, body: METADATA('Old'), headers: {} };
+    });
+    const locks = { lock: jest.fn().mockResolvedValue({ lockHandle: 'H' }), unLock: jest.fn().mockResolvedValue(undefined) };
+    const workflow = buildWorkflow(http, locks, () => clock, 10);
+    const { plan } = await workflow.preview({ objectType: 'PROG', name: 'ZTEST', description: 'New' }) as any;
+    await expect(workflow.applyConfirmed(plan.descriptionPlanId)).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME' });
+    expect(locks.unLock).toHaveBeenCalledTimes(1);
+    clock = 10;
+    expect(workflow.status(plan.descriptionPlanId).status).toBe('UNKNOWN_OUTCOME');
   });
 
   it('validates inputs before any SAP access', async () => {

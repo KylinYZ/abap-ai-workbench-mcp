@@ -18,6 +18,7 @@
  * 范围：PROG/CLAS/INTF/INCL 四类（对齐 VSP DescriptionObjectURL 常用子集）。
  */
 import { SafeAbapError } from './errors.js';
+import { BoundedPlanStore } from './BoundedPlanStore.js';
 import type { SafetyPolicy } from './SafetyPolicy.js';
 import type { AuditEvent } from './AuditLogger.js';
 import {
@@ -47,7 +48,7 @@ export interface DescriptionChangePlanView {
   descriptionPlanId: string;
   createdAt: string;
   expiresAt: string;
-  status: 'PREVIEWED' | 'SUCCEEDED' | 'FAILED' | 'UNKNOWN_OUTCOME' | 'EXPIRED';
+  status: 'PREVIEWED' | 'APPLYING' | 'SUCCEEDED' | 'FAILED' | 'UNKNOWN_OUTCOME' | 'EXPIRED';
   systemHost: string;
   client: string;
   systemRole: string;
@@ -61,48 +62,10 @@ export interface DescriptionChangePlanView {
 }
 
 interface DescriptionChangePlan extends DescriptionChangePlanView {
+  expiresAtMs: number;
   transport?: string;
   context: { systemHost: string; client: string; sapUser: string; systemRole: string; toolProfile: string };
   newDescriptionValue: string;
-}
-
-export class DescriptionChangePlanStore {
-  private readonly plans = new Map<string, DescriptionChangePlan & { expiresAtMs: number }>();
-
-  constructor(
-    private readonly ttlMs: number = DEFAULT_TTL_MS,
-    private readonly now: () => number = () => Date.now(),
-    private readonly idFactory: () => string = () => globalThis.crypto.randomUUID()
-  ) {}
-
-  create(plan: DescriptionChangePlan): DescriptionChangePlan {
-    const stored: DescriptionChangePlan & { expiresAtMs: number } = {
-      ...plan,
-      expiresAtMs: this.now() + this.ttlMs
-    };
-    this.plans.set(plan.descriptionPlanId, stored);
-    return plan;
-  }
-
-  /** 取 plan 并校验上下文绑定（跨 host/client/user/role/profile 重放拒绝）。 */
-  getForContext(planId: string, context: DescriptionChangePlan['context']): DescriptionChangePlan {
-    const plan = this.plans.get(planId);
-    if (!plan) throw new SafeAbapError('PLAN_NOT_FOUND', 'description-plan', 'Description change plan does not exist.');
-    if (plan.context.systemHost !== context.systemHost || plan.context.client !== context.client
-      || plan.context.sapUser !== context.sapUser || plan.context.systemRole !== context.systemRole
-      || plan.context.toolProfile !== context.toolProfile) {
-      throw new SafeAbapError('POLICY_DENIED', 'description-plan', 'Plan belongs to a different SAP context.');
-    }
-    if (plan.expiresAtMs <= this.now()) {
-      plan.status = 'EXPIRED';
-    }
-    return plan;
-  }
-
-  setStatus(planId: string, status: DescriptionChangePlan['status']): void {
-    const plan = this.plans.get(planId);
-    if (plan) plan.status = status;
-  }
 }
 
 /** 工作流依赖端口。 */
@@ -115,10 +78,14 @@ export interface DescriptionChangeDeps {
 }
 
 export class DescriptionChangeWorkflow {
-  private readonly plans: DescriptionChangePlanStore;
+  private readonly plans: BoundedPlanStore<DescriptionChangePlan>;
 
-  constructor(private readonly deps: DescriptionChangeDeps, ttlMs?: number) {
-    this.plans = new DescriptionChangePlanStore(ttlMs ?? deps.policy.planTtlMs, deps.now ?? (() => Date.now()));
+  constructor(
+    private readonly deps: DescriptionChangeDeps,
+    private readonly ttlMs: number = deps.policy.planTtlMs ?? DEFAULT_TTL_MS,
+    maxEntries?: number
+  ) {
+    this.plans = new BoundedPlanStore(maxEntries, deps.now);
   }
 
   private context() {
@@ -129,6 +96,18 @@ export class DescriptionChangeWorkflow {
       systemRole: this.deps.policy.systemRole,
       toolProfile: this.deps.policy.toolProfile
     };
+  }
+
+  private getForContext(planId: string): DescriptionChangePlan {
+    const plan = this.plans.get(planId);
+    if (!plan) throw new SafeAbapError('PLAN_NOT_FOUND', 'description-plan', 'Description change plan does not exist.');
+    const context = this.context();
+    if (plan.context.systemHost !== context.systemHost || plan.context.client !== context.client
+      || plan.context.sapUser !== context.sapUser || plan.context.systemRole !== context.systemRole
+      || plan.context.toolProfile !== context.toolProfile) {
+      throw new SafeAbapError('POLICY_DENIED', 'description-plan', 'Plan belongs to a different SAP context.');
+    }
+    return plan;
   }
 
   private auditEvent(plan: DescriptionChangePlan, eventType: string, success: boolean, extra?: Partial<AuditEvent>): AuditEvent {
@@ -172,7 +151,8 @@ export class DescriptionChangeWorkflow {
     const plan: DescriptionChangePlan = {
       descriptionPlanId: globalThis.crypto.randomUUID(),
       createdAt: new Date(now).toISOString(),
-      expiresAt: new Date(now + (this.deps.policy.planTtlMs ?? DEFAULT_TTL_MS)).toISOString(),
+      expiresAt: new Date(now + this.ttlMs).toISOString(),
+      expiresAtMs: now + this.ttlMs,
       status: 'PREVIEWED',
       ...this.context(),
       objectType,
@@ -185,30 +165,35 @@ export class DescriptionChangeWorkflow {
       context: this.context(),
       newDescriptionValue: description
     };
-    this.plans.create(plan);
+    this.plans.set(plan.descriptionPlanId, plan);
     await this.deps.audit.append(this.auditEvent(plan, 'DESCRIPTION_CHANGE_PREVIEW_CREATED', true));
     return { status: 'preview', plan: this.publicView(plan), confirmationRequired: true };
   }
 
   /** apply：按已确认的 plan 单次执行（锁链内建），readback 核验。 */
   async applyConfirmed(descriptionPlanId: string): Promise<Record<string, unknown>> {
-    const context = this.context();
-    const plan = this.plans.getForContext(descriptionPlanId, context);
+    const plan = this.getForContext(descriptionPlanId);
     if (plan.status === 'EXPIRED') {
       throw new SafeAbapError('PLAN_EXPIRED', 'description-plan', 'Description change plan has expired.');
     }
     if (plan.status !== 'PREVIEWED') {
       throw new SafeAbapError('PLAN_ALREADY_CONSUMED', 'description-plan', `Description change plan is already ${plan.status.toLowerCase()}.`);
     }
-    this.plans.setStatus(plan.descriptionPlanId, plan.status); // 保持（status 在 plan 上原地推进）
+    plan.status = 'APPLYING';
 
-    let outcome: 'SUCCEEDED' | 'UNKNOWN_OUTCOME' | 'FAILED';
+    let putStarted = false;
     let readback: string | undefined;
     try {
-      const result = await setDescription(this.deps.http, this.deps.locks, {
+      await setDescription(this.deps.http, this.deps.locks, {
         objectType: plan.objectType,
         name: plan.name,
         description: plan.newDescriptionValue,
+        assertCurrent: current => {
+          if (current.description !== plan.oldDescription) {
+            throw new SafeAbapError('STATE_DRIFT', 'DRIFT_CHECK', 'The object description changed after preview.');
+          }
+        },
+        onPut: () => { putStarted = true; },
         ...(plan.transport ? { transport: plan.transport } : {})
       });
       // readback：重读元数据核验描述已生效
@@ -217,21 +202,22 @@ export class DescriptionChangeWorkflow {
       if (readback !== plan.newDescriptionValue) {
         throw new SafeAbapError('VERIFICATION_FAILED', 'readback', 'Description readback does not match the confirmed value.');
       }
-      outcome = 'SUCCEEDED';
     } catch (error) {
-      if (error instanceof SafeAbapError && error.code === 'VERIFICATION_FAILED') {
-        this.plans.setStatus(plan.descriptionPlanId, 'FAILED');
-        await this.deps.audit.append(this.auditEvent(plan, 'DESCRIPTION_CHANGE_FAILED', false));
-        throw error;
+      if (!putStarted || (error instanceof SafeAbapError && error.code === 'VERIFICATION_FAILED')) {
+        plan.status = 'FAILED';
+        try { await this.deps.audit.append(this.auditEvent(plan, 'DESCRIPTION_CHANGE_FAILED', false)); }
+        catch { /* 审计失败不掩盖主错误 */ }
+        if (error instanceof SafeAbapError) throw error;
+        const underlying = error instanceof Error ? error.message : String(error);
+        throw new SafeAbapError('REMOTE_WRITE_FAILED', 'PRE_WRITE', `No description PUT was attempted (${underlying.slice(0, 180)}).`);
       }
-      if (error instanceof SafeAbapError && error.code === 'PLAN_EXPIRED') throw error;
       // PUT 已发出后的失败：结果未知——终止，不自动重试。
       // 原始异常类别透传进 UNKNOWN 消息（战役缺陷 6：sap-dev 上 UNKNOWN 且
       // 读回证实未落地，但原始错误被吞导致不可诊断）。
       const originCategory = /timeout|ETIMEDOUT|ECONNRESET|socket/i.test(String((error as { message?: unknown })?.message || ''))
         ? 'remote request timeout/connection failure'
-        : 'unexpected failure during lock/read/write sequence';
-      this.plans.setStatus(plan.descriptionPlanId, 'UNKNOWN_OUTCOME');
+        : 'unexpected failure during write or readback';
+      plan.status = 'UNKNOWN_OUTCOME';
       try {
         await this.deps.audit.append(this.auditEvent(plan, 'DESCRIPTION_CHANGE_UNKNOWN', false, { unknownOutcome: true }));
       } catch { /* 审计失败不掩盖主错误 */ }
@@ -239,14 +225,14 @@ export class DescriptionChangeWorkflow {
         `The description change outcome is unknown (${originCategory}: ${String((error as { message?: unknown })?.message || error).slice(0, 180)}). Review the object metadata before retrying.`);
     }
 
-    this.plans.setStatus(plan.descriptionPlanId, outcome);
+    plan.status = 'SUCCEEDED';
     await this.deps.audit.append(this.auditEvent(plan, 'DESCRIPTION_CHANGE_COMPLETED', true));
-    return { status: 'success', plan: this.publicView(this.plans.getForContext(plan.descriptionPlanId, context)), readback };
+    return { status: 'success', plan: this.publicView(plan), readback };
   }
 
   /** 本地状态查询（带上下文校验）。 */
   status(planId: string): DescriptionChangePlanView {
-    return this.publicView(this.plans.getForContext(planId, this.context()));
+    return this.publicView(this.getForContext(planId));
   }
 
   private publicView(plan: DescriptionChangePlan): DescriptionChangePlanView {

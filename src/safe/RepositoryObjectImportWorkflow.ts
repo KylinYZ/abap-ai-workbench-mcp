@@ -52,6 +52,7 @@ import { readZipTextEntries, ZipParseError } from '../abapgit/zip-reader.js';
 import { parseAbapGitOfflineEntries } from '../abapgit/serialization.js';
 import { buildDeploymentPlan } from '../abapgit/deployment-plan.js';
 import { sourceCache } from '../lib/sourceCache.js';
+import { BoundedPlanStore } from './BoundedPlanStore.js';
 import { mapReadOperations } from '../lib/readOperations.js';
 import { splitWhereToOptions } from '../config/SapReleaseCapability.js';
 import { SafeAbapError, errorMessage } from './errors.js';
@@ -326,13 +327,19 @@ async function readSourceWithRetry(
   throw lastError;
 }
 
+function releaseImportSources(plan: ImportPlanInternal): void {
+  for (const entry of plan.objects) {
+    for (const part of entry.parts) part.text = undefined;
+  }
+}
+
 /**
  * 受控对象导入工作流。
  * deps.client 必须绑定写域 stateful 主会话（锁链是 stateful 专属）；调用方
  * （接线层）负责 DEV 角色 + development/development-workbench 的目录门控。
  */
 export class RepositoryObjectImportWorkflow {
-  private readonly plans = new Map<string, ImportPlanInternal>();
+  private readonly plans: BoundedPlanStore<ImportPlanInternal>;
 
   constructor(
     private readonly deps: {
@@ -344,8 +351,11 @@ export class RepositoryObjectImportWorkflow {
       audit: RepositoryImportAuditSink
       now?: () => number
     },
-    private readonly ttlMs: number = DEFAULT_TTL_MS
-  ) {}
+    private readonly ttlMs: number = deps.policy.planTtlMs ?? DEFAULT_TTL_MS,
+    maxEntries?: number
+  ) {
+    this.plans = new BoundedPlanStore(maxEntries, deps.now, releaseImportSources);
+  }
 
   private get reads() { return this.deps.readClient ?? this.deps.client; }
 
@@ -748,9 +758,6 @@ export class RepositoryObjectImportWorkflow {
       || plan.context.toolProfile !== context.toolProfile) {
       throw new SafeAbapError('POLICY_DENIED', 'import-plan', 'Plan belongs to a different SAP context.');
     }
-    if (plan.status === 'PREVIEWED' && plan.expiresAtMs <= (this.deps.now?.() ?? Date.now())) {
-      plan.status = 'EXPIRED';
-    }
     if (plan.status === 'EXPIRED') {
       throw new SafeAbapError('PLAN_EXPIRED', 'import-plan', 'Repository import plan has expired.');
     }
@@ -1112,9 +1119,7 @@ export class RepositoryObjectImportWorkflow {
     if (update.resultSummary) plan.resultSummary = update.resultSummary;
     if (update.primaryError) plan.primaryError = update.primaryError;
     // 终结后源码全文不再需要：剥离 text 释放内存（保留 hash 供追溯）
-    for (const entry of plan.objects) {
-      for (const part of entry.parts) part.text = undefined;
-    }
+    releaseImportSources(plan);
     return this.publicView(plan);
   }
 

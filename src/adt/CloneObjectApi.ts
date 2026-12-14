@@ -100,10 +100,9 @@ export async function readCloneSource(
 
 /** ADT HTTP 端口（与 DescriptionHttp 同形的窄视图）。 */
 export interface CloneHttp {
-  request(url: string, init: { method: string; headers?: Record<string, string>; body?: string }): Promise<{
+  request(url: string, init: { method: 'GET'; headers?: Record<string, string> }): Promise<{
     status: number;
     body: string;
-    headers: Record<string, string>;
   }>;
 }
 

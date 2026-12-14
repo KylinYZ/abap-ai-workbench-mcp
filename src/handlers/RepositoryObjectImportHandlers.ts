@@ -14,6 +14,7 @@ import type { ToolDefinition } from '../types/tools.js';
 import { SafeAbapError } from '../safe/errors.js';
 import type { RepositoryObjectImportWorkflow } from '../safe/RepositoryObjectImportWorkflow.js';
 import { serializeJsonText } from '../lib/jsonResponse';
+import { rethrowControlledConfirmationError } from './controlledConfirmationError.js';
 
 export const IMPORT_TOOL_NAMES = new Set([
   'previewRepositoryObjectImport',
@@ -124,8 +125,7 @@ export class RepositoryObjectImportHandlers {
       }
       throw new McpError(ErrorCode.MethodNotFound, `Unknown repository import tool: ${toolName}`);
     } catch (error) {
-      if (error instanceof McpError || error instanceof SafeAbapError) throw error;
-      throw new McpError(ErrorCode.InternalError, `${toolName} failed.`);
+      rethrowControlledConfirmationError(toolName, error);
     }
   }
 

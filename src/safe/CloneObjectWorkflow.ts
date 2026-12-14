@@ -35,6 +35,8 @@ import {
 import { sourceHash } from './sourceTools.js';
 
 const SAFE_OBJECT_NAME = /^[A-Z][A-Z0-9_]{2,39}$/;
+import { BoundedPlanStore } from './BoundedPlanStore.js';
+
 const DEFAULT_TTL_MS = 15 * 60 * 1000;
 
 export type CloneObjectType = CloneableObjectType;
@@ -53,7 +55,7 @@ export interface CloneObjectPlanView {
   clonePlanId: string;
   createdAt: string;
   expiresAt: string;
-  status: 'PREVIEWED' | 'SUCCEEDED' | 'FAILED' | 'UNKNOWN_OUTCOME' | 'EXPIRED';
+  status: 'PREVIEWED' | 'APPLYING' | 'SUCCEEDED' | 'FAILED' | 'UNKNOWN_OUTCOME' | 'EXPIRED';
   systemHost: string;
   client: string;
   systemRole: string;
@@ -72,6 +74,7 @@ export interface CloneObjectPlanView {
 }
 
 interface CloneObjectPlan extends CloneObjectPlanView {
+  expiresAtMs: number;
   transport: string;
   context: { systemHost: string; client: string; sapUser: string; systemRole: string; toolProfile: string };
   /** 改名后的完整源码（冻结进 plan，apply 时原样提交受控创建链）。 */
@@ -86,15 +89,17 @@ export interface CloneCreationDelegate {
 }
 
 export class CloneObjectPlanStore {
-  private readonly plans = new Map<string, CloneObjectPlan & { expiresAtMs: number }>();
+  private readonly plans: BoundedPlanStore<CloneObjectPlan>;
 
   constructor(
-    private readonly ttlMs: number = DEFAULT_TTL_MS,
-    private readonly now: () => number = () => Date.now()
-  ) {}
+    now: () => number = () => Date.now(),
+    maxEntries?: number
+  ) {
+    this.plans = new BoundedPlanStore(maxEntries, now, plan => { plan.targetSource = ''; });
+  }
 
   create(plan: CloneObjectPlan): CloneObjectPlan {
-    this.plans.set(plan.clonePlanId, { ...plan, expiresAtMs: this.now() + this.ttlMs });
+    this.plans.set(plan.clonePlanId, { ...plan });
     return plan;
   }
 
@@ -107,15 +112,15 @@ export class CloneObjectPlanStore {
       || plan.context.toolProfile !== context.toolProfile) {
       throw new SafeAbapError('POLICY_DENIED', 'clone-plan', 'Plan belongs to a different SAP context.');
     }
-    if (plan.expiresAtMs <= this.now()) {
-      plan.status = 'EXPIRED';
-    }
     return plan;
   }
 
   setStatus(planId: string, status: CloneObjectPlan['status']): void {
     const plan = this.plans.get(planId);
-    if (plan) plan.status = status;
+    if (plan) {
+      plan.status = status;
+      if (status !== 'PREVIEWED' && status !== 'APPLYING') plan.targetSource = '';
+    }
   }
 }
 
@@ -139,8 +144,8 @@ const CREATION_OBJECT_KIND_BY_TYPE: Record<CloneObjectType, 'PROGRAM' | 'ABAP_CL
 export class CloneObjectWorkflow {
   private readonly plans: CloneObjectPlanStore;
 
-  constructor(private readonly deps: CloneObjectDeps, ttlMs?: number) {
-    this.plans = new CloneObjectPlanStore(ttlMs ?? deps.policy.planTtlMs, deps.now ?? (() => Date.now()));
+  constructor(private readonly deps: CloneObjectDeps, private readonly ttlMs = deps.policy.planTtlMs ?? DEFAULT_TTL_MS, maxEntries?: number) {
+    this.plans = new CloneObjectPlanStore(deps.now, maxEntries);
   }
 
   private context() {
@@ -213,10 +218,12 @@ export class CloneObjectWorkflow {
     }
 
     const now = this.deps.now?.() ?? Date.now();
+    const expiresAtMs = now + this.ttlMs;
     const plan: CloneObjectPlan = {
       clonePlanId: globalThis.crypto.randomUUID(),
       createdAt: new Date(now).toISOString(),
-      expiresAt: new Date(now + (this.deps.policy.planTtlMs ?? DEFAULT_TTL_MS)).toISOString(),
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      expiresAtMs,
       status: 'PREVIEWED',
       ...this.context(),
       objectType,
@@ -254,6 +261,7 @@ export class CloneObjectWorkflow {
     }
 
     // 委托受控创建链：同一 plan 上下文、同一 transport、改名后的冻结源码
+    plan.status = 'APPLYING';
     let creationResult: Record<string, unknown>;
     try {
       const preview = await this.deps.creation.preview({

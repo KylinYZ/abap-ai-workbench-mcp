@@ -12,6 +12,7 @@ import type { ToolDefinition } from '../types/tools.js';
 import { SafeAbapError } from '../safe/errors.js';
 import type { TextPoolWorkflow } from '../safe/TextPoolWorkflow.js';
 import { serializeJsonText } from '../lib/jsonResponse';
+import { rethrowControlledConfirmationError } from './controlledConfirmationError.js';
 
 const TEXT_POOL_TOOL_NAMES = new Set(['previewTextPoolChange', 'applyTextPoolChange', 'getTextPoolChangeStatus']);
 
@@ -26,7 +27,7 @@ export interface TextPoolConfirmationOptions {
 
 export class TextPoolHandlers {
   constructor(
-    private readonly workflow: TextPoolWorkflow,
+    private readonly workflow: Pick<TextPoolWorkflow, 'preview' | 'applyConfirmed' | 'status'>,
     private readonly confirmation: TextPoolConfirmationOptions
   ) {}
 
@@ -113,8 +114,7 @@ export class TextPoolHandlers {
       }
       throw new McpError(ErrorCode.MethodNotFound, `Unknown text pool tool: ${toolName}`);
     } catch (error) {
-      if (error instanceof McpError || error instanceof SafeAbapError) throw error;
-      throw new McpError(ErrorCode.InternalError, `${toolName} failed.`);
+      rethrowControlledConfirmationError(toolName, error);
     }
   }
 

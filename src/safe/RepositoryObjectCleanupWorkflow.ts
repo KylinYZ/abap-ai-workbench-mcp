@@ -203,7 +203,7 @@ export class RepositoryObjectCleanupWorkflow {
     return this.plans.view(cleanupPlanId, this.context);
   }
 
-  async apply(cleanupPlanId: string): Promise<Record<string, unknown>> {
+  async apply(cleanupPlanId: string, verifyLockedSource?: () => Promise<void>): Promise<Record<string, unknown>> {
     this.assertCleanupContext();
     const previewed = this.plans.view(cleanupPlanId, this.context);
     this.assertValidationIdentity(previewed.target.objectKind, previewed.target.objectName, previewed.target.parentName);
@@ -216,7 +216,7 @@ export class RepositoryObjectCleanupWorkflow {
         await this.revalidateResource(resource, plan.transportRequest, recovery);
         this.record(plan, 'IDENTITY_REVALIDATED', true, `${resource.objectKind} ${resource.objectName}`);
         if (resource.cleanupMode === 'CASCADE_VERIFY') continue;
-        await this.deleteResource(plan, resource);
+        await this.deleteResource(plan, resource, verifyLockedSource);
         await this.assertAbsent(resource);
         this.record(plan, 'ABSENCE_VERIFIED', true, `${resource.objectKind} ${resource.objectName}`);
       }
@@ -530,7 +530,9 @@ export class RepositoryObjectCleanupWorkflow {
     }));
   }
 
-  private async deleteResource(plan: RepositoryCleanupPlan, resource: RepositoryCleanupResource): Promise<void> {
+  private async deleteResource(
+    plan: RepositoryCleanupPlan, resource: RepositoryCleanupResource, verifyLockedSource?: () => Promise<void>
+  ): Promise<void> {
     let lockHandle = '';
     try {
       const lock = await this.client.lock(resource.objectUrl, 'MODIFY');
@@ -542,17 +544,21 @@ export class RepositoryObjectCleanupWorkflow {
       throw new SafeAbapError('LOCK_FAILED', 'cleanup-lock', `Failed to lock the SAP object: ${errorMessage(error)}`);
     }
 
+    let deleteAttempted = false;
     try {
+      if (verifyLockedSource) await verifyLockedSource();
+      deleteAttempted = true;
       await this.client.deleteObject(resource.objectUrl, lockHandle, plan.transportRequest);
       this.record(plan, 'OBJECT_DELETED', true, `${resource.objectKind} ${resource.objectName}`);
     } catch (error) {
       // A failed DELETE can already have reached SAP; never replay it or continue with parent resources.
       try {
         await this.client.unLock(resource.objectUrl, lockHandle);
-        this.record(plan, 'OBJECT_UNLOCKED_AFTER_DELETE_FAILURE', true, `${resource.objectKind} ${resource.objectName}`);
+        this.record(plan, deleteAttempted ? 'OBJECT_UNLOCKED_AFTER_DELETE_FAILURE' : 'OBJECT_UNLOCKED_AFTER_SOURCE_CHECK_FAILURE', true, `${resource.objectKind} ${resource.objectName}`);
       } catch {
-        this.record(plan, 'OBJECT_UNLOCK_AFTER_DELETE_FAILURE', false, `${resource.objectKind} ${resource.objectName}`);
+        this.record(plan, deleteAttempted ? 'OBJECT_UNLOCK_AFTER_DELETE_FAILURE' : 'OBJECT_UNLOCK_AFTER_SOURCE_CHECK_FAILURE', false, `${resource.objectKind} ${resource.objectName}`);
       }
+      if (!deleteAttempted) throw error;
       throw new RepositoryCleanupOutcomeUnknownError(errorMessage(error));
     }
   }

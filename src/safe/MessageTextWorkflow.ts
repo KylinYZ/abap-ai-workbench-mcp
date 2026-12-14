@@ -17,11 +17,13 @@
  * 范围：PROG 类消息编号 001-999；语言为 2 位 ISO 码（ Accept-Language）。
  */
 import { SafeAbapError } from './errors.js';
+import { BoundedPlanStore } from './BoundedPlanStore.js';
 import type { SafetyPolicy } from './SafetyPolicy.js';
 import type { AuditEvent } from './AuditLogger.js';
 import {
   readMessageClassTexts,
   writeMessageClassTexts,
+  parseMessageClassTexts,
   type MessageClassEntry,
   type MessageClassHttp,
   type MessageClassLockPort,
@@ -46,7 +48,7 @@ export interface MessageTextPlanView {
   messageTextPlanId: string;
   createdAt: string;
   expiresAt: string;
-  status: 'PREVIEWED' | 'SUCCEEDED' | 'FAILED' | 'UNKNOWN_OUTCOME' | 'EXPIRED';
+  status: 'PREVIEWED' | 'APPLYING' | 'SUCCEEDED' | 'FAILED' | 'UNKNOWN_OUTCOME' | 'EXPIRED';
   systemHost: string;
   client: string;
   systemRole: string;
@@ -59,6 +61,7 @@ export interface MessageTextPlanView {
 }
 
 interface MessageTextPlan extends MessageTextPlanView {
+  expiresAtMs: number;
   transport?: string;
   context: { systemHost: string; client: string; sapUser: string; systemRole: string; toolProfile: string };
   inputTexts: MessageClassEntry[];
@@ -93,6 +96,19 @@ export async function messageTextHash(payload: unknown): Promise<string> {
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
 
+function sameMessageTexts(current: MessageClassEntry[], baseline: MessageClassEntry[]): boolean {
+  if (current.length !== baseline.length) return false;
+  const sortedRows = (texts: MessageClassEntry[]) => texts.map(({ number, text }) => JSON.stringify([number, text])).sort();
+  const expected = sortedRows(baseline);
+  return sortedRows(current).every((row, index) => row === expected[index]);
+}
+
+function assertUnchangedTexts(current: MessageClassEntry[], baseline: MessageClassEntry[]): void {
+  if (!sameMessageTexts(current, baseline)) {
+    throw new SafeAbapError('STATE_DRIFT', 'DRIFT_CHECK', 'The message texts for the confirmed language changed after preview.');
+  }
+}
+
 /** 上下文形态。 */
 export interface MessageTextContext {
   systemHost: string;
@@ -104,7 +120,7 @@ export interface MessageTextContext {
 
 /** 受控消息文本工作流。 */
 export class MessageTextWorkflow {
-  private readonly plans = new Map<string, MessageTextPlan & { expiresAtMs: number }>();
+  private readonly plans: BoundedPlanStore<MessageTextPlan>;
 
   /** 取 plan 并校验上下文绑定（跨 host/client/user/role/profile 重放拒绝）。 */
   private getForContext(planId: string, context: MessageTextContext): MessageTextPlan {
@@ -115,15 +131,7 @@ export class MessageTextWorkflow {
       || plan.context.toolProfile !== context.toolProfile) {
       throw new SafeAbapError('POLICY_DENIED', 'message-text-plan', 'Plan belongs to a different SAP context.');
     }
-    if (plan.expiresAtMs <= (this.deps.now?.() ?? Date.now())) {
-      plan.status = 'EXPIRED';
-    }
     return plan;
-  }
-
-  private setStatus(planId: string, status: MessageTextPlan['status']): void {
-    const plan = this.plans.get(planId);
-    if (plan) plan.status = status;
   }
 
   constructor(
@@ -134,8 +142,11 @@ export class MessageTextWorkflow {
       audit: MessageTextAuditSink;
       now?: () => number;
     },
-    private readonly ttlMs: number = DEFAULT_TTL_MS
-  ) {}
+    private readonly ttlMs: number = deps.policy.planTtlMs ?? DEFAULT_TTL_MS,
+    maxEntries?: number
+  ) {
+    this.plans = new BoundedPlanStore(maxEntries, deps.now);
+  }
 
   private context(): MessageTextContext {
     return {
@@ -181,6 +192,7 @@ export class MessageTextWorkflow {
       messageTextPlanId: globalThis.crypto.randomUUID(),
       createdAt: new Date(now).toISOString(),
       expiresAt: new Date(now + this.ttlMs).toISOString(),
+      expiresAtMs: now + this.ttlMs,
       status: 'PREVIEWED',
       ...this.context(),
       messageClass,
@@ -192,7 +204,7 @@ export class MessageTextWorkflow {
       context: this.context(),
       inputTexts: texts
     };
-    this.plans.set(plan.messageTextPlanId, { ...plan, expiresAtMs: now + this.ttlMs });
+    this.plans.set(plan.messageTextPlanId, plan);
     await this.deps.audit.append(this.auditEvent(plan, 'MESSAGE_TEXT_PREVIEW_CREATED', true));
     return { status: 'preview', plan: this.publicView(plan), confirmationRequired: true };
   }
@@ -207,6 +219,7 @@ export class MessageTextWorkflow {
     if (plan.status !== 'PREVIEWED') {
       throw new SafeAbapError('PLAN_ALREADY_CONSUMED', 'message-text-plan', `Message text plan is already ${plan.status.toLowerCase()}.`);
     }
+    plan.status = 'APPLYING';
 
     // 同值短路：新清单与现值完全一致 → 不锁不写
     const sameValue =
@@ -214,75 +227,80 @@ export class MessageTextWorkflow {
       plan.newTexts.every((entry: MessageClassEntry, index: number) =>
         plan.oldTexts[index]?.number === entry.number && plan.oldTexts[index]?.text === entry.text
       );
-    if (sameValue) {
-      this.setStatus(plan.messageTextPlanId, 'SUCCEEDED');
-      await this.deps.audit.append(this.auditEvent(plan, 'MESSAGE_TEXT_SAME_VALUE', true));
-      return { status: 'success', plan: this.publicView(plan), sameValue: true };
+    let putStarted = false;
+    try {
+      if (sameValue) {
+        const current = await readMessageClassTexts(this.deps.http, plan.messageClass, plan.language);
+        assertUnchangedTexts(current, plan.oldTexts);
+      } else {
+        const guardedHttp: MessageClassHttp = {
+          request: async (url, init) => {
+            if (init.method === 'PUT') putStarted = true;
+            const response = await this.deps.http.request(url, init);
+            if (init.method === 'GET') assertUnchangedTexts(parseMessageClassTexts(response.body), plan.oldTexts);
+            return response;
+          }
+        };
+        await this.writeAndVerify(plan, guardedHttp);
+      }
+    } catch (error) {
+      const underlying = error instanceof Error ? error.message : String(error);
+      if (!putStarted || (error instanceof SafeAbapError && error.code === 'VERIFICATION_FAILED')) {
+        plan.status = 'FAILED';
+        try { await this.deps.audit.append(this.auditEvent(plan, 'MESSAGE_TEXT_FAILED', false)); }
+        catch { /* 审计失败不掩盖主错误 */ }
+        if (error instanceof SafeAbapError) throw error;
+        throw new SafeAbapError('REMOTE_WRITE_FAILED', 'PRE_WRITE', `No message text PUT was attempted (${underlying.slice(0, 200)}).`);
+      }
+      // PUT 发出后的失败：结果未知——终止不重试。底层错误透传进 message
+      // （语义仍是 UNKNOWN_OUTCOME，但调用方能看到卡在哪一步，真机排障必需）
+      plan.status = 'UNKNOWN_OUTCOME';
+      try {
+        // 底层错误记入 errorSummary（诊断可见；语义仍是 UNKNOWN_OUTCOME）
+        await this.deps.audit.append(this.auditEvent(plan, 'MESSAGE_TEXT_UNKNOWN', false, { unknownOutcome: true, errorSummary: underlying }));
+      } catch { /* 审计失败不掩盖主错误 */ }
+      throw new SafeAbapError('UNKNOWN_OUTCOME', 'EXECUTE', `The message text write outcome is unknown (${underlying.slice(0, 200)}). Review the message class before retrying.`);
     }
 
-    let outcome: 'SUCCEEDED' | 'UNKNOWN_OUTCOME' | 'FAILED';
-    let lockHandle = '';
+    plan.status = 'SUCCEEDED';
+    await this.deps.audit.append(this.auditEvent(plan, sameValue ? 'MESSAGE_TEXT_SAME_VALUE' : 'MESSAGE_TEXT_COMPLETED', true));
+    return { status: 'success', plan: this.publicView(plan), sameValue };
+  }
+
+  private async writeAndVerify(plan: MessageTextPlan, guardedHttp: MessageClassHttp): Promise<void> {
+    const objectURL = messageClassURL(plan.messageClass);
+    // 锁协议（真机实证 2026-09-24）：只用对象级 LOCK（query 级句柄）。消息级
+    // LOCK_MSG 与对象锁双向 EU510 互斥（msgno 初值=泛型锁）；PUT 只认对象锁句柄
+    // （消息句柄报"invalid lock handle"）。PUT 走 application/* + 富属性行形态
+    // （本仓库受控创建链已真机验证；mc 专用媒体类型会被服务端静默忽略）。
+    const lock = await this.deps.locks.lock(objectURL, 'MODIFY');
+    const lockHandle = String(lock?.lockHandle ?? lock?.LOCK_HANDLE ?? '');
+    if (!lockHandle) {
+      throw new Error('lock did not yield a handle');
+    }
     try {
-      // 锁协议（真机实证 2026-09-24）：只用对象级 LOCK（query 级句柄）。消息级
-      // LOCK_MSG 与对象锁双向 EU510 互斥（msgno 初值=泛型锁）；PUT 只认对象锁句柄
-      // （消息句柄报"invalid lock handle"）。PUT 走 application/* + 富属性行形态
-      // （本仓库受控创建链已真机验证；mc 专用媒体类型会被服务端静默忽略）。
-      const lock = await this.deps.locks.lock(`/sap/bc/adt/messageclass/${plan.messageClass.toLowerCase()}`, 'MODIFY');
-      const raw = (lock ?? {}) as Record<string, unknown>;
-      lockHandle = String(raw.lockHandle ?? raw.LOCK_HANDLE ?? '');
-      if (!lockHandle) {
-        throw new Error('lock did not yield a handle');
-      }
-      await writeMessageClassTexts(this.deps.http, {
+      await writeMessageClassTexts(guardedHttp, {
         name: plan.messageClass,
         language: plan.language,
         texts: plan.inputTexts,
         lockHandle,
         ...(plan.transport ? { transport: plan.transport } : {})
       });
-      // readback：重读核验
       const after = await readMessageClassTexts(this.deps.http, plan.messageClass, plan.language);
-      const readbackMap = new Map(after.map((entry: MessageClassEntry) => [entry.number, entry.text]));
-      const mismatch = plan.newTexts.find((entry: MessageClassEntry) => readbackMap.get(entry.number) !== entry.text);
-      if (mismatch) {
-        throw new SafeAbapError('VERIFICATION_FAILED', 'readback', `message ${mismatch.number} readback does not match.`);
+      if (!sameMessageTexts(after, plan.newTexts)) {
+        throw new SafeAbapError('VERIFICATION_FAILED', 'readback', 'The message text list read back does not match the confirmed list.');
       }
-      outcome = 'SUCCEEDED';
-    } catch (error) {
-      if (error instanceof SafeAbapError && error.code === 'VERIFICATION_FAILED') {
-        this.setStatus(plan.messageTextPlanId, 'FAILED');
-        await this.deps.audit.append(this.auditEvent(plan, 'MESSAGE_TEXT_FAILED', false));
-        throw error;
-      }
-      if (error instanceof SafeAbapError && error.code === 'PLAN_EXPIRED') throw error;
-      // PUT 发出后的失败：结果未知——终止不重试。底层错误透传进 message
-      // （语义仍是 UNKNOWN_OUTCOME，但调用方能看到卡在哪一步，真机排障必需）
-      const underlying = error instanceof Error ? error.message : String(error);
-      this.setStatus(plan.messageTextPlanId, 'UNKNOWN_OUTCOME');
-      try {
-        // 底层错误记入 errorSummary（诊断可见；语义仍是 UNKNOWN_OUTCOME）
-        await this.deps.audit.append(this.auditEvent(plan, 'MESSAGE_TEXT_UNKNOWN', false, { unknownOutcome: true, errorSummary: underlying }));
-      } catch { /* 审计失败不掩盖主错误 */ }
-      throw new SafeAbapError('UNKNOWN_OUTCOME', 'EXECUTE', `The message text write outcome is unknown (${underlying.slice(0, 200)}). Review the message class before retrying.`);
     } finally {
       // 对象锁必须显式释放（标准 UNLOCK 带句柄——真机实证可靠）。尽力而为，
       // 释放失败不掩盖主结果。
-      if (lockHandle) {
-        try { await this.deps.locks.unLock(`/sap/bc/adt/messageclass/${plan.messageClass.toLowerCase()}`, lockHandle); }
-        catch { /* 解锁失败不掩盖主结果 */ }
-      }
+      try { await this.deps.locks.unLock(objectURL, lockHandle); }
+      catch { /* 解锁失败不掩盖主结果 */ }
     }
-
-    this.setStatus(plan.messageTextPlanId, outcome);
-    await this.deps.audit.append(this.auditEvent(plan, 'MESSAGE_TEXT_COMPLETED', true));
-    return { status: 'success', plan: this.publicView(plan), sameValue: false };
   }
 
   /** 本地状态查询。 */
   status(planId: string): MessageTextPlanView {
-    const plan = this.plans.get(planId);
-    if (!plan) throw new SafeAbapError('PLAN_NOT_FOUND', 'message-text-plan', 'Message text plan does not exist.');
-    return this.publicView(plan);
+    return this.publicView(this.getForContext(planId, this.context()));
   }
 
   private publicView(plan: MessageTextPlan): MessageTextPlanView {
@@ -290,7 +308,8 @@ export class MessageTextWorkflow {
       messageClass, language, oldTexts, newTexts, payloadHash } = plan;
     return {
       messageTextPlanId, createdAt, expiresAt, status, systemHost, client, systemRole, toolProfile,
-      messageClass, language, oldTexts, newTexts, payloadHash
+      messageClass, language, oldTexts: oldTexts.map(entry => ({ ...entry })),
+      newTexts: newTexts.map(entry => ({ ...entry })), payloadHash
     };
   }
 }

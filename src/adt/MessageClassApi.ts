@@ -18,11 +18,11 @@ import { fullParse } from './utilities.js';
 /** ADT HTTP 端口（本项目 AdtHTTP 的窄视图；headers 直传）。 */
 export interface MessageClassHttp {
   request(url: string, init: {
-    method: string;
+    method: 'GET' | 'PUT';
     headers?: Record<string, string>;
     qs?: Record<string, string>;
     body?: string;
-  }): Promise<{ status: number; body: string; headers: Record<string, string> }>;
+  }): Promise<{ status: number; body: string }>;
 }
 
 /** 锁端口（复用 ADTClient.lock/unLock；原始行键归一化由绑定层承担）。 */
@@ -103,7 +103,7 @@ export async function readMessageClassTexts(
   name: string,
   language: string
 ): Promise<MessageClassEntry[]> {
-  let response: { status: number; body: string; headers: Record<string, string> };
+  let response: { status: number; body: string };
   try {
     response = await h.request(messageClassURL(name), {
       method: 'GET',

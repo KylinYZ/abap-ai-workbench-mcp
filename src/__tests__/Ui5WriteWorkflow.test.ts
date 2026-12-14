@@ -16,7 +16,7 @@ import { ui5CreateApp } from '../adt/Ui5FilestoreApi';
  *   5. 审计事件伴随（preview/completed/failed/unknown/sameValue）。
  */
 
-function policy(): SafetyPolicy {
+function policy(planTtlSeconds?: string): SafetyPolicy {
   return new SafetyPolicy({
     sapUrl: 'https://dev.example.com:44300',
     sapClient: '100',
@@ -25,7 +25,8 @@ function policy(): SafetyPolicy {
     allowedClients: '100',
     allowedNamespaces: 'Z,Y',
     auditPath: 'C:\\audit',
-    toolProfile: 'development-workbench'
+    toolProfile: 'development-workbench',
+    ...(planTtlSeconds ? { planTtlSeconds } : {})
   });
 }
 
@@ -76,14 +77,18 @@ function clientHarness(initial: {
   return { client: client as unknown as Ui5WriteClient, raw: client, apps, files, calls };
 }
 
-function harness(clientOptions?: Parameters<typeof clientHarness>[0]) {
-  const { client, calls, raw } = clientHarness(clientOptions);
+function harness(
+  clientOptions?: Parameters<typeof clientHarness>[0],
+  options: { now?: () => number; planTtlSeconds?: string; maxEntries?: number } = {}
+) {
+  const { client, calls, raw, apps, files } = clientHarness(clientOptions);
   const audit = { append: jest.fn().mockResolvedValue(undefined) } as unknown as AuditSink & { append: jest.Mock };
-  const workflow = new Ui5WriteWorkflow({ client, policy: policy(), audit });
-  return { workflow, audit, calls, raw };
+  const workflow = new Ui5WriteWorkflow({ client, policy: policy(options.planTtlSeconds), audit, now: options.now }, undefined, options.maxEntries);
+  return { workflow, audit, calls, raw, apps, files };
 }
 
 const BASE_INPUT: Ui5WriteInput = { kind: 'upload_file', appName: 'ZAPP_SIMPLE', filePath: 'WebContent/index.html', content: '<h1>hi</h1>' };
+const TARGET_FILE_KEY = 'ZAPP_SIMPLE/WebContent/index.html';
 
 /** upload/delete 类用例的最小预置应用（BASE_INPUT 的目标应用必须已存在）。 */
 const APP_WITH_FILE = { apps: { ZAPP_SIMPLE: [{ path: '/WebContent/index.html', type: 'file' }] } };
@@ -147,17 +152,21 @@ describe('Ui5WriteWorkflow preview freezes the plan', () => {
     expect(plan.expiresAt > plan.createdAt).toBe(true);
     // 对外视图不回显内容全文
     expect(JSON.stringify(plan)).not.toContain('<h1>new</h1>');
+    expect(JSON.stringify(plan)).not.toContain('<h1>old</h1>');
     // plan 内容 hash 与给定内容一致
     const { createHash } = await import('crypto');
     expect(plan.contentSha256).toBe(createHash('sha256').update(JSON.stringify('<h1>new</h1>')).digest('hex'));
+    expect(plan.oldState.fileContentSha256).toBe(createHash('sha256').update(JSON.stringify('<h1>old</h1>')).digest('hex'));
   });
 
-  it('delete_app freezes the tree size as impact evidence', async () => {
-    const { workflow } = harness({
+  it('delete_app freezes the tree count and digest without reading individual files', async () => {
+    const { workflow, raw } = harness({
       apps: { ZAPP_SIMPLE: [{ path: '/.project', type: 'file' }, { path: '/WebContent', type: 'folder' }] }
     });
     const result: any = await workflow.preview({ kind: 'delete_app', appName: 'ZAPP_SIMPLE' });
     expect(result.plan.oldState.fileCount).toBe(2);
+    expect(result.plan.oldState.appTreeSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(raw.ui5GetFileContent).not.toHaveBeenCalled();
   });
 });
 
@@ -243,6 +252,73 @@ describe('Ui5WriteWorkflow apply state machine', () => {
     expect(audit.append.mock.calls.map((c: any[]) => c[0].eventType)).toContain('UI5_WRITE_SAME_VALUE');
   });
 
+  it.each([undefined, 'previous'])('treats uploads as same-value if the target reaches the requested content after preview (old=%s)', async (oldContent) => {
+    const { workflow, raw, files } = harness({
+      ...APP_WITH_FILE,
+      files: oldContent === undefined ? {} : { [TARGET_FILE_KEY]: oldContent }
+    });
+    const previewed: any = await workflow.preview(BASE_INPUT);
+    files[TARGET_FILE_KEY] = BASE_INPUT.content!;
+
+    await expect(workflow.applyConfirmed(previewed.plan.ui5WritePlanId)).resolves.toMatchObject({ status: 'success', sameValue: true });
+    expect(raw.ui5UploadFile).not.toHaveBeenCalled();
+  });
+
+  it.each(['upload_file', 'delete_file'] as const)('rejects %s before writing if the target file changes without changing size', async (kind) => {
+    const { workflow, files, calls, audit } = harness({
+      ...APP_WITH_FILE,
+      files: { [TARGET_FILE_KEY]: '原值' }
+    });
+    const previewed: any = await workflow.preview({ ...BASE_INPUT, kind });
+    files[TARGET_FILE_KEY] = '改值';
+
+    await expect(workflow.applyConfirmed(previewed.plan.ui5WritePlanId)).rejects.toMatchObject({ code: 'STATE_DRIFT', stage: 'APPLY' });
+    expect(calls).toEqual([]);
+    expect(workflow.status(previewed.plan.ui5WritePlanId).status).toBe('FAILED');
+    expect(audit.append).toHaveBeenLastCalledWith(expect.objectContaining({ eventType: 'UI5_WRITE_FAILED', success: false }));
+  });
+
+  it('allows overwriting the unchanged target file even if unrelated tree entries changed', async () => {
+    const { workflow, apps, files, raw } = harness({
+      ...APP_WITH_FILE,
+      files: { [TARGET_FILE_KEY]: 'previous' }
+    });
+    const previewed: any = await workflow.preview(BASE_INPUT);
+    apps.ZAPP_SIMPLE.push({ path: '/README.md', type: 'file' });
+
+    await expect(workflow.applyConfirmed(previewed.plan.ui5WritePlanId)).resolves.toMatchObject({ status: 'success', sameValue: false });
+    expect(raw.ui5UploadFile).toHaveBeenCalledTimes(1);
+    expect(files[TARGET_FILE_KEY]).toBe(BASE_INPUT.content);
+  });
+
+  it.each([
+    ['entry path', [{ path: '/renamed', type: 'file' }]],
+    ['entry type', [{ path: '/.project', type: 'folder' }]],
+    ['entry count', [{ path: '/.project', type: 'file' }, { path: '/new', type: 'file' }]]
+  ] as const)('rejects delete_app before writing when the %s changes', async (_change, changedTree) => {
+    const { workflow, apps, raw } = harness({
+      apps: { ZAPP_SIMPLE: [{ path: '/.project', type: 'file' }] }
+    });
+    const previewed: any = await workflow.preview({ kind: 'delete_app', appName: 'ZAPP_SIMPLE' });
+    apps.ZAPP_SIMPLE.splice(0, 1, ...changedTree);
+
+    await expect(workflow.applyConfirmed(previewed.plan.ui5WritePlanId)).rejects.toMatchObject({ code: 'STATE_DRIFT', stage: 'APPLY' });
+    expect(raw.ui5DeleteApp).not.toHaveBeenCalled();
+    expect(raw.ui5GetFileContent).not.toHaveBeenCalled();
+  });
+
+  it('allows delete_app when the tree entries are returned in a different order', async () => {
+    const { workflow, apps, raw } = harness({
+      apps: { ZAPP_SIMPLE: [{ path: '/.project', type: 'file' }, { path: '/WebContent', type: 'folder' }] }
+    });
+    const previewed: any = await workflow.preview({ kind: 'delete_app', appName: 'ZAPP_SIMPLE' });
+    apps.ZAPP_SIMPLE.reverse();
+
+    await expect(workflow.applyConfirmed(previewed.plan.ui5WritePlanId)).resolves.toMatchObject({ status: 'success', sameValue: false });
+    expect(raw.ui5DeleteApp).toHaveBeenCalledTimes(1);
+    expect(raw.ui5GetFileContent).not.toHaveBeenCalled();
+  });
+
   it('rejects STATE_DRIFT before writing when the file vanished after preview', async () => {
     const { workflow, raw, calls } = harness({
       ...APP_WITH_FILE,
@@ -306,10 +382,93 @@ describe('Ui5WriteWorkflow apply state machine', () => {
     let now = 1_000_000;
     const { client } = clientHarness(APP_WITH_FILE);
     const audit = { append: jest.fn().mockResolvedValue(undefined) };
-    const workflow = new Ui5WriteWorkflow({ client, policy: policy(), audit, now: () => now });
+    const workflow = new Ui5WriteWorkflow({ client, policy: policy(), audit, now: () => now }, 500);
     const previewed: any = await workflow.preview(BASE_INPUT);
-    now += 16 * 60 * 1000; // 越过默认 15 分钟 TTL
+    now += 500;
     await expect(workflow.applyConfirmed(previewed.plan.ui5WritePlanId)).rejects.toThrow(/expired/);
     expect(workflow.status(previewed.plan.ui5WritePlanId).status).toBe('EXPIRED');
+  });
+
+  it('uses the policy TTL and reports expiry through status without applying', async () => {
+    let now = 1_000_000;
+    const { workflow, calls } = harness(APP_WITH_FILE, { now: () => now, planTtlSeconds: '60' });
+    const previewed: any = await workflow.preview({ ...BASE_INPUT, contentType: 'text/html' });
+    const stored = workflow['plans'].get(previewed.plan.ui5WritePlanId);
+    expect(stored?.content).toBe(BASE_INPUT.content);
+    now += 60_000;
+
+    expect(workflow.status(previewed.plan.ui5WritePlanId).status).toBe('EXPIRED');
+    expect(stored?.content).toBeUndefined();
+    expect(stored?.contentType).toBeUndefined();
+    await expect(workflow.applyConfirmed(previewed.plan.ui5WritePlanId)).rejects.toMatchObject({ code: 'PLAN_EXPIRED' });
+    expect(calls).toEqual([]);
+  });
+
+  it.each(['write', 'same-value', 'drift', 'verification', 'unknown'] as const)('releases upload content after %s completes', async outcome => {
+    const { workflow, raw, files } = harness(APP_WITH_FILE);
+    const previewed: any = await workflow.preview({ ...BASE_INPUT, contentType: 'text/html' });
+    const stored = workflow['plans'].get(previewed.plan.ui5WritePlanId);
+    expect(stored?.content).toBe(BASE_INPUT.content);
+    expect(stored?.contentType).toBe('text/html');
+    if (outcome === 'same-value') files[TARGET_FILE_KEY] = BASE_INPUT.content!;
+    if (outcome === 'drift') files[TARGET_FILE_KEY] = 'unexpected';
+    if (outcome === 'verification') raw.ui5UploadFile.mockResolvedValueOnce(undefined);
+    if (outcome === 'unknown') raw.ui5UploadFile.mockRejectedValueOnce(new Error('socket hang up'));
+
+    const apply = workflow.applyConfirmed(previewed.plan.ui5WritePlanId);
+    if (outcome === 'write' || outcome === 'same-value') {
+      await expect(apply).resolves.toMatchObject({ status: 'success', sameValue: outcome === 'same-value' });
+      expect(stored?.status).toBe('SUCCEEDED');
+    } else {
+      const code = { drift: 'STATE_DRIFT', verification: 'VERIFICATION_FAILED', unknown: 'UNKNOWN_OUTCOME' }[outcome];
+      await expect(apply).rejects.toMatchObject({ code });
+      expect(stored?.status).toBe(outcome === 'unknown' ? 'UNKNOWN_OUTCOME' : 'FAILED');
+    }
+    expect(stored?.content).toBeUndefined();
+    expect(stored?.contentType).toBeUndefined();
+    expect(stored?.contentSha256).toBe(previewed.plan.contentSha256);
+  });
+
+  it('atomically consumes the plan before the first drift read and protects it beyond its TTL', async () => {
+    let now = 1_000_000;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const { workflow, raw } = harness(APP_WITH_FILE, { now: () => now, planTtlSeconds: '60', maxEntries: 1 });
+    const first: any = await workflow.preview(BASE_INPUT);
+    const readApp = raw.ui5GetApp.getMockImplementation()!;
+    raw.ui5GetApp.mockImplementationOnce(async input => {
+      await pending;
+      return readApp(input);
+    });
+    const firstApply = workflow.applyConfirmed(first.plan.ui5WritePlanId);
+    try {
+      now += 60_000;
+      expect(workflow.status(first.plan.ui5WritePlanId).status).toBe('APPLYING');
+      await expect(workflow.applyConfirmed(first.plan.ui5WritePlanId)).rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
+      await expect(workflow.preview(BASE_INPUT)).rejects.toMatchObject({ code: 'PLAN_CAPACITY_FULL' });
+    } finally {
+      release();
+    }
+    await expect(firstApply).resolves.toMatchObject({ status: 'success', sameValue: false });
+    expect(raw.ui5UploadFile).toHaveBeenCalledTimes(1);
+    expect(workflow.status(first.plan.ui5WritePlanId).status).toBe('SUCCEEDED');
+    await expect(workflow.applyConfirmed(first.plan.ui5WritePlanId)).rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
+    await expect(workflow.preview(BASE_INPUT)).resolves.toMatchObject({ status: 'preview' });
+    expect(() => workflow.status(first.plan.ui5WritePlanId)).toThrow(expect.objectContaining({ code: 'PLAN_NOT_FOUND' }));
+  });
+
+  it('preserves the unknown outcome and diagnostic beyond TTL at capacity', async () => {
+    let now = 1_000_000;
+    const { workflow, raw } = harness(APP_WITH_FILE, { now: () => now, planTtlSeconds: '60', maxEntries: 1 });
+    const first: any = await workflow.preview(BASE_INPUT);
+    raw.ui5UploadFile.mockRejectedValueOnce(new Error('socket hang up'));
+    await expect(workflow.applyConfirmed(first.plan.ui5WritePlanId)).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME' });
+    const terminal = workflow.status(first.plan.ui5WritePlanId);
+
+    now += 60_000;
+    await expect(workflow.preview(BASE_INPUT)).rejects.toMatchObject({ code: 'PLAN_CAPACITY_FULL' });
+    expect(workflow.status(first.plan.ui5WritePlanId)).toEqual(terminal);
+    expect(terminal.status).toBe('UNKNOWN_OUTCOME');
+    expect(terminal.diagnostic).toBeDefined();
   });
 });

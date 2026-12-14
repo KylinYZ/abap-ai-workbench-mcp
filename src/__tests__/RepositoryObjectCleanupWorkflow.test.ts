@@ -2,6 +2,7 @@ import { RepositoryObjectCleanupPlanStore } from '../safe/RepositoryObjectCleanu
 import { RepositoryObjectCleanupWorkflow } from '../safe/RepositoryObjectCleanupWorkflow';
 import { RepositoryObjectCreationRegistry } from '../safe/RepositoryObjectCreationRegistry';
 import { INITIAL_REPOSITORY_CREATION_CAPABILITIES } from '../safe/repositoryCreationCapabilities';
+import { SafeAbapError } from '../safe/errors';
 
 const validationContext = {
   systemHost: 'dev.example.test', client: '300', sapUser: 'TEST_USER',
@@ -10,6 +11,22 @@ const validationContext = {
 };
 
 describe('RepositoryObjectCleanupWorkflow', () => {
+  it('rechecks rename source under lock and unlocks without DELETE on drift', async () => {
+    const client = cleanupClient([{ name: 'ZVPROG2', type: 'PROG/P', url: '/programs/zvprog2' }]);
+    const workflow = cleanupWorkflow(client, 'cleanup-guard');
+    await workflow.preview({ transportRequest: 'S4HK900009', objectKind: 'PROGRAM', name: 'ZVPROG2' });
+    const check = jest.fn(async () => {
+      expect(client.lock).toHaveBeenCalledTimes(1);
+      expect(client.unLock).not.toHaveBeenCalled();
+      throw new SafeAbapError('STATE_DRIFT', 'rename-source', 'Source changed.');
+    });
+    await expect(workflow.apply('cleanup-guard', check)).rejects.toMatchObject({ code: 'STATE_DRIFT' });
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(client.deleteObject).not.toHaveBeenCalled();
+    expect(client.unLock).toHaveBeenCalledWith('/programs/zvprog2', 'LOCK-1');
+    expect(workflow.status('cleanup-guard').status).toBe('FAILED');
+  });
+
   it('freezes server-owned identity and deletes exactly once after revalidation', async () => {
     const client = cleanupClient([{ name: 'ZVPROG2', type: 'PROG/P', url: '/programs/zvprog2' }]);
     const workflow = cleanupWorkflow(client, 'cleanup-1');

@@ -13,11 +13,8 @@
  * 2. apply：单确认后顺序执行两步——
  *    步骤 1（创建侧）：委托受控创建链创建新对象（APPLIED = 已激活且源码
  *    hash 比对通过；UNKNOWN_OUTCOME 终结）；
- *    步骤 2（删除侧）：冻结旧对象清理 plan 并执行受控删除（删除链自身含
- *    身份/依赖/传输校验与独立确认语义）。
- * 3. 防御语义（对齐 VSP 第 176-210 行的教训）：删除失败或结果未知时，
- *    绝不删除新对象（新对象已激活可用，旧对象保持原样），把两对象同时
- *    保留并如实报告 PARTIAL_RENAME——由人决定手工清理，不自动重试。
+ *    步骤 2（删除侧）：受控清理链持锁复核旧源码，删除后核验缺席与 CTS 登记。
+ * 3. 删除失败或证据不足时保留新对象，报告 PARTIAL_RENAME，交由人工核对旧对象及传输状态。
  *
  * 范围：PROGRAM/ABAP_CLASS/ABAP_INTERFACE 三类（与克隆工作流一致，
  * 受控创建链与受控清理链共同覆盖的源对象类型）。
@@ -25,6 +22,7 @@
 import { SafeAbapError } from './errors.js';
 import type { SafetyPolicy } from './SafetyPolicy.js';
 import type { AuditEvent } from './AuditLogger.js';
+import type { CloneObjectPreviewInput } from './CloneObjectWorkflow.js';
 import {
   readCloneSource,
   renameCloneDeclarations,
@@ -33,6 +31,8 @@ import {
   type CloneHttp
 } from '../adt/CloneObjectApi.js';
 import { sourceHash } from './sourceTools.js';
+import { BoundedPlanStore } from './BoundedPlanStore.js';
+import type { RepositoryCleanupPlanView } from './repositoryCleanupTypes.js';
 
 const SAFE_OBJECT_NAME = /^[A-Z][A-Z0-9_]{2,39}$/;
 const DEFAULT_TTL_MS = 15 * 60 * 1000;
@@ -53,7 +53,7 @@ export interface RenameObjectPlanView {
   renamePlanId: string;
   createdAt: string;
   expiresAt: string;
-  status: 'PREVIEWED' | 'SUCCEEDED' | 'FAILED' | 'UNKNOWN_OUTCOME' | 'EXPIRED' | 'PARTIAL_RENAME';
+  status: 'PREVIEWED' | 'APPLYING' | 'SUCCEEDED' | 'FAILED' | 'UNKNOWN_OUTCOME' | 'EXPIRED' | 'PARTIAL_RENAME';
   systemHost: string;
   client: string;
   systemRole: string;
@@ -70,35 +70,36 @@ export interface RenameObjectPlanView {
 }
 
 interface RenameObjectPlan extends RenameObjectPlanView {
+  expiresAtMs: number;
   transport: string;
   context: { systemHost: string; client: string; sapUser: string; systemRole: string; toolProfile: string };
-  /** 改名后的新对象源码（冻结进 plan，apply 时原样提交克隆工作流）。 */
-  newSource: string;
 }
 
 /** 克隆工作流窄接口（复用受控克隆的 plan/执行/补偿保证）。 */
 export interface RenameCloneDelegate {
-  preview(request: Record<string, unknown>): Promise<Record<string, unknown>>;
+  preview(request: CloneObjectPreviewInput): Promise<Record<string, unknown>>;
   applyConfirmed(clonePlanId: string): Promise<Record<string, unknown>>;
 }
 
 /** 受控清理工作流窄接口（旧对象删除走既有受控清理链）。 */
 export interface RenameCleanupDelegate {
   preview(request: Record<string, unknown>): Promise<Record<string, unknown>>;
-  apply(cleanupPlanId: string): Promise<Record<string, unknown>>;
+  apply(cleanupPlanId: string, verifyLockedSource?: () => Promise<void>): Promise<Record<string, unknown>>;
   status(cleanupPlanId: string): { status: string };
 }
 
 export class RenameObjectPlanStore {
-  private readonly plans = new Map<string, RenameObjectPlan & { expiresAtMs: number }>();
+  private readonly plans: BoundedPlanStore<RenameObjectPlan>;
 
   constructor(
-    private readonly ttlMs: number = DEFAULT_TTL_MS,
-    private readonly now: () => number = () => Date.now()
-  ) {}
+    now?: () => number,
+    maxEntries?: number
+  ) {
+    this.plans = new BoundedPlanStore(maxEntries, now);
+  }
 
   create(plan: RenameObjectPlan): RenameObjectPlan {
-    this.plans.set(plan.renamePlanId, { ...plan, expiresAtMs: this.now() + this.ttlMs });
+    this.plans.set(plan.renamePlanId, plan);
     return plan;
   }
 
@@ -110,9 +111,6 @@ export class RenameObjectPlanStore {
       || plan.context.sapUser !== context.sapUser || plan.context.systemRole !== context.systemRole
       || plan.context.toolProfile !== context.toolProfile) {
       throw new SafeAbapError('POLICY_DENIED', 'rename-plan', 'Plan belongs to a different SAP context.');
-    }
-    if (plan.expiresAtMs <= this.now()) {
-      plan.status = 'EXPIRED';
     }
     return plan;
   }
@@ -143,8 +141,8 @@ const OBJECT_KIND_BY_TYPE: Record<RenameObjectType, 'PROGRAM' | 'ABAP_CLASS' | '
 export class RenameControlledWorkflow {
   private readonly plans: RenameObjectPlanStore;
 
-  constructor(private readonly deps: RenameObjectDeps, ttlMs?: number) {
-    this.plans = new RenameObjectPlanStore(ttlMs ?? deps.policy.planTtlMs, deps.now ?? (() => Date.now()));
+  constructor(private readonly deps: RenameObjectDeps, private readonly ttlMs = deps.policy.planTtlMs ?? DEFAULT_TTL_MS, maxEntries?: number) {
+    this.plans = new RenameObjectPlanStore(deps.now, maxEntries);
   }
 
   private context() {
@@ -216,11 +214,14 @@ export class RenameControlledWorkflow {
       throw new SafeAbapError('VALIDATION_FAILED', 'PREVIEW', 'Rename source is empty.');
     }
 
+    const payloadHash = await hashPayload({ objectType, oldName, newName, packageName, transport, newSource });
     const now = this.deps.now?.() ?? Date.now();
+    const expiresAtMs = now + this.ttlMs;
     const plan: RenameObjectPlan = {
       renamePlanId: globalThis.crypto.randomUUID(),
       createdAt: new Date(now).toISOString(),
-      expiresAt: new Date(now + (this.deps.policy.planTtlMs ?? DEFAULT_TTL_MS)).toISOString(),
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      expiresAtMs,
       status: 'PREVIEWED',
       ...this.context(),
       objectType,
@@ -231,10 +232,9 @@ export class RenameControlledWorkflow {
       oldObjectUrl: cloneSourceUrl(objectType, oldName).replace(/\/source\/main$/, ''),
       sourceHash: sourceHash(sourceText),
       declarationChanges: objectType === 'ABAP_CLASS' ? 2 : 1,
-      payloadHash: await hashPayload({ objectType, oldName, newName, packageName, transport, newSource }),
+      payloadHash,
       transport,
-      context: this.context(),
-      newSource
+      context: this.context()
     };
     this.plans.create(plan);
     await this.deps.audit.append(this.auditEvent(plan, 'RENAME_PREVIEW_CREATED', true));
@@ -243,9 +243,7 @@ export class RenameControlledWorkflow {
 
   /**
    * apply：单确认后两步——①克隆工作流落地新对象（受控创建链保证）；
-   * ②受控清理链删除旧对象。删除失败/未知按 PARTIAL_RENAME 终结：
-   * 新对象已激活可用，旧对象保持原样，两对象保留待人工处置，不自动重试、
-   * 不回滚删除新对象（对齐 VSP 激活未证实不删除旧对象的防御语义）。
+   * ②受控清理链删除旧对象。清理失败或证据不足时保留新对象并报告 PARTIAL_RENAME。
    */
   async applyConfirmed(renamePlanId: string): Promise<Record<string, unknown>> {
     const context = this.context();
@@ -258,6 +256,7 @@ export class RenameControlledWorkflow {
     }
 
     // 步骤 1：克隆落地新对象（复用受控克隆工作流，其内部含受控创建链与确认语义）
+    plan.status = 'APPLYING';
     let cloneResult: Record<string, unknown>;
     try {
       const clonePreview = await this.deps.clone.preview({
@@ -268,11 +267,21 @@ export class RenameControlledWorkflow {
         transport: plan.transport,
         description: plan.description
       });
-      const clonePlanId = String((clonePreview as { plan?: { clonePlanId?: string } }).plan?.clonePlanId || '');
+      const clonePlan = (clonePreview as { plan?: { clonePlanId?: string; sourceHash?: string } }).plan;
+      const clonePlanId = clonePlan?.clonePlanId;
       if (!clonePlanId) {
-        throw new Error('Controlled clone preview did not return a plan id.');
+        throw new SafeAbapError('PLAN_NOT_EXECUTABLE', 'rename-clone-preview', 'Controlled clone preview did not return a plan id.');
+      }
+      if (!clonePlan?.sourceHash) {
+        throw new SafeAbapError('VERIFICATION_FAILED', 'rename-clone-preview', 'Could not verify the clone source against the confirmed rename preview.');
+      }
+      if (clonePlan.sourceHash !== plan.sourceHash) {
+        throw new SafeAbapError('STATE_DRIFT', 'rename-clone-preview', `Source of ${plan.oldName} changed after rename preview. No creation was attempted.`);
       }
       cloneResult = await this.deps.clone.applyConfirmed(clonePlanId);
+      if (cloneResult.status !== 'success') {
+        throw new SafeAbapError('VERIFICATION_FAILED', 'rename-clone-apply', 'New object creation could not be verified. Old object cleanup was not attempted.');
+      }
     } catch (error) {
       if (error instanceof SafeAbapError && error.code === 'UNKNOWN_OUTCOME') {
         this.plans.setStatus(plan.renamePlanId, 'UNKNOWN_OUTCOME');
@@ -289,88 +298,58 @@ export class RenameControlledWorkflow {
     }
 
     // 步骤 2：受控删除旧对象（清理链冻结 plan → apply；失败/未知走 PARTIAL_RENAME）
-    let cleanupPlanId = '';
-    let cleanupError: string | undefined;
+    let cleanupResult: Record<string, unknown> | undefined;
     try {
       const cleanupPreview = await this.deps.cleanup.preview({
         objectKind: OBJECT_KIND_BY_TYPE[plan.objectType],
-        name: plan.oldName
+        name: plan.oldName,
+        transportRequest: plan.transport
       });
-      cleanupPlanId = String((cleanupPreview as { plan?: { cleanupPlanId?: string } }).plan?.cleanupPlanId || '');
+      const cleanupPlanId = (cleanupPreview as { plan?: { cleanupPlanId?: string } }).plan?.cleanupPlanId;
       if (!cleanupPlanId) {
-        throw new Error('Controlled cleanup preview did not return a plan id.');
+        throw new SafeAbapError('PLAN_NOT_EXECUTABLE', 'rename-cleanup-preview', 'Controlled cleanup preview did not return a plan id.');
       }
-      await this.deps.cleanup.apply(cleanupPlanId);
+      let verifiedLockedSource = false;
+      cleanupResult = await this.deps.cleanup.apply(cleanupPlanId, async () => {
+        const currentSource = await readCloneSource(this.deps.http, plan.objectType, plan.oldName);
+        if (sourceHash(currentSource) !== plan.sourceHash) {
+          throw new SafeAbapError('STATE_DRIFT', 'rename-cleanup-source', `Source of ${plan.oldName} changed after rename preview. Deletion was blocked.`);
+        }
+        verifiedLockedSource = true;
+      });
+      const cleanupPlan = cleanupResult?.plan as Partial<RepositoryCleanupPlanView> | undefined;
+      if (!verifiedLockedSource || cleanupResult?.status !== 'success' || cleanupPlan?.cleanupPlanId !== cleanupPlanId
+        || cleanupPlan.status !== 'COMPLETED' || cleanupPlan.transportDisposition !== 'DELETION_ENTRY_VERIFIED'
+        || !cleanupPlan.stages?.some(stage => stage.stage === 'ABSENCE_VERIFIED' && stage.success === true)) {
+        throw new SafeAbapError('VERIFICATION_FAILED', 'rename-cleanup', 'Old object cleanup lacks complete absence and CTS deletion evidence.');
+      }
     } catch (error) {
-      cleanupError = errorMessage(error);
-    }
-
-    if (cleanupError) {
-      // 缺席复核（只读独立证据）：清理链的删除动作可能已生效而其后置的传输
-      // 证据校验失败（实测形态：删除登记挂在请求的子任务下，请求级对象清单
-      // 聚合不完整导致 key 组零匹配）。此时旧对象缺席是比传输清单更直接的事
-      // 实证据——缺席成立则按 SUCCEEDED 收敛并注明替代证据，避免误报 PARTIAL。
-      const oldAbsent = await this.verifyOldObjectAbsent(plan.objectType, plan.oldName);
-      if (oldAbsent) {
-        this.plans.setStatus(plan.renamePlanId, 'SUCCEEDED');
-        await this.deps.audit.append(this.auditEvent(plan, 'RENAME_COMPLETED', true, {
-          resultSummary: `${plan.objectType} ${plan.oldName} -> ${plan.newName} (delete verified by absence recheck; transport evidence unavailable: ${cleanupError.slice(0, 120)})`
-        }));
-        return {
-          status: 'success',
-          plan: this.publicView(this.plans.getForContext(plan.renamePlanId, context)),
-          creation: cloneResult,
-          deleteVerifiedBy: 'absence-recheck',
-          cleanupNote: `Old object ${plan.oldName} is confirmed absent from SAP. The cleanup chain's transport-evidence step failed on this system's task-level entry aggregation; absence recheck was used as the independent deletion evidence. TADIR residue, if any, is reclaimed by SAP background jobs.`
-        };
-      }
-      // 防御语义：新对象保留（已激活可用），旧对象保留原样，如实报告部分完成
+      const cleanupError = errorMessage(error);
       this.plans.setStatus(plan.renamePlanId, 'PARTIAL_RENAME');
       try {
         await this.deps.audit.append(this.auditEvent(plan, 'RENAME_PARTIAL', false, {
-          errorSummary: cleanupError.slice(0, 300)
+          errorSummary: cleanupError.slice(0, 300),
+          ...(error instanceof SafeAbapError && error.code === 'UNKNOWN_OUTCOME' ? { unknownOutcome: true } : {})
         }));
       } catch { /* 审计失败不掩盖主错误 */ }
       return {
         status: 'partial',
         plan: this.publicView(this.plans.getForContext(plan.renamePlanId, context)),
         creation: cloneResult,
+        ...(cleanupResult ? { cleanup: cleanupResult } : {}),
         cleanupError,
-        guidance: `New object ${plan.newName} is active and kept. Old object ${plan.oldName} could not be deleted automatically and is left untouched. Review and clean up manually.`
+        guidance: `New object ${plan.newName} is active and kept. Review old object ${plan.oldName} and its CTS entries manually before deciding whether further action is needed.`
       };
     }
 
     this.plans.setStatus(plan.renamePlanId, 'SUCCEEDED');
     await this.deps.audit.append(this.auditEvent(plan, 'RENAME_COMPLETED', true));
-    return { status: 'success', plan: this.publicView(this.plans.getForContext(plan.renamePlanId, context)), creation: cloneResult };
+    return { status: 'success', plan: this.publicView(this.plans.getForContext(plan.renamePlanId, context)), creation: cloneResult, cleanup: cleanupResult };
   }
 
   /** 本地状态查询（带上下文校验）。 */
   status(planId: string): RenameObjectPlanView {
     return this.publicView(this.plans.getForContext(planId, this.context()));
-  }
-
-  /**
-   * 缺席复核：只读 GET 旧对象源码（与 preview 读源同一只读通道）。
-   * 对象存在时源码读取恒为 2xx；HTTP 错误响应（404/500 等）即旧对象无法
-   * 再寻址——删除后复核上下文中这就是缺席证据。两点环境适配：
-   * ① 错误消息可能本地化（真机实测中文"没有找到角色"），按状态码判定；
-   * ② 本项目 ADT 客户端把非 2xx 转成 AdtErrorException（状态码在 err 字段，
-   * AMDP 轮已发现此形态），需同时兼容 err/status 两种携带方式。
-   * 网络层异常（两者皆无）与 409/403（锁冲突/权限，对象可能仍在）按未能
-   * 证实缺席处理，保守走 PARTIAL。
-   */
-  private async verifyOldObjectAbsent(objectType: RenameObjectType, oldName: string): Promise<boolean> {
-    try {
-      await readCloneSource(this.deps.http, objectType, oldName);
-      return false; // 仍可读到 → 旧对象还在
-    } catch (error) {
-      const candidate = error as Error & { status?: number; err?: number };
-      const status = typeof candidate.status === 'number' ? candidate.status : candidate.err;
-      if (typeof status !== 'number') return false; // 网络层异常 → 缺席未知
-      // 409 冲突（锁占用）/403 权限拒绝时对象可能仍在，不判缺席
-      return status !== 409 && status !== 403;
-    }
   }
 
   private publicView(plan: RenameObjectPlan): RenameObjectPlanView {

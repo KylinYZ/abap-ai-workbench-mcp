@@ -7,9 +7,18 @@ import { ErrorCode } from '../lib/McpErrorCompat.js';
 import { RenameControlledWorkflow } from '../safe/RenameControlledWorkflow';
 import { RenameControlledHandlers } from '../handlers/RenameControlledHandlers';
 import { SafeAbapError } from '../safe/errors';
+import { sourceHash } from '../safe/sourceTools.js';
 import type { ElicitRequestFormParams, ElicitResult } from '../lib/McpErrorCompat.js';
 
 const PROGRAM_SOURCE = (name: string) => `REPORT ${name.toLowerCase()}.\nWRITE / 'demo'.`;
+const CLONE_PREVIEW = { status: 'preview', plan: { clonePlanId: 'CL-1', sourceHash: sourceHash(PROGRAM_SOURCE('zvold')) } };
+const CLEANUP_SUCCESS = {
+  status: 'success',
+  plan: {
+    cleanupPlanId: 'CU-1', status: 'COMPLETED', transportDisposition: 'DELETION_ENTRY_VERIFIED',
+    stages: [{ stage: 'ABSENCE_VERIFIED', success: true }, { stage: 'TRANSPORT_DELETION_ENTRY_VERIFIED', success: true }]
+  }
+};
 
 function makeHttp(body: string) {
   return {
@@ -33,22 +42,26 @@ describe('RenameControlledWorkflow', () => {
     cleanupPreview?: jest.Mock; cleanupApply?: jest.Mock;
   }
 
-  function makeWorkflow(delegates: Delegates = {}) {
+  function makeWorkflow(delegates: Delegates = {}, now?: () => number, ttlMs?: number) {
     const http = makeHttp(PROGRAM_SOURCE('zvold'));
     const clone = {
-      preview: delegates.clonePreview ?? jest.fn().mockResolvedValue({ status: 'preview', plan: { clonePlanId: 'CL-1' } }),
+      preview: delegates.clonePreview ?? jest.fn().mockResolvedValue(CLONE_PREVIEW),
       applyConfirmed: delegates.cloneApply ?? jest.fn().mockResolvedValue({ status: 'success', creation: {} })
     };
+    const deleteAndVerify = delegates.cleanupApply ?? jest.fn().mockResolvedValue(CLEANUP_SUCCESS);
     const cleanup = {
       preview: delegates.cleanupPreview ?? jest.fn().mockResolvedValue({ status: 'preview', plan: { cleanupPlanId: 'CU-1' } }),
-      apply: delegates.cleanupApply ?? jest.fn().mockResolvedValue({ status: 'success' }),
+      apply: jest.fn(async (id: string, verifyLockedSource: () => Promise<void>) => {
+        await verifyLockedSource();
+        return deleteAndVerify(id);
+      }),
       status: jest.fn().mockReturnValue({ status: 'APPLIED' })
     };
     const workflow = new RenameControlledWorkflow({
       http: http as never, clone: clone as never, cleanup: cleanup as never,
-      policy: policy as never, audit
-    });
-    return { workflow, clone, cleanup };
+      policy: policy as never, audit, now
+    }, ttlMs);
+    return { workflow, clone, cleanup, http, deleteAndVerify };
   }
 
   async function previewPlan(workflow: RenameControlledWorkflow) {
@@ -73,7 +86,7 @@ describe('RenameControlledWorkflow', () => {
   });
 
   it('applies by delegating to the clone workflow first and the cleanup workflow second', async () => {
-    const { workflow, clone, cleanup } = makeWorkflow();
+    const { workflow, clone, cleanup, http, deleteAndVerify } = makeWorkflow();
     const plan = await previewPlan(workflow);
     const applied = await workflow.applyConfirmed(plan.renamePlanId);
     expect(applied.status).toBe('success');
@@ -84,10 +97,14 @@ describe('RenameControlledWorkflow', () => {
       packageName: 'Z001', transport: 'S4HK900009', description: 'Renamed from ZVOLD'
     });
     expect(clone.applyConfirmed).toHaveBeenCalledWith('CL-1');
-    // 清理侧删除旧对象（objectKind=PROGRAM + name=ZVOLD）
     const cleanupRequest = cleanup.preview.mock.calls[0][0] as Record<string, unknown>;
-    expect(cleanupRequest).toEqual({ objectKind: 'PROGRAM', name: 'ZVOLD' });
-    expect(cleanup.apply).toHaveBeenCalledWith('CU-1');
+    expect(cleanupRequest).toEqual({ objectKind: 'PROGRAM', name: 'ZVOLD', transportRequest: 'S4HK900009' });
+    expect(cleanup.apply).toHaveBeenCalledWith('CU-1', expect.any(Function));
+    expect(http.request).toHaveBeenCalledTimes(2);
+    const lockedRead = http.request.mock.invocationCallOrder[1];
+    expect(clone.applyConfirmed.mock.invocationCallOrder[0]).toBeLessThan(cleanup.preview.mock.invocationCallOrder[0]);
+    expect(cleanup.apply.mock.invocationCallOrder[0]).toBeLessThan(lockedRead);
+    expect(lockedRead).toBeLessThan(deleteAndVerify.mock.invocationCallOrder[0]);
     expect(audit.append).toHaveBeenCalledWith(expect.objectContaining({ eventType: 'RENAME_COMPLETED', success: true }));
   });
 
@@ -107,130 +124,73 @@ describe('RenameControlledWorkflow', () => {
     expect(audit.append).toHaveBeenCalledWith(expect.objectContaining({ eventType: 'RENAME_PARTIAL', success: false }));
   });
 
-  it('upgrades to SUCCEEDED via absence recheck when the delete landed but transport evidence failed', async () => {
-    // 实测形态：删除已生效（旧对象源码读取返回非 2xx——该环境实测为 500 带
-    // 本地化消息，按状态码而非消息文本判定），清理链后置传输证据校验失败
-    //（子任务聚合形态 key 组零匹配）。缺席复核作为独立只读证据收敛 SUCCEEDED。
-    const absentHttp = {
-      request: jest.fn()
-        // preview 读源成功
-        .mockImplementationOnce(async () => ({ status: 200, body: PROGRAM_SOURCE('zvold'), headers: {} }))
-        // 缺席复核：非 2xx HTTP 响应（该环境删除后形态）
-        .mockImplementationOnce(async () => ({ status: 500, body: '没有找到角色', headers: {} }))
-    };
-    const clone = {
-      preview: jest.fn().mockResolvedValue({ status: 'preview', plan: { clonePlanId: 'CL-1' } }),
-      applyConfirmed: jest.fn().mockResolvedValue({ status: 'success' })
-    };
-    const cleanup = {
-      preview: jest.fn().mockResolvedValue({ status: 'preview', plan: { cleanupPlanId: 'CU-1' } }),
-      apply: jest.fn().mockRejectedValue(new SafeAbapError('VERIFICATION_FAILED', 'cleanup-transport',
-        'The validation transport must retain exactly one matching deletion entry or one neutral same-transport entry after cleanup.')),
-      status: jest.fn().mockReturnValue({ status: 'FAILED' })
-    };
-    const workflow = new RenameControlledWorkflow({
-      http: absentHttp as never, clone: clone as never, cleanup: cleanup as never,
-      policy: policy as never, audit
-    });
+  it.each([
+    ['partial CTS result', { status: 'partial', plan: { status: 'COMPLETED_WITH_CTS_CHECK_FAILED' }, nextStep: 'Verify CTS.' }],
+    ['absence only', { status: 'success', plan: { ...CLEANUP_SUCCESS.plan, status: 'COMPLETED_LOCAL_ABSENCE', transportDisposition: 'NO_TRANSPORT_ENTRY_VERIFIED' } }],
+    ['missing absence stage', { status: 'success', plan: { ...CLEANUP_SUCCESS.plan, stages: [] } }],
+    ['unsubstantiated success', { status: 'success' }]
+  ])('reports PARTIAL_RENAME for %s', async (_label, cleanupResult) => {
+    const { workflow, http } = makeWorkflow({ cleanupApply: jest.fn().mockResolvedValue(cleanupResult) });
     const plan = await previewPlan(workflow);
-    const applied = await workflow.applyConfirmed(plan.renamePlanId) as Record<string, any>;
-    expect(applied.status).toBe('success');
-    expect(applied.deleteVerifiedBy).toBe('absence-recheck');
-    expect(workflow.status(plan.renamePlanId).status).toBe('SUCCEEDED');
-    expect(audit.append).toHaveBeenCalledWith(expect.objectContaining({ eventType: 'RENAME_COMPLETED', success: true }));
+    await expect(workflow.applyConfirmed(plan.renamePlanId)).resolves.toMatchObject({
+      status: 'partial', plan: { status: 'PARTIAL_RENAME' }, cleanup: cleanupResult
+    });
+    expect(http.request).toHaveBeenCalledTimes(2);
+    await expect(workflow.applyConfirmed(plan.renamePlanId)).rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
   });
 
-  it('stays PARTIAL when the cleanup fails and the old object is still readable', async () => {
-    // 删除未生效（旧对象仍可读）→ 不允许用缺席复核掩盖，保守走 PARTIAL
-    const { workflow } = makeWorkflow({
-      cleanupApply: jest.fn().mockRejectedValue(new SafeAbapError('VERIFICATION_FAILED', 'cleanup-transport',
-        'The validation transport must retain exactly one matching deletion entry.'))
+  it.each([404, 500])('does not upgrade a cleanup exception based on a subsequent GET %s', async status => {
+    const { workflow, http } = makeWorkflow({
+      cleanupApply: jest.fn().mockRejectedValue(new SafeAbapError('UNKNOWN_OUTCOME', 'cleanup-delete', 'Deletion outcome is unknown.'))
     });
     const plan = await previewPlan(workflow);
-    const applied = await workflow.applyConfirmed(plan.renamePlanId) as Record<string, any>;
-    expect(applied.status).toBe('partial');
-    expect(applied.plan.status).toBe('PARTIAL_RENAME');
+    http.request.mockResolvedValueOnce({ status: 200, body: PROGRAM_SOURCE('zvold'), headers: { 'content-type': 'text/plain' } })
+      .mockResolvedValueOnce({ status, body: 'unavailable', headers: { 'content-type': 'text/plain' } });
+    await expect(workflow.applyConfirmed(plan.renamePlanId)).resolves.toMatchObject({ status: 'partial' });
+    expect(http.request).toHaveBeenCalledTimes(2);
+    expect(audit.append).toHaveBeenLastCalledWith(expect.objectContaining({ eventType: 'RENAME_PARTIAL', unknownOutcome: true }));
   });
 
-  it('upgrades to SUCCEEDED when absence recheck sees the ADT-client error shape (err field)', async () => {
-    // 本项目 ADT 客户端把非 2xx 转成 AdtErrorException（状态码在 err 字段而非
-    // status，消息可能本地化）——缺席复核必须兼容该形态。
-    const adtShapeHttp = {
-      request: jest.fn()
-        .mockImplementationOnce(async () => ({ status: 200, body: PROGRAM_SOURCE('zvold'), headers: {} }))
-        .mockImplementationOnce(async () => {
-          throw Object.assign(new Error('没有找到角色'), { err: 500 });
-        })
-    };
-    const clone = {
-      preview: jest.fn().mockResolvedValue({ status: 'preview', plan: { clonePlanId: 'CL-1' } }),
-      applyConfirmed: jest.fn().mockResolvedValue({ status: 'success' })
-    };
-    const cleanup = {
-      preview: jest.fn().mockResolvedValue({ status: 'preview', plan: { cleanupPlanId: 'CU-1' } }),
-      apply: jest.fn().mockRejectedValue(new SafeAbapError('VERIFICATION_FAILED', 'cleanup-transport', 'evidence gap')),
-      status: jest.fn().mockReturnValue({ status: 'FAILED' })
-    };
-    const workflow = new RenameControlledWorkflow({
-      http: adtShapeHttp as never, clone: clone as never, cleanup: cleanup as never,
-      policy: policy as never, audit
+  it.each([
+    ['changed', sourceHash(`${PROGRAM_SOURCE('zvold')}\n* changed`), 'STATE_DRIFT'],
+    ['missing', undefined, 'VERIFICATION_FAILED']
+  ])('does not create or clean up when the clone preview source hash is %s', async (_label, hash, code) => {
+    const { workflow, clone, cleanup } = makeWorkflow({
+      clonePreview: jest.fn().mockResolvedValue({ status: 'preview', plan: { clonePlanId: 'CL-1', sourceHash: hash } })
     });
     const plan = await previewPlan(workflow);
-    const applied = await workflow.applyConfirmed(plan.renamePlanId) as Record<string, any>;
-    expect(applied.status).toBe('success');
-    expect(applied.deleteVerifiedBy).toBe('absence-recheck');
+    await expect(workflow.applyConfirmed(plan.renamePlanId)).rejects.toMatchObject({ code });
+    expect(workflow.status(plan.renamePlanId).status).toBe('FAILED');
+    expect(clone.applyConfirmed).not.toHaveBeenCalled();
+    expect(cleanup.preview).not.toHaveBeenCalled();
   });
 
-  it('stays PARTIAL when the absence recheck hits lock conflict (object may remain)', async () => {
-    // 409 锁冲突：对象可能仍在（ENQ 残留），不判缺席，保守走 PARTIAL
-    const conflictHttp = {
-      request: jest.fn()
-        .mockImplementationOnce(async () => ({ status: 200, body: PROGRAM_SOURCE('zvold'), headers: {} }))
-        .mockImplementationOnce(async () => ({ status: 409, body: 'locked', headers: {} }))
-    };
-    const clone = {
-      preview: jest.fn().mockResolvedValue({ status: 'preview', plan: { clonePlanId: 'CL-1' } }),
-      applyConfirmed: jest.fn().mockResolvedValue({ status: 'success' })
-    };
-    const cleanup = {
-      preview: jest.fn().mockResolvedValue({ status: 'preview', plan: { cleanupPlanId: 'CU-1' } }),
-      apply: jest.fn().mockRejectedValue(new SafeAbapError('VERIFICATION_FAILED', 'cleanup-transport', 'evidence gap')),
-      status: jest.fn().mockReturnValue({ status: 'FAILED' })
-    };
-    const workflow = new RenameControlledWorkflow({
-      http: conflictHttp as never, clone: clone as never, cleanup: cleanup as never,
-      policy: policy as never, audit
-    });
+  it.each([
+    ['changed source', 200, `${PROGRAM_SOURCE('zvold')}\n* changed`, /source.*changed/i],
+    ['unreadable source', 500, '', /HTTP 500/]
+  ] as const)('blocks deletion during the locked check for %s', async (_label, status, body, message) => {
+    const { workflow, http, cleanup, deleteAndVerify } = makeWorkflow();
     const plan = await previewPlan(workflow);
-    const applied = await workflow.applyConfirmed(plan.renamePlanId) as Record<string, any>;
-    expect(applied.status).toBe('partial');
+    http.request.mockResolvedValueOnce({ status, body, headers: { 'content-type': 'text/plain' } });
+
+    await expect(workflow.applyConfirmed(plan.renamePlanId)).resolves.toMatchObject({
+      status: 'partial', plan: { status: 'PARTIAL_RENAME' }, cleanupError: expect.stringMatching(message)
+    });
+    expect(cleanup.apply).toHaveBeenCalledWith('CU-1', expect.any(Function));
+    expect(deleteAndVerify).not.toHaveBeenCalled();
   });
 
-  it('stays PARTIAL when the absence recheck itself errors (unknown absence)', async () => {
-    // 缺席复核通道网络层异常（无 status）→ 保守走 PARTIAL，不得盲判
-    const flakyHttp = {
-      request: jest.fn()
-        // preview 读源成功
-        .mockImplementationOnce(async () => ({ status: 200, body: PROGRAM_SOURCE('zvold'), headers: {} }))
-        // 缺席复核异常
-        .mockRejectedValueOnce(new Error('connection reset'))
-    };
-    const clone = {
-      preview: jest.fn().mockResolvedValue({ status: 'preview', plan: { clonePlanId: 'CL-1' } }),
-      applyConfirmed: jest.fn().mockResolvedValue({ status: 'success' })
-    };
-    const cleanup = {
-      preview: jest.fn().mockResolvedValue({ status: 'preview', plan: { cleanupPlanId: 'CU-1' } }),
-      apply: jest.fn().mockRejectedValue(new SafeAbapError('VERIFICATION_FAILED', 'cleanup-transport', 'evidence gap')),
-      status: jest.fn().mockReturnValue({ status: 'FAILED' })
-    };
-    const workflow = new RenameControlledWorkflow({
-      http: flakyHttp as never, clone: clone as never, cleanup: cleanup as never,
-      policy: policy as never, audit
-    });
+  it('expires at the displayed deadline using the preview timestamp', async () => {
+    let clock = 100;
+    const { workflow, clone } = makeWorkflow({}, () => clock++, 50);
     const plan = await previewPlan(workflow);
-    const applied = await workflow.applyConfirmed(plan.renamePlanId) as Record<string, any>;
-    expect(applied.status).toBe('partial');
+    expect(plan.createdAt).toBe(new Date(100).toISOString());
+    expect(plan.expiresAt).toBe(new Date(150).toISOString());
+    clock = 149;
+    expect(workflow.status(plan.renamePlanId).status).toBe('PREVIEWED');
+    await expect(workflow.applyConfirmed(plan.renamePlanId)).rejects.toMatchObject({ code: 'PLAN_EXPIRED' });
+    expect(workflow.status(plan.renamePlanId).status).toBe('EXPIRED');
+    expect(clone.preview).not.toHaveBeenCalled();
   });
 
   it('terminates with UNKNOWN_OUTCOME when the clone side reports an unknown write', async () => {
@@ -298,12 +258,15 @@ describe('RenameControlledHandlers', () => {
   function makeHandlers(supportsElicitation = true, accept = true) {
     const http = makeHttp(PROGRAM_SOURCE('zvold'));
     const clone = {
-      preview: jest.fn().mockResolvedValue({ status: 'preview', plan: { clonePlanId: 'CL-1' } }),
+      preview: jest.fn().mockResolvedValue(CLONE_PREVIEW),
       applyConfirmed: jest.fn().mockResolvedValue({ status: 'success' })
     };
     const cleanup = {
       preview: jest.fn().mockResolvedValue({ status: 'preview', plan: { cleanupPlanId: 'CU-1' } }),
-      apply: jest.fn().mockResolvedValue({ status: 'success' }),
+      apply: jest.fn(async (_id: string, verifyLockedSource: () => Promise<void>) => {
+        await verifyLockedSource();
+        return CLEANUP_SUCCESS;
+      }),
       status: jest.fn().mockReturnValue({ status: 'APPLIED' })
     };
     const workflow = new RenameControlledWorkflow({

@@ -121,9 +121,125 @@ describe('MessageTextWorkflow', () => {
     expect(unlockCalls).toEqual(['H1']);
   });
 
+  describe('verifies the full message list after PUT', () => {
+    const first = { number: '001', text: 'New first' };
+    const second = { number: '002', text: 'New second' };
+    const removed = { number: '003', text: 'Old entry' };
+
+    it.each([
+      { name: 'accepts reordered rows', after: [second, first], matches: true },
+      { name: 'rejects a retained old row', after: [first, second, removed], matches: false },
+      { name: 'rejects a missing row', after: [first], matches: false },
+      { name: 'rejects a duplicate row', after: [first, first, second], matches: false },
+      { name: 'rejects a duplicate replacing another row', after: [first, first], matches: false },
+      { name: 'rejects changed text', after: [first, { ...second, text: 'Wrong text' }], matches: false }
+    ])('$name', async ({ after, matches }) => {
+      let putIssued = false;
+      const httpPort = { request: jest.fn(async (_url: string, init: { method: string }) => {
+        if (init.method === 'PUT') putIssued = true;
+        const rows = putIssued ? after : [removed];
+        return { status: 200, body: buildMessageClassXml('ZMC_TEST', rows), headers: {} };
+      }) };
+      const locksPort = {
+        lock: jest.fn().mockResolvedValue({ lockHandle: 'H' }),
+        unLock: jest.fn().mockResolvedValue(undefined)
+      };
+      const workflowUnderTest = new MessageTextWorkflow({
+        http: httpPort as never, locks: locksPort as never, policy: policy as never, audit: audit as never
+      });
+      const preview = await workflowUnderTest.preview({
+        messageClass: 'ZMC_TEST', language: 'EN', texts: [first, second]
+      });
+      const { messageTextPlanId } = preview.plan as { messageTextPlanId: string };
+
+      const apply = workflowUnderTest.applyConfirmed(messageTextPlanId);
+      if (matches) {
+        await expect(apply).resolves.toMatchObject({ status: 'success', sameValue: false });
+      } else {
+        await expect(apply).rejects.toMatchObject({ code: 'VERIFICATION_FAILED', stage: 'readback' });
+      }
+      expect(workflowUnderTest.status(messageTextPlanId).status).toBe(matches ? 'SUCCEEDED' : 'FAILED');
+      expect(httpPort.request.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'GET', 'PUT', 'GET']);
+      expect(locksPort.unLock).toHaveBeenCalledWith(messageClassURL('ZMC_TEST'), 'H');
+    });
+  });
+
+  it('rejects preview drift while locked without classifying it as an unknown write', async () => {
+    let currentTexts = [{ number: '001', text: 'Old' }];
+    const httpPort = { request: jest.fn(async (_url: string, init: { method: string }) => ({
+      status: 200,
+      body: `<?xml?><mc:messageClass>${currentTexts.map(({ number, text }) => `<mc:messages mc:msgno="${number}" mc:msgtext="${text}"/>`).join('')}</mc:messageClass>`,
+      headers: {}
+    })) };
+    const locksPort = {
+      lock: jest.fn(async () => { currentTexts = [{ number: '001', text: 'Changed' }]; return { LOCK_HANDLE: 'H' }; }),
+      unLock: jest.fn().mockResolvedValue(undefined)
+    };
+    const workflowUnderTest = new MessageTextWorkflow({
+      http: httpPort as never, locks: locksPort as never, policy: policy as never, audit: audit as never
+    });
+    const { plan } = await workflowUnderTest.preview({
+      messageClass: 'ZMC_TEST', language: 'EN', texts: [{ number: '001', text: 'New' }]
+    }) as any;
+    await expect(workflowUnderTest.applyConfirmed(plan.messageTextPlanId)).rejects.toMatchObject({ code: 'STATE_DRIFT' });
+    expect(httpPort.request.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'GET']);
+    expect(locksPort.unLock).toHaveBeenCalledWith(messageClassURL('ZMC_TEST'), 'H');
+    expect(workflowUnderTest.status(plan.messageTextPlanId).status).toBe('FAILED');
+  });
+
+  it('rechecks same-value plans and reports drift before treating them as successful', async () => {
+    let currentTexts = [{ number: '001', text: 'Same' }];
+    const httpPort = { request: jest.fn(async () => ({
+      status: 200,
+      body: `<?xml?><mc:messageClass>${currentTexts.map(({ number, text }) => `<mc:messages mc:msgno="${number}" mc:msgtext="${text}"/>`).join('')}</mc:messageClass>`,
+      headers: {}
+    })) };
+    const locksPort = { lock: jest.fn(), unLock: jest.fn() };
+    const workflowUnderTest = new MessageTextWorkflow({
+      http: httpPort as never, locks: locksPort as never, policy: policy as never, audit: audit as never
+    });
+    const { plan } = await workflowUnderTest.preview({
+      messageClass: 'ZMC_TEST', language: 'EN', texts: [{ number: '001', text: 'Same' }]
+    }) as any;
+    currentTexts = [{ number: '001', text: 'Changed' }];
+    await expect(workflowUnderTest.applyConfirmed(plan.messageTextPlanId)).rejects.toMatchObject({ code: 'STATE_DRIFT' });
+    expect(locksPort.lock).not.toHaveBeenCalled();
+    expect(httpPort.request).toHaveBeenCalledTimes(2);
+    expect(workflowUnderTest.status(plan.messageTextPlanId).status).toBe('FAILED');
+  });
+
+  it('atomically consumes an apply and preserves APPLYING and terminal status past TTL', async () => {
+    let clock = 0;
+    let releaseLock!: (value: { lockHandle: string }) => void;
+    let serverText = 'Old';
+    const lockWait = new Promise<{ lockHandle: string }>(resolve => { releaseLock = resolve; });
+    const httpPort = { request: jest.fn(async (_url: string, init: { method: string; body?: string }) => {
+      if (init.method === 'PUT') serverText = /mc:msgno="001"\s+mc:msgtext="([^"]*)"/.exec(init.body!)![1];
+      return { status: 200, body: `<?xml?><mc:messageClass><mc:messages mc:msgno="001" mc:msgtext="${serverText}"/></mc:messageClass>`, headers: {} };
+    }) };
+    const locksPort = { lock: jest.fn(() => lockWait), unLock: jest.fn().mockResolvedValue(undefined) };
+    const workflowUnderTest = new MessageTextWorkflow({
+      http: httpPort as never, locks: locksPort as never, policy: policy as never, audit: audit as never,
+      now: () => clock
+    }, 10, 1);
+    const input = { messageClass: 'ZMC_TEST', language: 'EN', texts: [{ number: '001', text: 'New' }] };
+    const { plan } = await workflowUnderTest.preview(input) as any;
+    const applying = workflowUnderTest.applyConfirmed(plan.messageTextPlanId);
+    clock = 10;
+    expect(workflowUnderTest.status(plan.messageTextPlanId).status).toBe('APPLYING');
+    await expect(workflowUnderTest.applyConfirmed(plan.messageTextPlanId)).rejects.toMatchObject({ code: 'PLAN_ALREADY_CONSUMED' });
+    await expect(workflowUnderTest.preview(input)).rejects.toMatchObject({ code: 'PLAN_CAPACITY_FULL' });
+    releaseLock({ lockHandle: 'H' });
+    await expect(applying).resolves.toMatchObject({ plan: { status: 'SUCCEEDED' } });
+    expect(workflowUnderTest.status(plan.messageTextPlanId).status).toBe('SUCCEEDED');
+    expect(locksPort.lock).toHaveBeenCalledTimes(1);
+    expect(httpPort.request.mock.calls.filter(([, init]) => init.method === 'PUT')).toHaveLength(1);
+  });
+
   it('releases the object lock even when the PUT fails', async () => {
     // PUT 失败按 UNKNOWN_OUTCOME 终止，但 finally 的对象锁释放必须执行
     http.request
+      .mockResolvedValueOnce({ status: 200, body: '<?xml?><mc:messageClass></mc:messageClass>', headers: {} })
       .mockResolvedValueOnce({ status: 200, body: '<?xml?><mc:messageClass></mc:messageClass>', headers: {} })
       .mockRejectedValueOnce(new Error('PUT failed'));
     const preview = await workflow.preview({
@@ -147,15 +263,18 @@ describe('MessageTextWorkflow', () => {
   });
 
   it('terminates with UNKNOWN_OUTCOME when the PUT fails (no auto retry)', async () => {
-    http.request
-      .mockResolvedValueOnce({ status: 200, body: XML, headers: {} })
-      .mockRejectedValueOnce(new Error('PUT failed'));
+    const body = buildMessageClassXml('ZMC_TEST', [{ number: '001', text: 'Old' }]);
+    http.request.mockImplementation(async (_url, init) => {
+      if (init.method === 'PUT') throw new Error('PUT failed');
+      return { status: 200, body, headers: {} };
+    });
     const preview = await workflow.preview({
       messageClass: 'ZMC_TEST', language: 'EN', texts: [{ number: '001', text: 'x' }]
     });
     await expect(workflow.applyConfirmed((preview as any).plan.messageTextPlanId))
       .rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME' });
     expect(workflow.status((preview as any).plan.messageTextPlanId).status).toBe('UNKNOWN_OUTCOME');
+    expect(http.request.mock.calls.filter(([, init]) => init.method === 'PUT')).toHaveLength(1);
   });
 
   it('rejects replay and validates inputs before SAP access', async () => {
