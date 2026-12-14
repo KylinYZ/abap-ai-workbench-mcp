@@ -77,6 +77,50 @@ import { RefactorHandlers } from '../handlers/RefactorHandlers.js';
 import { RevisionHandlers } from '../handlers/RevisionHandlers.js';
 import { RapGeneratorHandlers } from '../handlers/RapGeneratorHandlers.js';
 
+const legacyHandlers = {
+  authHandlers: AuthHandlers,
+  transportHandlers: TransportHandlers,
+  objectHandlers: ObjectHandlers,
+  classHandlers: ClassHandlers,
+  codeAnalysisHandlers: CodeAnalysisHandlers,
+  objectLockHandlers: ObjectLockHandlers,
+  objectSourceHandlers: ObjectSourceHandlers,
+  objectDeletionHandlers: ObjectDeletionHandlers,
+  objectManagementHandlers: ObjectManagementHandlers,
+  objectRegistrationHandlers: ObjectRegistrationHandlers,
+  nodeHandlers: NodeHandlers,
+  discoveryHandlers: DiscoveryHandlers,
+  unitTestHandlers: UnitTestHandlers,
+  prettyPrinterHandlers: PrettyPrinterHandlers,
+  gitHandlers: GitHandlers,
+  ddicHandlers: DdicHandlers,
+  serviceBindingHandlers: ServiceBindingHandlers,
+  queryHandlers: QueryHandlers,
+  feedHandlers: FeedHandlers,
+  debugHandlers: DebugHandlers,
+  renameHandlers: RenameHandlers,
+  atcHandlers: AtcHandlers,
+  traceHandlers: TraceHandlers,
+  refactorHandlers: RefactorHandlers,
+  revisionHandlers: RevisionHandlers,
+  rapGeneratorHandlers: RapGeneratorHandlers
+};
+
+type LegacyHandlerKey = keyof typeof legacyHandlers;
+const legacyRoutes = new Map<string, LegacyHandlerKey>();
+
+export function legacyHandlerFor(name: string): LegacyHandlerKey | undefined {
+  if (!legacyRoutes.size) {
+    for (const key of Object.keys(legacyHandlers) as LegacyHandlerKey[]) {
+      for (const tool of legacyHandlers[key].prototype.getTools()) {
+        if (legacyRoutes.has(tool.name)) throw new Error(`Duplicate tool route '${tool.name}'.`);
+        legacyRoutes.set(tool.name, key);
+      }
+    }
+  }
+  return legacyRoutes.get(name);
+}
+
 function definitions(...handlers: Array<{ prototype: { getTools(): ToolDefinition[] } }>): ToolDefinition[] {
   return handlers.flatMap(handler => handler.prototype.getTools());
 }
@@ -160,11 +204,7 @@ export function buildConfiguredToolCatalog(options: CatalogOptions): ToolDefinit
   ];
   const focused = FocusedTaskHandlers.getTools(compact);
   const legacy: ToolDefinition[] = [
-    ...definitions(AuthHandlers, TransportHandlers, ObjectHandlers, ClassHandlers, CodeAnalysisHandlers, ObjectLockHandlers,
-      ObjectSourceHandlers, ObjectDeletionHandlers, ObjectManagementHandlers, ObjectRegistrationHandlers, NodeHandlers,
-      DiscoveryHandlers, UnitTestHandlers, PrettyPrinterHandlers, GitHandlers, DdicHandlers, ServiceBindingHandlers,
-      QueryHandlers, FeedHandlers, DebugHandlers, RenameHandlers, AtcHandlers, TraceHandlers, RefactorHandlers, RevisionHandlers,
-      RapGeneratorHandlers),
+    ...definitions(...Object.values(legacyHandlers)),
     { name: 'healthcheck', description: 'Check local MCP process health and configured target identity without contacting SAP',
       inputSchema: { type: 'object', properties: {} } }
   ];

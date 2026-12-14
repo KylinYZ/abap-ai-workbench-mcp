@@ -107,14 +107,14 @@ import { ToolExecutionGate } from './lib/ToolExecutionGate.js';
 import { adtClientOptions, createGateSelector, executeGuardedToolCall } from './lib/serverGuardrails.js';
 import type { ToolDefinition } from './types/tools.js';
 import { sourceCache, sourceCacheScope } from './lib/sourceCache.js';
-import { cacheableReadRequest, checkPackageBoundaries, createSourceFetcher, type SourceKind } from './adt/index.js';
+import { cacheableReadRequest, checkPackageBoundaries } from './adt/index.js';
 import { Singleflight, stableRequestKey } from './lib/Singleflight.js';
 import { StatelessConcurrencyLimiter } from './lib/StatelessConcurrencyLimiter.js';
 import { configureLogLevel } from './lib/logger.js';
 import { AdtHttpSm21Client } from './sm21/AdtHttpSm21Client.js';
 import { sm21ConfigFromEnvironment } from './sm21/config.js';
 import { isReadOnlyLegacyTool, usesCompactToolCatalog } from './config/ToolProfiles.js';
-import { buildConfiguredToolCatalog, filterCatalogForBasisRelease, selectVisibleCatalog } from './config/StaticToolCatalog.js';
+import { buildConfiguredToolCatalog, filterCatalogForBasisRelease, legacyHandlerFor, selectVisibleCatalog } from './config/StaticToolCatalog.js';
 import { handleAdvancedRead } from './handlers/AdvancedReadTools.js';
 import { applyToolArgumentLimits } from './lib/requestLimits.js';
 import {
@@ -132,9 +132,6 @@ import { createCdsAnalysisClient } from './adt/CdsDependencyApi.js';
 import {
   createSourceGrepClient
 } from './adt/SourceGrepApi.js';
-import { WhereUsedConfigHandlers } from './handlers/WhereUsedConfigHandlers.js';
-import { createWhereUsedConfigClient } from './adt/WhereUsedConfigApi.js';
-import { UsageExamplesHandlers } from './handlers/UsageExamplesHandlers.js';
 import { TextPoolHandlers } from './handlers/TextPoolHandlers.js';
 import { TextPoolWorkflow } from './safe/TextPoolWorkflow.js';
 import { UI5_WRITE_TOOL_NAMES, Ui5WriteHandlers } from './handlers/Ui5WriteHandlers.js';
@@ -149,9 +146,6 @@ import type { HealthCapability } from './adt/HealthApi.js';
 import { Ui5WriteWorkflow } from './safe/Ui5WriteWorkflow.js';
 import { RepositoryObjectImportWorkflow, type RepositoryImportAdtClient } from './safe/RepositoryObjectImportWorkflow.js';
 import { createUi5WriteClient } from './adt/Ui5FilestoreApi.js';
-import { createUsageExamplesClient } from './adt/UsageExamplesApi.js';
-import { createClusterReadClient } from './adt/ClusterReadApi.js';
-import { createImpactAnalysisClient } from './adt/ImpactAnalysisApi.js';
 import {
   createUnitCoverageClient
 } from './adt/UnitCoverageApi.js';
@@ -165,29 +159,16 @@ import {
   bindRunSqlToAdtQuery,
   createCrossReferenceClient
 } from './adt/CrossReferenceApi.js';
-import { createContextAnalysisClient } from './adt/ContextCompressionApi.js';
 import { createUi5FilestoreClient } from './adt/Ui5FilestoreApi.js';
 import { createSpoolJobClient, bindSpoolJobQueryRunner } from './adt/SpoolJobApi.js';
-import { createAmdpDiscoveryClient } from './adt/AmdpDiscoveryApi.js';
-import { AmdpDiscoveryHandlers } from './handlers/AmdpDiscoveryHandlers.js';
 import { DescriptionChangeHandlers } from './handlers/DescriptionChangeHandlers.js';
-import { DescriptionChangeWorkflow, bindDescriptionPorts } from './safe/DescriptionChangeWorkflow.js';
+import { DescriptionChangeWorkflow } from './safe/DescriptionChangeWorkflow.js';
 import { MessageTextWorkflow } from './safe/MessageTextWorkflow.js';
 import { MessageTextHandlers } from './handlers/MessageTextHandlers.js';
-import { bindMessageClassPorts } from './adt/MessageClassApi.js';
 import { CLONE_TOOL_NAMES, CloneObjectHandlers } from './handlers/CloneObjectHandlers.js';
 import { CloneObjectWorkflow } from './safe/CloneObjectWorkflow.js';
 import { RENAME_TOOL_NAMES, RenameControlledHandlers } from './handlers/RenameControlledHandlers.js';
 import { RenameControlledWorkflow } from './safe/RenameControlledWorkflow.js';
-import { createMessageClassReadClient } from './adt/MessageClassReadApi.js';
-import { createRevisionSourceClient } from './adt/RevisionSourceApi.js';
-import { createI18nReadClient } from './adt/I18nReadApi.js';
-import { createBoundaryCheckClient } from './adt/BoundaryCheckApi.js';
-import { createTransactionReadClient } from './adt/TransactionReadApi.js';
-import { createInstallDiagnosticsClient } from './adt/InstallDiagnosticsApi.js';
-import { createKnowledgeQueriesClient } from './adt/KnowledgeQueriesApi.js';
-import { createTransportHistoryClient } from './adt/TransportHistoryApi.js';
-import { TransportScopeHandlers } from './handlers/TransportScopeHandlers.js';
 import { RFC_PROBE_TOOL_NAMES, RfcProbeHandlers } from './handlers/RfcProbeHandlers.js';
 import { OpenRfcTransport } from './rfc/open-rfc-transport.js';
 import { RfcConnectionPool } from './rfc/pool.js';
@@ -196,20 +177,8 @@ import { UnitCoverageHandlers } from './handlers/UnitCoverageHandlers.js';
 import { ExecuteAbapHandlers } from './handlers/ExecuteAbapHandlers.js';
 import { ApplicationLogHandlers } from './handlers/ApplicationLogHandlers.js';
 import { CrossReferenceHandlers } from './handlers/CrossReferenceHandlers.js';
-import { ContextAnalysisHandlers } from './handlers/ContextAnalysisHandlers.js';
-import { Ui5Handlers } from './handlers/Ui5Handlers.js';
-import { SpoolJobHandlers } from './handlers/SpoolJobHandlers.js';
-import { MessageClassReadHandlers } from './handlers/MessageClassReadHandlers.js';
-import { RevisionSourceHandlers } from './handlers/RevisionSourceHandlers.js';
-import { I18nReadHandlers } from './handlers/I18nReadHandlers.js';
-import { BoundaryCheckHandlers } from './handlers/BoundaryCheckHandlers.js';
-import { TransactionReadHandlers } from './handlers/TransactionReadHandlers.js';
-import { InstallDiagnosticsHandlers } from './handlers/InstallDiagnosticsHandlers.js';
-import { KnowledgeQueriesHandlers } from './handlers/KnowledgeQueriesHandlers.js';
-import { TransportHistoryHandlers } from './handlers/TransportHistoryHandlers.js';
-import { LoadGraphHandlers } from './handlers/LoadGraphHandlers.js';
 import { DependencyGraphHandlers } from './handlers/DependencyGraphHandlers.js';
-import { createLoadGraphClient } from './adt/LoadGraphApi.js';
+import { createReadHandlers } from './read/createReadHandlers.js';
 import { DumpAnalysisHandlers } from './handlers/DumpAnalysisHandlers.js';
 import { RuntimeDumpReader } from './read/RuntimeDumpReader.js';
 import { ClassicTableInspector } from './read/ClassicTableInspector.js';
@@ -313,7 +282,9 @@ export class AbapAdtServer extends Server {
   private readonly readExecutionGate: ToolExecutionGate;
   private readonly gateSelector: (toolName: string) => ToolExecutionGate | undefined;
   private readonly sessionResilience: SessionResilienceConfig;
-  private toolCatalog: ToolDefinition[] = [];
+  private readonly toolCatalog: ToolDefinition[];
+  private readonly configuredByName: ReadonlyMap<string, ToolDefinition>;
+  private readonly visibleByName: ReadonlyMap<string, ToolDefinition>;
   private readonly compactCatalog = usesCompactToolCatalog(process.env.SAP_MCP_TOOL_PROFILE);
   private readonly visibleToolCatalog: ToolDefinition[];
   private readonly analyticReadHandlers = new Map<string, {
@@ -340,26 +311,11 @@ export class AbapAdtServer extends Server {
   private executeAbapHandlers: ExecuteAbapHandlers;
   private applicationLogHandlers: ApplicationLogHandlers;
   private crossReferenceHandlers: CrossReferenceHandlers;
-  private contextAnalysisHandlers: ContextAnalysisHandlers;
-  private ui5Handlers: Ui5Handlers;
-  private spoolJobHandlers: SpoolJobHandlers;
-  private amdpDiscoveryHandlers: AmdpDiscoveryHandlers;
+  private readonly readHandlers: ReturnType<typeof createReadHandlers>;
   private descriptionChangeHandlers: DescriptionChangeHandlers;
   private messageTextHandlers: MessageTextHandlers;
   declare private cloneObjectHandlers: CloneObjectHandlers;
   declare private renameControlledHandlers: RenameControlledHandlers;
-  private messageClassReadHandlers: MessageClassReadHandlers;
-  private revisionSourceHandlers: RevisionSourceHandlers;
-  private i18nReadHandlers: I18nReadHandlers;
-  private boundaryCheckHandlers: BoundaryCheckHandlers;
-  private transactionReadHandlers: TransactionReadHandlers;
-  private installDiagnosticsHandlers: InstallDiagnosticsHandlers;
-  private knowledgeQueriesHandlers: KnowledgeQueriesHandlers;
-  private transportHistoryHandlers: TransportHistoryHandlers;
-  private transportScopeHandlers: TransportScopeHandlers;
-  private loadGraphHandlers: LoadGraphHandlers;
-  private whereUsedConfigHandlers: WhereUsedConfigHandlers;
-  private usageExamplesHandlers: UsageExamplesHandlers;
   private textPoolHandlers: TextPoolHandlers;
   declare private ui5WriteHandlers: Ui5WriteHandlers;
   declare private repositoryObjectImportHandlers: RepositoryObjectImportHandlers;
@@ -642,99 +598,7 @@ export class AbapAdtServer extends Server {
     this.crossReferenceHandlers = new CrossReferenceHandlers(
       createCrossReferenceClient(bindRunSqlToAdtQuery(readClient), this.sessionResilience.statelessReads)
     );
-    // 依赖上下文四工具（codeintel.context）：只读客户端侧分析，SAP 交互仅有
-    // searchObject/objectStructure/getObjectSource 组成的 GET 取源链（串行执行），
-    // 与 highLevelRead 相同复用 readClient 的 AdtHTTP 会话。
-    this.contextAnalysisHandlers = new ContextAnalysisHandlers(createContextAnalysisClient(readClient, this.sessionResilience.statelessReads));
-    // UI5/Fiori BSP 只读三工具（ui5.read）：filestore GET（列表/文件树/文件内容），
-    // 与 CDS 分析同型绑定 readClient 的 AdtHTTP 会话。
-    this.ui5Handlers = new Ui5Handlers(createUi5FilestoreClient(readClient.httpClient));
-    // SPOOL/后台作业只读二工具（diagnostics.spool-jobs 只读子集）：自由 SQL 通道
-    // 查询 TSP01/TST01/TBTCP/TBTCO（与 getCallees 的 bindRunSqlToAdtQuery 同底座，
-    // decode=true，补零标识依赖解码），逐次查询传入各自行数限额。
-    this.spoolJobHandlers = new SpoolJobHandlers(spoolJobClient);
-    // AMDP 调试可用性探测（debug.amdp-adt 的 discovery 前置）：无状态只读 GET，
-    // 复用 readClient 会话（discovery 不受 AMDP 调试的会话保持约束）。
-    this.amdpDiscoveryHandlers = new AmdpDiscoveryHandlers(createAmdpDiscoveryClient(readClient.httpClient));
-    // 消息类文本只读工具（read.message-class-texts）：messageclass 资源 GET，
-    // 与 CDS 分析同型绑定 readClient 的 AdtHTTP 会话。
-    this.messageClassReadHandlers = new MessageClassReadHandlers(createMessageClassReadClient(readClient.httpClient));
-    // 版本源码只读工具（revisions.source）：quick search → revisions 清单 →
-    // 版本源码 GET 三段只读链；版本与源 URI 全部服务端解析，不接受任意 URL。
-    this.revisionSourceHandlers = new RevisionSourceHandlers(createRevisionSourceClient(readClient));
-    // i18n 按语言只读四工具（i18n.read 语言覆盖部分）：对象内容/数据元素标签/
-    // 文本池/双语对比，源 URL 由 objectType+objectName 服务端解析。
-    this.i18nReadHandlers = new I18nReadHandlers(createI18nReadClient(readClient));
-    // 包边界只读检查工具（analysis.boundaries 只读子集）：TADIR 枚举 + 源码
-    // 依赖提取 + TADIR 目标包反查，全部只读 SQL/GET。
-    this.boundaryCheckHandlers = new BoundaryCheckHandlers(createBoundaryCheckClient(readClient, this.sessionResilience.statelessReads));
-    // 事务码元数据只读工具（read.transaction）：TSTC/TSTCT 自由 SQL（该 DEV 的
-    // vit/wb TRAN 端点无映射，VSP 同源受限）。
-    this.transactionReadHandlers = new TransactionReadHandlers(createTransactionReadClient(readClient));
-    // 安装前置只读发现工具（install.diagnostics）：ZADT_VSP helper TADIR 探测 +
-    // 激活状态核验（SEOCLSRC/REPOSRC）+ APC/SICF WebSocket 服务面探测 +
-    // abapGit 服务可达性分类 + 本地运行时；不做任何安装动作。git repos 与
-    // APC 服务的 GET 由 httpClient 直发（状态码分类需要原始 status 而非异常）。
-    this.installDiagnosticsHandlers = new InstallDiagnosticsHandlers(
-      createInstallDiagnosticsClient({
-        searchObject: (query, objType, max) => readClient.searchObject(query, objType, max),
-        runQuery: (sqlQuery, rowNumber, decode) => readClient.runQuery(sqlQuery, rowNumber, decode),
-        requestGitRepos: () => readClient.httpClient.request('/sap/bc/adt/abapgit/repos', {
-          method: 'GET',
-          headers: { Accept: 'application/abapgit.adt.repos.v2+xml' }
-        }),
-        // F2 深化：APC WebSocket 服务面探测（404=未配置；400/405 等其他状态=服务面存在）
-        requestApcService: () => readClient.httpClient.request('/sap/bc/apc/sap/zadt_vsp', {
-          method: 'GET',
-          headers: { Accept: 'application/json' }
-        })
-      })
-    );
-    // 知识查询只读二工具（diagnostics.knowledge-queries 子集）：DOKIL/DOKTL
-    // 文档 + IMG 自定义活动/文件夹检索，自由 SQL 只读。
-    // cluster_read 收编（2026-10-07）：任意集群表读取（复用 datapreview 通道，
-    // 同 readClient——decode=false 保真 hex 由解码器还原）
-    this.knowledgeQueriesHandlers = new KnowledgeQueriesHandlers(
-      createKnowledgeQueriesClient(readClient),
-      createClusterReadClient(readClient)
-    );
-    // 传输历史只读二工具（analysis.history 子集）：E071/E070 自由 SQL（真机
-    // 复测可用——早前"受限"为 datapreview 会话预算耗尽的叠加假象）。
-    // impact 收编（2026-10-07）：反向影响面（WBCROSSGT 多跳 BFS，同 readClient）
-    this.transportHistoryHandlers = new TransportHistoryHandlers(
-      createTransportHistoryClient(readClient),
-      createImpactAnalysisClient(readClient)
-    );
-    this.transportScopeHandlers = new TransportScopeHandlers(async (sql, limit) => {
-      const result = await readClient.runQuery(sql, limit, true);
-      return result ?? {};
-    }, this.sessionResilience.statelessReads);
-    // D010INC 加载图只读工具（analysis.history 的 loads 子操作）：编译期加载
-    // 关系（INCLUDE 拆分依赖），datapreview SQL 通道同款只读。
-    this.loadGraphHandlers = new LoadGraphHandlers(createLoadGraphClient(readClient, this.sessionResilience.statelessReads));
-    // where-used-config 只读工具（analysis.history 的 where_used_config 子操作）：
-    // TVARVC 配置引用分析 = 交叉表 SQL + grepObjects 源码确认两通道组合。
-    this.whereUsedConfigHandlers = new WhereUsedConfigHandlers(createWhereUsedConfigClient({
-      parallelReads: this.sessionResilience.statelessReads,
-      runSql: async (sql, rowLimit) => {
-        const result = await readClient.runQuery(sql, rowLimit, true);
-        return { values: result?.values ?? [] };
-      },
-      grepObjects: input => createSourceGrepClient(readClient.httpClient).grepObjects(input)
-    }));
-    // usage-examples 只读工具（analysis.history 的 usage_examples 子操作）：
-    // 交叉表候选 + 逐候选源码读取（source/main GET）做形态匹配片段提取。
-    this.usageExamplesHandlers = new UsageExamplesHandlers(createUsageExamplesClient({
-      parallelReads: this.sessionResilience.statelessReads,
-      runSql: async (sql, rowLimit) => {
-        const result = await readClient.runQuery(sql, rowLimit, true);
-        return { values: result?.values ?? [] };
-      },
-      readSource: (() => {
-        const fetchSource = createSourceFetcher(readClient, true);
-        return input => fetchSource(input.objectType as SourceKind, input.objectName);
-      })()
-    }));
+    this.readHandlers = createReadHandlers(readClient, this.sessionResilience.statelessReads, spoolJobClient);
     // RFC 探测只读工具（rfc.remote-enabled.discovery 直链）：open-rfc 直连
     // SAP 网关（node:net，无 SDK），连接参数由既有 ADT 环境推导（主机/
     // client/凭据同源，实例号经 RFC_SYSNR 覆盖，缺省 '00'——多数系统
@@ -768,12 +632,18 @@ export class AbapAdtServer extends Server {
     );
     // 受控描述修改（crud.set-description）：与 DDIC 属性受控链同面的写工作流
     //（plan + 原生确认 + 锁链单次执行 + readback），仅 DEV 受控 profiles。
-    const descriptionPorts = bindDescriptionPorts(this.adtClient as never);
+    const metadataPorts = {
+      http: this.adtClient.httpClient,
+      locks: {
+        lock: async (url: string, mode: string) => ({ ...await this.adtClient.lock(url, mode) }),
+        unLock: (url: string, handle: string) => this.adtClient.unLock(url, handle)
+      }
+    };
     const descriptionWorkflow = new DescriptionChangeWorkflow({
-      ...descriptionPorts,
+      ...metadataPorts,
       policy: this.safetyPolicy,
       audit: auditLogger
-    } as never);
+    }, this.safetyPolicy.planTtlMs, this.guardrails.changePlanMaxEntries);
     this.descriptionChangeHandlers = new DescriptionChangeHandlers(descriptionWorkflow, {
       supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
       // 部署级自动确认开关：SAP_MCP_CONFIRMATION_MODE=auto（仅 DEV）时各确认链跳过人工表单
@@ -783,11 +653,10 @@ export class AbapAdtServer extends Server {
     // 受控消息类文本写入（i18n.write 的 write_message_texts）：与描述链同面的
     // 受控写工作流（plan + 原生确认 + stateful 锁链单次执行 + readback）。
     const messageTextWorkflow = new MessageTextWorkflow({
-      http: descriptionPorts.http,
-      locks: bindMessageClassPorts(this.adtClient as never).locks,
+      ...metadataPorts,
       policy: this.safetyPolicy,
       audit: auditLogger
-    } as never);
+    }, this.safetyPolicy.planTtlMs, this.guardrails.changePlanMaxEntries);
     this.messageTextHandlers = new MessageTextHandlers(messageTextWorkflow, {
       supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
       // 部署级自动确认开关：SAP_MCP_CONFIRMATION_MODE=auto（仅 DEV）时各确认链跳过人工表单
@@ -815,8 +684,8 @@ export class AbapAdtServer extends Server {
       },
       policy: this.safetyPolicy,
       audit: auditLogger
-    });
-    this.textPoolHandlers = new TextPoolHandlers(textPoolWorkflow, {
+    }, this.safetyPolicy.planTtlMs, this.guardrails.changePlanMaxEntries);
+    this.textPoolHandlers = new TextPoolHandlers(this.withWriteGate(textPoolWorkflow), {
       supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
       autoApprove: () => this.safetyPolicy.confirmationAutoApprove,
       elicitInput: (params, timeoutMs) => this.elicitViaActiveRequest(params, timeoutMs),
@@ -879,6 +748,8 @@ export class AbapAdtServer extends Server {
       confirmationMode: this.safetyPolicy.confirmationMode
     });
     this.visibleToolCatalog = selectVisibleCatalog(this.toolCatalog, this.safetyPolicy.systemRole, this.compactCatalog);
+    this.configuredByName = new Map(this.toolCatalog.map(tool => [tool.name, tool]));
+    this.visibleByName = new Map(this.visibleToolCatalog.map(tool => [tool.name, tool]));
     this.setupToolHandlers();
   }
 
@@ -898,13 +769,25 @@ export class AbapAdtServer extends Server {
     });
   }
 
+  private withWriteGate<Input, Status>(workflow: {
+    preview(input: Input): Promise<Record<string, unknown>>;
+    applyConfirmed(id: string): Promise<Record<string, unknown>>;
+    status(id: string): Status;
+  }) {
+    return {
+      preview: (input: Input) => workflow.preview(input),
+      applyConfirmed: (id: string) => this.executionGate.run(() => workflow.applyConfirmed(id)),
+      status: (id: string) => workflow.status(id)
+    };
+  }
+
   private createUi5WriteHandlers(readClient: ADTClient, auditLogger: AuditLogger): Ui5WriteHandlers {
     const ui5WriteWorkflow = new Ui5WriteWorkflow({
       client: createUi5WriteClient(this.adtClient.httpClient),
       readClient: createUi5FilestoreClient(readClient.httpClient),
       policy: this.safetyPolicy,
       audit: auditLogger
-    });
+    }, this.safetyPolicy.planTtlMs, this.guardrails.changePlanMaxEntries);
     return new Ui5WriteHandlers(ui5WriteWorkflow, {
       supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
       autoApprove: () => this.safetyPolicy.confirmationAutoApprove,
@@ -948,7 +831,7 @@ export class AbapAdtServer extends Server {
       resolveBasisRelease: knownBasisRelease,
       policy: this.safetyPolicy,
       audit: auditLogger
-    }, this.safetyPolicy.planTtlMs);
+    }, this.safetyPolicy.planTtlMs, this.guardrails.changePlanMaxEntries);
     return new RepositoryObjectImportHandlers(repositoryImportWorkflow, {
       supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
       // 部署级自动确认开关：SAP_MCP_CONFIRMATION_MODE=auto（仅 DEV）时各确认链跳过人工表单
@@ -1112,14 +995,13 @@ export class AbapAdtServer extends Server {
     // 受控对象克隆（crud.clone-object 一站式工作流）：preview 只做源码快照与
     // 声明改名（只读 GET + 本地字符串操作），apply 委托既有受控创建链
     //（壳创建/锁/写/语法检查/激活/源码 hash 比对/失败补偿，单确认单执行）。
-    // 创建链在确认层内部自持 executionGate，本层不重复过 gate。
     const cloneWorkflow = lazy(() => new CloneObjectWorkflow({
-      http: this.adtClient.httpClient as never,
-      creation: repositoryCreationWorkflow as never,
+      http: this.adtClient.httpClient,
+      creation: repositoryCreationWorkflow,
       policy: this.safetyPolicy,
       audit: auditLogger
-    } as never));
-    const clone = () => new CloneObjectHandlers(cloneWorkflow(), {
+    }, this.safetyPolicy.planTtlMs, this.guardrails.changePlanMaxEntries));
+    const clone = () => new CloneObjectHandlers(this.withWriteGate(cloneWorkflow()), {
       supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
       // 部署级自动确认开关：SAP_MCP_CONFIRMATION_MODE=auto（仅 DEV）时各确认链跳过人工表单
       autoApprove: () => this.safetyPolicy.confirmationAutoApprove,
@@ -1129,13 +1011,13 @@ export class AbapAdtServer extends Server {
     // apply 单确认两步——①复用克隆工作流落地新对象（受控创建链保证）；
     // ②复用受控清理链删除旧对象；删除失败按 PARTIAL_RENAME 终结（双对象
     // 保留待人工处置，不自动重试不回滚）。确认型工具，外层 gate 豁免。
-    const rename = () => new RenameControlledHandlers(new RenameControlledWorkflow({
-      http: this.adtClient.httpClient as never,
-      clone: cloneWorkflow() as never,
-      cleanup: repositoryCleanupWorkflow as never,
+    const rename = () => new RenameControlledHandlers(this.withWriteGate(new RenameControlledWorkflow({
+      http: this.adtClient.httpClient,
+      clone: cloneWorkflow(),
+      cleanup: repositoryCleanupWorkflow,
       policy: this.safetyPolicy,
       audit: auditLogger
-    } as never), {
+    }, this.safetyPolicy.planTtlMs, this.guardrails.changePlanMaxEntries)), {
       supportsFormElicitation: () => Boolean(this.currentClientCapabilities()?.elicitation?.form),
       // 部署级自动确认开关：SAP_MCP_CONFIRMATION_MODE=auto（仅 DEV）时各确认链跳过人工表单
       autoApprove: () => this.safetyPolicy.confirmationAutoApprove,
@@ -1386,7 +1268,7 @@ export class AbapAdtServer extends Server {
       // responses such as object source (issue #4). Pass those through as-is and
       // only wrap raw values (e.g. the healthcheck object).
       if (typeof result === 'object' && result !== null && 'content' in result && Array.isArray(result.content)) {
-        const outputSchema = this.visibleToolCatalog.find(tool => tool.name === toolName)?.outputSchema;
+        const outputSchema = this.visibleByName.get(toolName)?.outputSchema;
         const payload = readInternalResult(result);
         if (outputSchema && !('structuredContent' in result) && payload !== undefined) {
           return { ...result, structuredContent: payload };
@@ -1515,7 +1397,7 @@ export class AbapAdtServer extends Server {
     const limited = applyToolArgumentLimits(toolName, args, this.guardrails);
     const dispatch = () => {
       signal?.throwIfAborted();
-      return this.dispatchTool(toolName, limited, signal, this.toolCatalog);
+      return this.dispatchTool(toolName, limited, signal, this.configuredByName);
     };
     return this.runSupervisedTool(toolName, dispatch);
   }
@@ -1621,22 +1503,7 @@ export class AbapAdtServer extends Server {
       this.crossReferenceHandlers,
       this.applicationLogHandlers,
       this.dumpAnalysisHandlers,
-      this.contextAnalysisHandlers,
-      this.ui5Handlers,
-      this.spoolJobHandlers,
-      this.amdpDiscoveryHandlers,
-      this.messageClassReadHandlers,
-      this.revisionSourceHandlers,
-      this.i18nReadHandlers,
-      this.boundaryCheckHandlers,
-      this.transactionReadHandlers,
-      this.installDiagnosticsHandlers,
-      this.knowledgeQueriesHandlers,
-      this.transportHistoryHandlers,
-      this.transportScopeHandlers,
-      this.loadGraphHandlers,
-      this.whereUsedConfigHandlers,
-      this.usageExamplesHandlers,
+      ...Object.values(this.readHandlers),
       this.dependencyGraphHandlers,
     ];
     for (const handler of analyticHandlers) {
@@ -1648,12 +1515,12 @@ export class AbapAdtServer extends Server {
     toolName: string,
     limitedArguments: Record<string, unknown>,
     signal?: AbortSignal,
-    catalog = this.visibleToolCatalog
+    catalog = this.visibleByName
   ): Promise<unknown> {
         let result: unknown;
         // Operation policy and runtime catalog membership both protect direct calls.
         this.safetyPolicy.assertToolOperationAllowed(toolName);
-        if (!catalog.some(tool => tool.name === toolName)) {
+        if (!catalog.has(toolName)) {
           throw new McpError(ErrorCode.MethodNotFound, `Tool '${toolName}' is unavailable in the ${this.safetyPolicy.toolProfile} tool profile.`);
         }
         if (toolName === 'sapAdvanced') {
@@ -1832,214 +1699,10 @@ export class AbapAdtServer extends Server {
           throw new McpError(ErrorCode.MethodNotFound, `Tool '${toolName}' is unavailable in the ${this.safetyPolicy.toolProfile} tool profile.`);
         }
 
-        switch (toolName) {
-            case 'login':
-            case 'logout':
-            case 'dropSession':
-                result = await this.authHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'transportInfo':
-            case 'createTransport':
-            case 'hasTransportConfig':
-            case 'transportConfigurations':
-            case 'getTransportConfiguration':
-            case 'setTransportsConfig':
-            case 'createTransportsConfig':
-            case 'userTransports':
-            case 'transportsByConfig':
-            case 'transportDelete':
-            case 'transportRelease':
-            case 'transportSetOwner':
-            case 'transportAddUser':
-            case 'systemUsers':
-            case 'transportReference':
-                result = await this.transportHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'lock':
-            case 'unLock':
-                result = await this.objectLockHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'objectStructure':
-            case 'objectStructureElements':
-            case 'searchObject':
-            case 'findObjectPath':
-            case 'objectTypes':
-            case 'reentranceTicket':
-                result = await this.objectHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'classIncludes':
-            case 'classComponents':
-                result = await this.classHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'syntaxCheckCode':
-            case 'syntaxCheckCdsUrl':
-            case 'codeCompletion':
-            case 'findDefinition':
-            case 'usageReferences':
-            case 'syntaxCheckTypes':
-            case 'codeCompletionFull':
-            case 'runClass':
-            case 'codeCompletionElement':
-            case 'usageReferenceSnippets':
-            case 'fixProposals':
-            case 'fixEdits':
-            case 'fragmentMappings':
-            case 'abapDocumentation':
-            case 'typeHierarchy':
-            case 'objectEnhancements':
-                result = await this.codeAnalysisHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'getObjectSource':
-            case 'setObjectSource':
-                result = await this.objectSourceHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'deleteObject':
-                result = await this.objectDeletionHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'activateObjects':
-            case 'activateByName':
-            case 'inactiveObjects':
-                result = await this.objectManagementHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'objectRegistrationInfo':
-            case 'validateNewObject':
-            case 'createObject':
-                result = await this.objectRegistrationHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'nodeContents':
-            case 'mainPrograms':
-                result = await this.nodeHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'featureDetails':
-            case 'collectionFeatureDetails':
-            case 'findCollectionByUrl':
-            case 'loadTypes':
-            case 'adtDiscovery':
-            case 'adtCoreDiscovery':
-            case 'adtCompatibiliyGraph':
-                result = await this.discoveryHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'unitTestRun':
-            case 'unitTestEvaluation':
-            case 'unitTestOccurrenceMarkers':
-            case 'createTestInclude':
-                result = await this.unitTestHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'prettyPrinterSetting':
-            case 'setPrettyPrinterSetting':
-            case 'prettyPrinter':
-                result = await this.prettyPrinterHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'gitRepos':
-            case 'gitExternalRepoInfo':
-            case 'gitCreateRepo':
-            case 'gitPullRepo':
-            case 'gitUnlinkRepo':
-            case 'stageRepo':
-            case 'pushRepo':
-            case 'checkRepo':
-            case 'remoteRepoInfo':
-            case 'switchRepoBranch':
-                result = await this.gitHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'annotationDefinitions':
-            case 'ddicElement':
-            case 'ddicRepositoryAccess':
-            case 'packageSearchHelp':
-            case 'getDomainProperties':
-            case 'setDomainProperties':
-            case 'getDataElementProperties':
-            case 'setDataElementProperties':
-            case 'getTextElements':
-            case 'setTextElements':
-                result = await this.ddicHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'publishServiceBinding':
-            case 'unPublishServiceBinding':
-            case 'bindingDetails':
-                result = await this.serviceBindingHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'tableContents':
-            case 'runQuery':
-                result = await this.queryHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'feeds':
-            case 'dumps':
-                result = await this.feedHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'debuggerListeners':
-            case 'debuggerListen':
-            case 'debuggerDeleteListener':
-            case 'debuggerSetBreakpoints':
-            case 'debuggerDeleteBreakpoints':
-            case 'debuggerAttach':
-            case 'debuggerSaveSettings':
-            case 'debuggerStackTrace':
-            case 'debuggerVariables':
-            case 'debuggerChildVariables':
-            case 'debuggerStep':
-            case 'debuggerGoToStack':
-            case 'debuggerSetVariableValue':
-                result = await this.debugHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'renameEvaluate':
-            case 'renamePreview':
-            case 'renameExecute':
-                result = await this.renameHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'atcCustomizing':
-            case 'atcCheckVariant':
-            case 'createAtcRun':
-            case 'atcWorklists':
-            case 'atcUsers':
-            case 'atcExemptProposal':
-            case 'atcRequestExemption':
-            case 'isProposalMessage':
-            case 'atcContactUri':
-            case 'atcChangeContact':
-            case 'atcDocumentation':
-                result = await this.atcHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'tracesList':
-            case 'tracesListRequests':
-            case 'tracesHitList':
-            case 'tracesDbAccess':
-            case 'tracesStatements':
-            case 'tracesSetParameters':
-            case 'tracesCreateConfiguration':
-            case 'tracesDeleteConfiguration':
-            case 'tracesDelete':
-                result = await this.traceHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'extractMethodEvaluate':
-            case 'extractMethodPreview':
-            case 'extractMethodExecute':
-            case 'changePackagePreview':
-            case 'changePackageExecute':
-                result = await this.refactorHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'rapGenValidateInitial':
-            case 'rapGenGetSchema':
-            case 'rapGenGetContent':
-            case 'rapGenGetUiConfig':
-            case 'rapGenValidateContent':
-            case 'rapGenPreview':
-            case 'rapGenGenerate':
-            case 'rapGenIsAvailable':
-            case 'rapGenPublishService':
-                result = await this.rapGeneratorHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'revisions':
-                result = await this.revisionHandlers.handle(toolName, limitedArguments);
-                break;
-            case 'healthcheck':
-                result = this.healthcheckResult();
-                break;
-            default:
-                throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${toolName}`);
-        }
-
-        return result;
+        if (toolName === 'healthcheck') return this.healthcheckResult();
+        const handler = legacyHandlerFor(toolName);
+        if (!handler) throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${toolName}`);
+        return this[handler].handle(toolName, limitedArguments);
   }
 
   private healthcheckResult(): Record<string, unknown> {

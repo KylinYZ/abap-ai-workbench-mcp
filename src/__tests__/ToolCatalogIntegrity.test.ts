@@ -512,6 +512,34 @@ describe('tool catalog integrity and raw advanced role policy', () => {
     }
   });
 
+  it.each([
+    ['applyTextPoolChange', 'textPoolPlanId'],
+    ['applyCloneObject', 'clonePlanId'],
+    ['applyControlledRename', 'renamePlanId']
+  ])('queues %s exactly once behind the primary write slot', async (name, idField) => {
+    const environment = { ...process.env };
+    const server = configureServer('DEV', 'development-workbench', {
+      SAP_MCP_CONFIRMATION_MODE: 'auto', SAP_MCP_BASIS_RELEASE: '757', SAP_MCP_MAX_CONCURRENT_TOOLS: '1'
+    });
+    const gate = server['executionGate'];
+    let release!: () => void;
+    const occupied = gate.run(() => new Promise<void>(resolve => { release = resolve; }));
+    const acquire = jest.spyOn(gate, 'run');
+    const request = server.executeToolRequest({ name, arguments: { [idField]: 'no-such-plan' } });
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(acquire).toHaveBeenCalledTimes(1);
+      expect(gate['queue']).toHaveLength(1);
+    } finally {
+      release();
+      await occupied;
+      acquire.mockRestore();
+      await server.close();
+      process.env = environment;
+    }
+    expect(JSON.stringify(await request)).toContain('PLAN_NOT_FOUND');
+  });
+
   it('treats the focused test action as DEV execution and leaves it out of read-only catalogs', async () => {
     const readonly = configureServer('DEV', 'diagnostic-readonly');
     const qas = configureServer('QAS', 'focused') as any;
@@ -990,7 +1018,8 @@ describe('tool catalog integrity and raw advanced role policy', () => {
   it.each(['DEV', 'QAS', 'PRD', '', 'UNKNOWN'])('exposes serial load graph reads for role %p without enabling writes', async role => {
     for (const profile of ['development', 'development-workbench', 'diagnostic-readonly', 'operations-readonly', 'legacy-full']) {
       const server = configureServer(role, profile);
-      const get = jest.spyOn((server as any).loadGraphHandlers.loadGraph, 'getLoadGraph').mockResolvedValue({
+      const get = jest.spyOn(server['readHandlers'].loadGraph['loadGraph'], 'getLoadGraph').mockResolvedValue({
+        source: 'D010INC', loadsTotal: 0, loadedByTotal: 0,
         objectName: 'ZTEST', direction: 'loaded_by', loads: [], loadedBy: [], notes: [],
         collection: { loaded_by: { status: 'ok', rowCount: 0, rowLimit: 2000 } }
       });
@@ -1003,7 +1032,7 @@ describe('tool catalog integrity and raw advanced role policy', () => {
 
   it.each(['safe', 'business-readonly'])('hides and rejects load graph builder in %s before reads', async profile => {
     const server = configureServer('DEV', profile);
-    const get = jest.spyOn((server as any).loadGraphHandlers.loadGraph, 'getLoadGraph');
+    const get = jest.spyOn(server['readHandlers'].loadGraph['loadGraph'], 'getLoadGraph');
     expect((server as any).toolCatalog.map((tool: { name: string }) => tool.name)).not.toContain('buildLoadDependencyGraph');
     await expect((server as any).dispatchTool('buildLoadDependencyGraph', {
       objectType: 'CLAS', objectName: 'ZTEST'
@@ -1015,7 +1044,7 @@ describe('tool catalog integrity and raw advanced role policy', () => {
     for (const profile of ['development', 'development-workbench', 'diagnostic-readonly', 'operations-readonly', 'legacy-full']) {
       const server = configureServer(role, profile);
       const query = jest.fn().mockResolvedValue({ values: [] });
-      (server as any).transportScopeHandlers.runQuery = query;
+      (server['readHandlers'].transportScope as any).runQuery = query;
       const result = await (server as any).dispatchTool('getTransportScope', { transports: ['DEVK900001'] });
       expect(result.structuredContent.result.collection.status).toBe('partial');
       expect(query).toHaveBeenCalledTimes(1);
@@ -1025,7 +1054,7 @@ describe('tool catalog integrity and raw advanced role policy', () => {
 
   it.each(['safe', 'business-readonly'])('hides and rejects transport scope in %s before I/O', async profile => {
     const server = configureServer('DEV', profile);
-    const handler = jest.spyOn((server as any).transportScopeHandlers, 'handle');
+    const handler = jest.spyOn(server['readHandlers'].transportScope, 'handle');
     expect((server as any).toolCatalog.map((tool: { name: string }) => tool.name)).not.toContain('getTransportScope');
     await expect((server as any).dispatchTool('getTransportScope', { transports: ['DEVK900001'] })).rejects.toMatchObject({ code: -32601 });
     expect(handler).not.toHaveBeenCalled();
