@@ -37,6 +37,7 @@ import { TransactionReadHandlers } from '../handlers/TransactionReadHandlers.js'
 import { InstallDiagnosticsHandlers } from '../handlers/InstallDiagnosticsHandlers.js';
 import { KnowledgeQueriesHandlers } from '../handlers/KnowledgeQueriesHandlers.js';
 import { TransportHistoryHandlers } from '../handlers/TransportHistoryHandlers.js';
+import { TransportImportStatusHandlers } from '../handlers/TransportImportStatusHandlers.js';
 import { TransportScopeHandlers } from '../handlers/TransportScopeHandlers.js';
 import { LoadGraphHandlers } from '../handlers/LoadGraphHandlers.js';
 import { WhereUsedConfigHandlers } from '../handlers/WhereUsedConfigHandlers.js';
@@ -211,7 +212,7 @@ export function buildConfiguredToolCatalog(options: CatalogOptions): ToolDefinit
     ...definitions(HighLevelReadHandlers, Sm21Handlers, SourceGrepHandlers, CrossReferenceHandlers, ApplicationLogHandlers,
       DumpAnalysisHandlers, ContextAnalysisHandlers, Ui5Handlers, SpoolJobHandlers, AmdpDiscoveryHandlers, MessageClassReadHandlers,
       RevisionSourceHandlers, I18nReadHandlers, BoundaryCheckHandlers, TransactionReadHandlers, InstallDiagnosticsHandlers,
-      KnowledgeQueriesHandlers, TransportHistoryHandlers, TransportScopeHandlers, LoadGraphHandlers, WhereUsedConfigHandlers,
+      KnowledgeQueriesHandlers, TransportHistoryHandlers, TransportImportStatusHandlers, TransportScopeHandlers, LoadGraphHandlers, WhereUsedConfigHandlers,
       UsageExamplesHandlers, DependencyGraphHandlers, RfcProbeHandlers),
     ...report.filter(tool => tool.name === 'getReportVariants'), ...definitions(AnalyzeLintHandlers)
   ];

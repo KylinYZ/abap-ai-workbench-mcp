@@ -149,7 +149,7 @@ export const DEVELOPMENT_WORKBENCH_TOOL_NAMES = new Set([
   'getCrHistory', 'getCoChange',
   'getImpactAnalysis',
   // D010INC 加载图只读（analysis.history 的 loads 子操作）：编译期加载关系
-  'getLoadGraph', 'buildLoadDependencyGraph', 'getTransportScope',
+  'getLoadGraph', 'buildLoadDependencyGraph', 'getTransportScope', 'getTransportImportStatus',
   // 离线依赖图快照：反向影响面和图统计，无 SAP 调用。
   'analyzeDependencyGraph',
   // RFC 直链四工具（rfc.remote-enabled.discovery/read-table/call/describe）：
@@ -182,7 +182,7 @@ export const DEVELOPMENT_WORKBENCH_TOOL_NAMES = new Set([
 ]);
 
 export const BUSINESS_READONLY_TOOL_NAMES = new Set([
-  'sapDoctor',
+  'sapDoctor', 'getTransaction',
   'healthcheck', 'inspectSapSystem', 'describeClassicTable',
   'searchObject', 'findObjectPath', 'objectTypes', 'objectStructure', 'objectStructureElements',
   'annotationDefinitions', 'ddicElement', 'ddicRepositoryAccess', 'getDomainProperties',
@@ -190,7 +190,7 @@ export const BUSINESS_READONLY_TOOL_NAMES = new Set([
 ]);
 
 export const OPERATIONS_READONLY_TOOL_NAMES = new Set([
-  'sapDoctor',
+  'sapDoctor', 'getTransaction', 'getTransportImportStatus',
   'healthcheck', 'inspectSapSystem', 'readRuntimeDumps', 'sm21Read', 'analyzeRuntimeErrors',
   'transportInfo', 'hasTransportConfig', 'transportConfigurations', 'getTransportConfiguration',
   'userTransports', 'transportsByConfig', 'systemUsers', 'transportReference',

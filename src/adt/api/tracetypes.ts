@@ -1,16 +1,33 @@
 import * as t from "io-ts"
+import { isLeft } from "fp-ts/lib/Either"
+import { XMLValidator } from "fast-xml-parser"
 import {
   extractXmlArray,
   fullParse,
-  isNumber,
   mixed,
   orUndefined,
-  toInt,
   typedNodeAttr,
   xmlArrayType,
   xmlNode
 } from "../utilities"
-import { validateParseResult } from "../AdtException"
+
+class TraceResponseFormatError extends Error {
+  constructor(resource: string, issue: string) {
+    super("Unrecognized SAP trace " + resource + " response (" + issue + "). Check the resource in ADT and collect its XML format for compatibility diagnosis.")
+    this.name = "TraceResponseFormatError"
+  }
+}
+
+function decodeTrace<T>(xml: string, codec: t.Decoder<unknown, T>, resource: string): T {
+  if (XMLValidator.validate(xml) !== true) {
+    throw new TraceResponseFormatError(resource, "invalid XML")
+  }
+  const result = codec.decode(fullParse(xml, { removeNSPrefix: true }))
+  if (isLeft(result)) {
+    throw new TraceResponseFormatError(resource, "unexpected XML structure or field type")
+  }
+  return result.right
+}
 
 const contributorClass = t.type({ name: t.string })
 const link = t.type({
@@ -45,7 +62,7 @@ const extendedData = t.type({
   state: state
 })
 
-const entryAuthor = t.type({ name: t.string, uri: t.string })
+const entryAuthor = mixed({ name: t.string }, { uri: t.string })
 const entry = t.type({
   author: entryAuthor,
   content: t.type({
@@ -98,7 +115,6 @@ const callingProgram = mixed(
 
 const hlentry = mixed(
   {
-    calledProgram: calledProgram,
     grossTime: time,
     traceEventNetTime: time,
     proceduralNetTime: time,
@@ -109,6 +125,7 @@ const hlentry = mixed(
     "@_description": t.string
   },
   {
+    calledProgram: calledProgram,
     callingProgram: callingProgram,
     "@_stackCount": t.number,
     "@_proceduralEntryAnchor": t.number,
@@ -137,11 +154,7 @@ const dBAccess = mixed(
     "@_index": t.number,
     "@_tableName": t.string,
     "@_statement": t.string,
-    "@_type": t.union([
-      t.literal("EXEC SQL"),
-      t.literal("OpenSQL"),
-      t.literal("")
-    ]),
+    "@_type": t.string,
     "@_totalCount": t.number,
     "@_bufferedCount": t.number
   },
@@ -166,7 +179,8 @@ const dBAccesses = t.type({
         })
       )
     }),
-    t.literal("")
+    t.literal(""),
+    t.undefined
   ]),
   "@_totalDbTime": t.number
 })
@@ -181,7 +195,6 @@ const statement = mixed(
     proceduralNetTime: time,
     "@_index": t.number,
     "@_id": t.number,
-    "@_description": t.string,
     "@_hitCount": t.number,
     "@_hasDetailSubnodes": t.boolean,
     "@_hasProcedureLikeSubnodes": t.boolean,
@@ -193,6 +206,10 @@ const statement = mixed(
     "@_hitlistAnchor": t.number
   },
   {
+    "@_description": t.string,
+    "@_text": t.string,
+    "@_variable": t.string,
+    calledProgram: calledProgram,
     "@_isProcedureLike": t.boolean,
     "@_isProceduralUnit": t.boolean,
     "@_isAutoDrillDowned": t.boolean,
@@ -313,6 +330,12 @@ export interface TraceRun {
   lang: string
   extendedData: ExtendedTraceData
   links: TraceLink[]
+  diagnostics?: TraceRunDiagnostic[]
+}
+
+export interface TraceRunDiagnostic {
+  code: "TRACE_SIZE_LIMIT" | "TRACE_TIME_LIMIT" | "TRACE_AGGREGATED"
+  message: string
 }
 
 export interface ExtendedTraceData {
@@ -368,7 +391,7 @@ export interface HitListEntry {
   proceduralEntryAnchor?: number
   dbAccessAnchor?: number
   callingProgram?: CallingProgram
-  calledProgram: string
+  calledProgram?: string
   grossTime: TraceTime
   traceEventNetTime: TraceTime
   proceduralNetTime: TraceTime
@@ -405,7 +428,7 @@ export interface AccessTime {
   ratioOfTraceTotal: number
 }
 
-export type TraceTableType = "" | "EXEC SQL" | "OpenSQL"
+export type TraceTableType = string
 export interface Table {
   name: string
   type: string
@@ -421,6 +444,9 @@ export interface TraceStatement {
   index: number
   id: number
   description: string
+  text?: string
+  variable?: string
+  calledProgram?: string
   hitCount: number
   hasDetailSubnodes: boolean
   hasProcedureLikeSubnodes: boolean
@@ -630,16 +656,13 @@ export interface TracesCreationConfig {
   parametersId: string
 }
 
-const parseRawTrace = (x: unknown) =>
-  validateParseResult(traceResults.decode(x)).feed
-
 export const parseTraceResults = (xml: string): TraceResults => {
-  const raw = parseRawTrace(fullParse(xml, { removeNSPrefix: true }))
+  const raw = decodeTrace(xml, traceResults, "list").feed
   const runs = extractXmlArray(raw.entry).map(l => {
     const links = extractXmlArray(l.link).map(typedNodeAttr)
     const {
       id,
-      author: { name: author, uri: authorUri },
+      author: { name: author, uri: authorUri = "" },
       content: { "@_type": type, "@_src": src },
       "@_lang": lang,
       title
@@ -653,6 +676,16 @@ export const parseTraceResults = (xml: string): TraceResults => {
     }
     // @ts-ignore
     delete extendedData["#text"]
+    const diagnostics: TraceRunDiagnostic[] = []
+    if (extendedData.state.value === "S") {
+      diagnostics.push({ code: "TRACE_SIZE_LIMIT", message: "SAP stopped recording at the trace file size limit. Use a narrower trace or review the size limit in SAT." })
+    }
+    if (extendedData.state.value === "T") {
+      diagnostics.push({ code: "TRACE_TIME_LIMIT", message: "SAP stopped recording at the trace time limit. Trace a shorter operation or review the time limit in SAT." })
+    }
+    if (extendedData.isAggregated) {
+      diagnostics.push({ code: "TRACE_AGGREGATED", message: "SAP aggregated events. Use a non-aggregated trace in SAT if individual event order or detail is required." })
+    }
     return {
       id,
       author,
@@ -664,7 +697,8 @@ export const parseTraceResults = (xml: string): TraceResults => {
       src,
       lang,
       extendedData,
-      links
+      links,
+      ...(diagnostics.length ? { diagnostics } : {})
     }
   })
   const {
@@ -677,9 +711,7 @@ export const parseTraceResults = (xml: string): TraceResults => {
 }
 
 export const parseTraceHitList = (xml: string): TraceHitList => {
-  const raw = validateParseResult(
-    HitListResponse.decode(fullParse(xml, { removeNSPrefix: true }))
-  ).hitlist
+  const raw = decodeTrace(xml, HitListResponse, "hit list").hitlist
   const parentLink = raw.link["@_href"]
   const entries = extractXmlArray(raw.entry).map(e => {
     const callingProgram = e.callingProgram
@@ -703,9 +735,7 @@ export const parseTraceHitList = (xml: string): TraceHitList => {
 }
 
 export const parseTraceDbAccess = (xml: string): TraceDBAccessResponse => {
-  const toParse = fullParse(xml, { removeNSPrefix: true })
-  const parsed = traceDBAccesResponse.decode(toParse)
-  const raw = validateParseResult(parsed).dbAccesses
+  const raw = decodeTrace(xml, traceDBAccesResponse, "database access").dbAccesses
   const parentLink = raw.link["@_href"]
   const dbaccesses = extractXmlArray(raw.dbAccess).map(a => {
     const callingProgram = a.callingProgram && typedNodeAttr(a.callingProgram)
@@ -713,23 +743,14 @@ export const parseTraceDbAccess = (xml: string): TraceDBAccessResponse => {
     return { ...typedNodeAttr(a), accessTime, callingProgram }
   })
   const tables =
-    raw.tables === ""
+    !raw.tables
       ? []
       : extractXmlArray(raw.tables.table).map(typedNodeAttr)
   return { parentLink, dbaccesses, tables }
 }
 
-const parseCount = (count: string | number) => {
-  if (isNumber(count)) return count
-  const [base, exp] = count.split("E").map(toInt)
-  if (exp) return base * 10 ** exp
-  return base
-}
-
-export const parseTraceStatements = (xml: string) => {
-  const raw = validateParseResult(
-    traceStatementResponse.decode(fullParse(xml, { removeNSPrefix: true }))
-  ).statements
+export const parseTraceStatements = (xml: string): TraceStatementResponse => {
+  const raw = decodeTrace(xml, traceStatementResponse, "call tree").statements
 
   const parentLink = raw.link["@_href"]
   const statements = extractXmlArray(raw.statement).map(s => {
@@ -737,22 +758,31 @@ export const parseTraceStatements = (xml: string) => {
     const grossTime = typedNodeAttr(s.grossTime)
     const proceduralNetTime = typedNodeAttr(s.proceduralNetTime)
     const traceEventNetTime = typedNodeAttr(s.traceEventNetTime)
+    const attrs = typedNodeAttr(s)
+    const description = attrs.description ?? [attrs.text, attrs.variable].filter(Boolean).join(" ")
+    if (attrs.description === undefined && !description) {
+      throw new TraceResponseFormatError("call tree", "missing statement description")
+    }
     return {
-      ...typedNodeAttr(s),
+      ...attrs,
+      description,
+      ...(s.calledProgram ? { calledProgram: s.calledProgram["@_context"] } : {}),
       callingProgram,
       grossTime,
       traceEventNetTime,
       proceduralNetTime
     }
   })
-  const count = parseCount(raw["@_count"])
+  const count = Number(raw["@_count"])
+  if (String(raw["@_count"]).trim() === "" || !Number.isSafeInteger(count) || count < 0) {
+    throw new TraceResponseFormatError("call tree", "invalid statement count")
+  }
 
   return { ...typedNodeAttr(raw), count, parentLink, statements }
 }
 
 export const parseTraceRequestList = (xml: string): TraceRequestList => {
-  const raw = tracesListRequest.decode(fullParse(xml, { removeNSPrefix: true }))
-  const parsed = validateParseResult(raw).feed
+  const parsed = decodeTrace(xml, tracesListRequest, "request list").feed
   const {
     contributor: { name: contributorName, "@_role": contributorRole },
     title

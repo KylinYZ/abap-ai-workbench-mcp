@@ -18,6 +18,10 @@ describe('FocusedTaskHandlers', () => {
 
   it.each([
     ['read', 'inspectAbapObject', { objectType: 'CLASS', objectName: 'ZCL_TEST' }],
+    ['read', 'inspectAbapObject', { objectType: 'CLASS', objectName: 'ZCL_TEST', summary: true, classInclude: 'testclasses' }],
+    ['transaction', 'getTransaction', { transaction: 'SE38' }],
+    ['import_status', 'getTransportImportStatus', { transportRequests: ['DEVK900001'] }],
+    ['trace', 'tracesList', { top: 20 }],
     ['search', 'searchObject', { query: 'ZCL_*' }],
     ['table', 'describeClassicTable', { tableName: 'T000' }],
     ['edit', 'previewAbapChange', { objectType: 'PROGRAM', objectName: 'ZTEST', newSource: 'REPORT ztest.' }],
@@ -38,6 +42,17 @@ describe('FocusedTaskHandlers', () => {
     if (delegatedTool === 'previewAbapChange') {
       expect((result as any).structuredContent.result.result.plan.changePlanId).toBe('plan-1');
     }
+  });
+
+  it('preserves TPALOG failures and restricts trace views to reads', async () => {
+    const failure = { isError: true, content: [{ type: 'text', text: 'unavailable' }] };
+    const call = jest.fn().mockResolvedValue(failure);
+    const handlers = new FocusedTaskHandlers(call, () => ({}));
+    expect(await handlers.handle('sap', { action: 'import_status', params: { transportRequests: ['DEVK900001'] } })).toEqual(failure);
+    await handlers.handle('sap', { action: 'trace', params: { view: 'hitlist', id: 't', top: 5 } });
+    expect(call).toHaveBeenLastCalledWith('tracesHitList', { id: 't', top: 5 });
+    await expect(handlers.handle('sap', { action: 'trace', params: { view: 'delete' } })).rejects.toThrow();
+    expect(call).toHaveBeenCalledTimes(2);
   });
 
   it('maps the legacy create graph into the unified repository creation request', async () => {

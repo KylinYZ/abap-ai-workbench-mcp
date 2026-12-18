@@ -1,6 +1,14 @@
 # Changelog
 
 
+## [0.16.0] - 2026-12-18
+
+- Read source summaries or check a previous SHA-256 against SAP. Add transaction start details, DDIC media negotiation, TPALOG evidence and bounded SAT views.
+- Explain missing activation parents and ambiguous PUT outcomes. Show ZIP file hashes and restricted parts, then verify supported class includes after activation.
+
+- Existing TOML installations keep their launcher and configuration. Fully restart the MCP client after installing the new package.
+- Live read and preview checks ran on S4D (SAP_BASIS 816). ED1 (751) acceptance is pending. SAT lists and empty hit lists returned on S4D, while detail calls on non-empty recordings reached the client timeout.
+
 ## [0.15.0] - 2026-12-14
 
 - Use the same controlled repository creation tools in focused and development profiles. Clarify the creation prerequisites for classes on SAP_BASIS 751.

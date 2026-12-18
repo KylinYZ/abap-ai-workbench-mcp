@@ -168,11 +168,13 @@ describe('deployment plan builder (Stage 2 executor input contract)', () => {
       { path: 'src/objects/zif_abapgit_object.intf.abap', text: 'INTERFACE zif_abapgit_object.' },
       { path: 'src/zcl_abapgit_zip.clas.abap', text: 'CLASS zcl_abapgit_zip IMPLEMENTATION.' },
       { path: 'src/zcl_abapgit_zip.clas.locals_imp.abap', text: 'CLASS lcl_helper IMPLEMENTATION.' },
+      { path: 'src/zcl_abapgit_zip.clas.macros.abap', text: '' },
       { path: 'src/zcl_abapgit_zip.clas.testclasses.abap', text: 'CLASS ltcl DEFINITION.' }
     ]))
     const plan = buildDeploymentPlan(parsed, '$ABAPGIT')
     expect(plan.actions.map(a => a.objectType)).toEqual(['INTF', 'CLAS', 'PROG'])
-    expect(plan.actions[1].sources.map(s => s.part)).toEqual(['main', 'locals_imp', 'testclasses'])
+    expect(plan.actions[1].sources.map(s => s.part)).toEqual(['main', 'macros', 'locals_imp', 'testclasses'])
+    expect(plan.actions[1].sources[1]).toEqual({ part: 'macros', path: 'src/zcl_abapgit_zip.clas.macros.abap', text: '' })
     expect(plan.packageName).toBe('$ABAPGIT')
     expect(plan.counts).toMatchObject({ INTF: 1, CLAS: 1, PROG: 1 })
     expect(plan.skips).toEqual([])

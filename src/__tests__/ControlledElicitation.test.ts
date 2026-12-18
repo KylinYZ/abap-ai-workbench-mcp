@@ -47,7 +47,7 @@ const cases = [
     createHandlers: (workflow: WorkflowStub, port: ConfirmationPort) =>
       new RepositoryObjectImportHandlers(workflow as unknown as RepositoryObjectImportWorkflow, {
         ...port,
-        planSummary: () => ({ packageName: '$IMPORT', objectCount: 1, createCount: 1, updateCount: 0, skipCount: 0, ...system })
+        planSummary: () => ({ packageName: '$IMPORT', objectCount: 1, createCount: 1, updateCount: 0, skipCount: 0, plannedFileCount: 1, restrictedFileCount: 0, ...system })
       })
   }
 ];

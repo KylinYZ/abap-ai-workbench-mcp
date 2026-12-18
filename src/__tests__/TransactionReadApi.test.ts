@@ -18,12 +18,13 @@ function runnerMock(rows: Record<string, unknown>[]) {
   const run = jest.fn(async (sql: string) => {
     calls.push(sql);
     const lower = sql.toLowerCase();
-    if (lower.includes('from tstc')) {
-      return { values: rows.filter(r => r.PGMNA !== undefined) };
-    }
     if (lower.includes('from tstct')) {
       return { values: rows.filter(r => r.TTEXT !== undefined) };
     }
+    if (lower.includes('from tstcp')) return { values: rows.filter(r => r.PARAM !== undefined) };
+    if (lower.includes('from tadir')) return { values: rows.filter(r => r.DEVCLASS !== undefined) };
+    if (lower.includes('from tstc where tcode in')) return { values: rows.filter(r => r.VARIANT_TARGET).map(r => ({ TCODE: r.VARIANT_TARGET })) };
+    if (lower.includes('from tstc where')) return { values: rows.filter(r => r.TCODE !== undefined) };
     throw new Error(`unexpected sql: ${sql}`);
   });
   return Object.assign(run, { calls }) as unknown as
@@ -32,9 +33,9 @@ function runnerMock(rows: Record<string, unknown>[]) {
 
 describe('getTransaction (VSP GetTransaction 语义，TSTC/TSTCT 通道)', () => {
   it('reads program and description with both SELECTs', async () => {
-    const runner = runnerMock([{ TCODE: 'SE38', PGMNA: 'SAPMS38M', TTEXT: 'ABAP Editor' }]);
+    const runner = runnerMock([{ TCODE: 'SE38', PGMNA: 'SAPMS38M', TTEXT: 'ABAP Editor', DYPNO: 100, CINFO: '00', DEVCLASS: 'SEU' }]);
     const result = await getTransaction(runner, { transaction: ' se38 ', language: 'en' });
-    expect(runner.calls[0]).toBe("SELECT tcode, pgmna FROM tstc WHERE tcode = 'SE38'");
+    expect(runner.calls[0]).toBe("SELECT tcode, pgmna, dypno, cinfo FROM tstc WHERE tcode = 'SE38'");
     // SPRSL 是 1 位 SAP 内部语言键：2 位 ISO 字面量（'EN'）超列宽会被
     // datapreview 拒（真机实测 400）——查询前必须转内部键（en→e）
     expect(runner.calls[1]).toBe("SELECT ttext FROM tstct WHERE sprsl = 'E' AND tcode = 'SE38'");
@@ -42,6 +43,47 @@ describe('getTransaction (VSP GetTransaction 语义，TSTC/TSTCT 通道)', () =>
     expect(result.program).toBe('SAPMS38M');
     expect(result.description).toBe('ABAP Editor');
     expect(result.language).toBe('EN');
+    expect(result).toMatchObject({ kind: 'DIALOG', screen: '0100', cinfo: '00', package: 'SEU', evidence: ['TSTC', 'TSTCT', 'TADIR'] });
+    expect(runner.calls).toHaveLength(3);
+  });
+
+  it.each([
+    ['02', '/*/ABC/ZTX FIELD=007;', { kind: 'PARAMETER', calledTransaction: '/ABC/ZTX', skipInitialScreen: true }],
+    ['02', '/NSE38', { kind: 'PARAMETER', calledTransaction: 'SE38', skipInitialScreen: false }],
+    ['02', '@SM30 ZVAR', { kind: 'VARIANT', calledTransaction: 'SM30', variant: 'ZVAR' }],
+    ['08', '\\CLASS=ZCL_TEST\\METHOD=START\\PROGRAM=ZTEST', { kind: 'OO', className: 'ZCL_TEST', method: 'START', targetProgram: 'ZTEST' }],
+    ['02', '/*OS_APPLICATION CLASS=ZCL_TEST;METHOD=START;', { kind: 'OO', className: 'ZCL_TEST', method: 'START' }],
+    ['90', 'ZREPORT_VAR', { kind: 'REPORT', variant: 'ZREPORT_VAR' }],
+    ['01', '', { kind: 'AREA_MENU' }],
+    ['XX', 'unrecognized format', { kind: 'UNKNOWN', note: expect.stringContaining('could not be fully resolved') }]
+  ])('parses startup metadata for CINFO %s / %s', async (CINFO, PARAM, expected) => {
+    const runner = runnerMock([{ TCODE: '/ABC/ZTX', PGMNA: 'ZPGM', CINFO, PARAM }]);
+    const result = await getTransaction(runner, { transaction: '/abc/ztx' });
+    expect(result).toMatchObject({ transaction: '/ABC/ZTX', program: 'ZPGM', cinfo: CINFO, ...expected });
+    if (PARAM) expect(result).toMatchObject({ parameter: PARAM, evidence: ['TSTC', 'TSTCP'] });
+  });
+
+  it.each(['@@SM30 ZVAR', '@@ZVAR SM30'])('resolves %s only when the candidate is unique', async PARAM => {
+    const row = { TCODE: 'ZTX', CINFO: '02', PARAM, VARIANT_TARGET: 'SM30' };
+    const input = { transaction: 'ZTX' };
+    const result = await getTransaction(runnerMock([row]), input);
+    expect(result).toMatchObject({ kind: 'VARIANT', calledTransaction: 'SM30', variant: 'ZVAR' });
+    const ambiguous = await getTransaction(runnerMock([row, { VARIANT_TARGET: 'ZVAR' }]), input);
+    expect(ambiguous).toMatchObject({ kind: 'VARIANT', parameter: PARAM, note: expect.stringContaining('could not be fully resolved') });
+    expect(ambiguous.calledTransaction).toBeUndefined();
+  });
+
+  it('preserves partial evidence when a startup or package table is unavailable', async () => {
+    const runner = jest.fn(async (sql: string) => {
+      if (/from tstc where/i.test(sql)) return { values: [{ PGMNA: 'ZPGM', CINFO: '02' }] };
+      if (/from tstct /i.test(sql)) return { values: [{ TTEXT: 'Description' }] };
+      throw new Error('sensitive upstream details');
+    });
+    const result = await getTransaction(runner, { transaction: 'ZTX' });
+    expect(result).toMatchObject({ program: 'ZPGM', description: 'Description', kind: 'UNKNOWN', evidence: ['TSTC', 'TSTCT'] });
+    expect(result.note).toContain('TSTCP');
+    expect(result.note).toContain('TADIR');
+    expect(result.note).not.toContain('sensitive');
   });
 
   it('returns no description when the target language has no translation', async () => {
@@ -99,5 +141,22 @@ describe('createTransactionReadClient binding', () => {
     const result = await client.getTransaction({ transaction: 'SE38', language: 'EN' });
     expect(runQuery).toHaveBeenCalledWith(expect.stringContaining('FROM tstc'), 1, true);
     expect(result.program).toBe('SAPMS38M');
+  });
+
+  it.each(['/ABC/ZTX', 'ZOTHER'])('accepts a TRANT package only for the requested transaction (%s)', async name => {
+    const request = jest.fn(async () => ({
+      body: '<header core:name="' + name + '"><core:packageRef core:name="ZPKG"/></header>',
+      headers: {}, status: 200, statusText: 'OK'
+    }));
+    const client = createTransactionReadClient({
+      runQuery: runnerMock([{ TCODE: '/ABC/ZTX', PGMNA: 'ZPGM', CINFO: '00' }]), httpClient: { request }
+    });
+    const result = await client.getTransaction({ transaction: '/abc/ztx', language: 'DE' });
+    expect(request).toHaveBeenCalledWith('/sap/bc/adt/vit/wb/object_type/TRANT/object_name/%2FABC%2FZTX', {
+      method: 'GET', headers: { Accept: 'application/vnd.sap.adt.basic.object.properties+xml' }
+    });
+    expect(result.description).toBeUndefined();
+    expect(result.package).toBe(name === '/ABC/ZTX' ? 'ZPKG' : undefined);
+    expect(result.evidence).toEqual(name === '/ABC/ZTX' ? ['TSTC', 'ADT_TRANT'] : ['TSTC']);
   });
 });

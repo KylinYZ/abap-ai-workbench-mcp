@@ -385,6 +385,13 @@ export class AdtHTTP {
     }
     return execute()
   }
+  async readInExistingStatefulSession(url: string, options: Pick<RequestOptions, 'qs' | 'headers' | 'signal'>): Promise<HttpClientResponse> {
+    options.signal?.throwIfAborted()
+    if (!this.isStateful || !this.loggedin || this.loginPromise || this.authenticationPaused) {
+      throw adtException('The existing stateful SAP session is unavailable')
+    }
+    return this._request(url, { qs: options.qs, headers: options.headers, signal: options.signal, method: 'GET' })
+  }
   private async requestWithSession(url: string, options: RequestOptions, datapreview: boolean, readOnly: boolean): Promise<HttpClientResponse> {
     const autologin = !this.loggedin
     while (this.loginPromise || !this.loggedin || (datapreview && this.datapreviewQueries >= 15)) {

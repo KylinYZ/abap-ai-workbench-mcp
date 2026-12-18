@@ -31,9 +31,7 @@
  *   - 仅 CLAS/INTF/PROG；FUGR（函数组需函数模块级操作）与 DEVC（包不由
  *     导入创建，目标包必须预先存在）显式跳过并记原因；W3MI/TRAN 在解析层
  *     已跳过。
- *   - 每类型允许的源包含：INTF/PROG 仅 main；CLAS 允许 main + locals_def/
- *     locals_imp/testclasses（对应 ADT includes 的 definitions/implement
- *     ations/testclasses）。
+ *   - PROG 写 main。CLAS 写 main、locals_def 和 locals_imp，宏和测试类包含仅报告。
  *   - 导入不删除目标对象上未被包覆盖的既有包含（abapGit 导入语义：只写
  *     包内提供的文件）。
  */
@@ -49,7 +47,7 @@ import type {
 import type { AdtHTTP } from '../adt/AdtHTTP.js';
 import { createImportObjectShell, isSessionExpiredError, type ImportShellInput } from '../adt/index.js';
 import { readZipTextEntries, ZipParseError } from '../abapgit/zip-reader.js';
-import { parseAbapGitOfflineEntries } from '../abapgit/serialization.js';
+import { parseAbapGitOfflineEntries, type AbapGitSourcePart } from '../abapgit/serialization.js';
 import { buildDeploymentPlan } from '../abapgit/deployment-plan.js';
 import { sourceCache } from '../lib/sourceCache.js';
 import { BoundedPlanStore } from './BoundedPlanStore.js';
@@ -77,22 +75,28 @@ import {
 export type ImportObjectType = 'CLAS' | 'INTF' | 'PROG';
 
 /** 导入源包含段（abapGit 文件段口径）。 */
-export type ImportSourcePart = 'main' | 'locals_def' | 'locals_imp' | 'testclasses';
+export type ImportSourcePart = AbapGitSourcePart;
 
 /** 允许进入执行面的对象类型白名单。 */
 const EXECUTABLE_TYPES: readonly ImportObjectType[] = ['CLAS', 'INTF', 'PROG'];
 
 /** 每类型允许写入的源包含（之外的出现即 preview 拒绝——fail-closed）。 */
 const ALLOWED_PARTS: Record<ImportObjectType, readonly ImportSourcePart[]> = {
-  CLAS: ['main', 'locals_def', 'locals_imp', 'testclasses'],
+  CLAS: ['main', 'locals_def', 'locals_imp'],
   INTF: ['main'],
   PROG: ['main']
+};
+
+const RESTRICTED_CLASS_PARTS: Readonly<Partial<Record<ImportSourcePart, string>>> = {
+  testclasses: 'testclasses include activation is currently broken on the verified systems (class-pool generator).',
+  macros: 'macros include write, activation and readback are not verified on the target systems.'
 };
 
 /** abapGit 源包含段 → ADT class:includeType（main 走 mainInclude 解析）。 */
 const PART_TO_INCLUDE_TYPE: Record<Exclude<ImportSourcePart, 'main'>, 'definitions' | 'implementations' | 'macros' | 'testclasses'> = {
   locals_def: 'definitions',
   locals_imp: 'implementations',
+  macros: 'macros',
   testclasses: 'testclasses'
 };
 
@@ -193,6 +197,19 @@ export interface ImportSkipEntry {
   reason: string
 }
 
+export interface ImportFileView {
+  path: string
+  /** 归档条目解压后的原始文件字节哈希。 */
+  sha256: string
+  bytes: number
+  status: 'PLANNED' | 'RESTRICTED' | 'SKIPPED' | 'FILTERED' | 'REFERENCE_ONLY'
+  objectType?: string
+  objectName?: string
+  part?: ImportSourcePart
+  targetSourceUrl?: string
+  reason?: string
+}
+
 /** apply 后的逐对象结果。 */
 export interface ImportOutcomeEntry {
   objectType: string
@@ -225,6 +242,7 @@ export interface RepositoryObjectImportPlanView {
   filters: { nameFilter?: string; typeFilter?: string[] }
   identity?: { language: string; masterLanguage: string; masterSystem: string; responsible: string }
   objects: ImportObjectView[]
+  files: ImportFileView[]
   skips: ImportSkipEntry[]
   counts: Record<string, number>
   notes: string[]
@@ -237,7 +255,7 @@ export interface RepositoryObjectImportPlanView {
 
 /** plan 内部形态（源码全文仅服务端内存，终结时剥离 text 释放内存）。 */
 interface ImportObjectInternal extends ImportObjectView {
-  parts: Array<{ part: ImportSourcePart; text?: string; sha256: string; bytes: number }>
+  parts: Array<{ part: ImportSourcePart; path: string; text?: string; sha256: string; bytes: number }>
   /** update 对象的逐包含 active 源 hash 基线（漂移复核依据；不含在对外视图）。 */
   baselineHashes: Record<string, string>
 }
@@ -510,7 +528,7 @@ export class RepositoryObjectImportWorkflow {
     // ── 解析（离线三件套）+ 过滤 ─────────────────────────────────────────
     let entries;
     try {
-      entries = readZipTextEntries(zipBytes);
+      entries = readZipTextEntries(zipBytes, true);
     } catch (error) {
       if (error instanceof ZipParseError) {
         const path = error.entryPath;
@@ -521,6 +539,18 @@ export class RepositoryObjectImportWorkflow {
           { diagnostic: { stage: 'ZIP_PARSE', category: 'ZIP_INVALID', reason: error.reason, ...(entryPath ? { entryPath } : {}) } });
       }
       throw previewDiagnosticError(error, 'ZIP_PARSE', { operation: 'ZIP archive decoding' });
+    }
+    const files = new Map<string, ImportFileView>();
+    for (const { path, fingerprint } of entries) {
+      if (path.endsWith('/')) continue;
+      if (files.has(path)) {
+        throw new SafeAbapError('VALIDATION_FAILED', 'ENTRY_IDENTIFICATION', 'ZIP contains duplicate file paths.');
+      }
+      const referenceOnly = path.endsWith('.xml');
+      files.set(path, {
+        path, ...fingerprint!, status: referenceOnly ? 'REFERENCE_ONLY' : 'SKIPPED',
+        reason: referenceOnly ? 'XML is not written by the import.' : 'No supported source action was identified for this file.'
+      });
     }
     let parsed;
     try {
@@ -541,6 +571,15 @@ export class RepositoryObjectImportWorkflow {
     const filteredObjects = parsed.objects.filter(object =>
       (!typeFilter || typeFilter.includes(object.type))
       && (!nameFilter || object.name.toUpperCase().includes(nameFilter.toUpperCase())));
+    const selected = new Set(filteredObjects);
+    for (const object of parsed.objects) {
+      for (const [part, path] of Object.entries(object.sourcePaths)) {
+        Object.assign(files.get(path)!, {
+          objectType: object.type, objectName: object.name, part,
+          ...(!selected.has(object) ? { status: 'FILTERED', reason: 'Object was excluded by the preview filters.' } : {})
+        });
+      }
+    }
     // 部署计划构建（强制 $ 本地包 + 静态弱序：包→接口→类→程序→函数组）
     let deployment;
     try {
@@ -556,24 +595,29 @@ export class RepositoryObjectImportWorkflow {
       reason: skip.reason
     }));
     const candidates: ImportObjectInternal[] = [];
+    const targetKeys = new Set<string>();
     const rejected: string[] = [];
     for (const action of deployment.actions) {
+      const skipObject = (reason: string) => {
+        skips.push({ objectType: action.objectType, objectName: action.objectName, reason });
+        for (const source of action.sources) Object.assign(files.get(source.path)!, { status: 'SKIPPED', reason });
+      };
       if (action.objectType === 'DEVC') {
-        skips.push({ objectType: 'DEVC', objectName: action.objectName, reason: 'package definitions are not created by import; the target package must already exist' });
+        skipObject('package definitions are not created by import; the target package must already exist');
         continue;
       }
       if (action.objectType === 'FUGR') {
-        skips.push({ objectType: 'FUGR', objectName: action.objectName, reason: 'function group deployment requires function-module level operations (out of controlled import v1 scope)' });
+        skipObject('function group deployment requires function-module level operations (out of controlled import v1 scope)');
         continue;
       }
       if (action.objectType === 'INTF') {
         // 接口池生成路径在当前验证系统上独立损坏（ADT 新建/修改激活全灭，
         // 2026-10-09 因素矩阵）；GUI 新建+激活仍可用。系统修复后移除此跳过。
-        skips.push({ objectType: 'INTF', objectName: action.objectName, reason: 'INTF activation via ADT is currently broken on the target systems (interface-pool generator); create/update it via SAP GUI and retry after the system fix' });
+        skipObject('INTF activation via ADT is currently broken on the target systems (interface-pool generator); create/update it via SAP GUI and retry after the system fix');
         continue;
       }
       if (action.objectType === 'CLAS' && isLocalMode) {
-        skips.push({ objectType: 'CLAS', objectName: action.objectName, reason: 'local-package OO activation is currently broken (A class already exists); CLAS requires transportable mode (pass transportRequest)' });
+        skipObject('local-package OO activation is currently broken (A class already exists); CLAS requires transportable mode (pass transportRequest)');
         continue;
       }
       if (action.sources.length === 0) {
@@ -581,24 +625,27 @@ export class RepositoryObjectImportWorkflow {
         continue;
       }
       const objectType = action.objectType as ImportObjectType;
-      // testclasses include 的激活/生成在当前验证系统上损坏（写入后类池生成
-      // 报"无 PUBLIC SECTION"，与写序无关——2026-10-09 双系统真机实证）：
-      // 测试类部件拆出进 skips，main 先行部署；系统修复后移除此拆分。
-      const testParts = action.sources.filter(source => source.part === 'testclasses');
-      const execSources = action.sources.filter(source => source.part !== 'testclasses');
-      for (const test of testParts) {
-        skips.push({
-          objectType: action.objectType,
-          objectName: `${action.objectName}|testclasses`,
-          reason: 'testclasses include activation is currently broken on the target systems (class-pool generator); the main source deploys without it'
-        });
+      const objectKey = `${objectType} ${action.objectName}`;
+      if (targetKeys.has(objectKey)) {
+        throw new SafeAbapError('VALIDATION_FAILED', 'PLAN_BUILD', `ZIP contains multiple source groups targeting ${objectKey}.`);
+      }
+      targetKeys.add(objectKey);
+      const execSources: Array<typeof action.sources[number]> = [];
+      for (const source of action.sources) {
+        const reason = objectType === 'CLAS' ? RESTRICTED_CLASS_PARTS[source.part] : undefined;
+        if (reason) {
+          Object.assign(files.get(source.path)!, { status: 'RESTRICTED', reason });
+          skips.push({ objectType, objectName: `${action.objectName}|${source.part}`, reason });
+        } else {
+          execSources.push(source);
+        }
       }
       if (execSources.length === 0) {
-        skips.push({ objectType: action.objectType, objectName: action.objectName, reason: 'only testclasses in the package and their activation is currently broken (see skip detail)' });
+        skips.push({ objectType, objectName: action.objectName, reason: 'all source parts for this object are restricted (see file details)' });
         continue;
       }
       const offending = execSources.map(source => source.part)
-        .filter(part => !ALLOWED_PARTS[objectType].includes(part as ImportSourcePart));
+        .filter(part => !ALLOWED_PARTS[objectType].includes(part));
       if (offending.length > 0) {
         rejected.push(`${objectType} ${action.objectName} (${offending.join(', ')})`);
         continue;
@@ -611,12 +658,14 @@ export class RepositoryObjectImportWorkflow {
         description: action.description.slice(0, 120),
         action: 'create',
         objectUrl: canonicalObjectUrl(objectType, action.objectName),
-        parts: execSources.map(source => ({
-          part: source.part as ImportSourcePart,
-          text: source.text,
-          sha256: sourceHash(source.text),
-          bytes: Buffer.byteLength(source.text, 'utf8')
-        })),
+        parts: execSources.map(source => {
+          const file = files.get(source.path)!;
+          if (sourceHash(source.text) !== file.sha256) {
+            throw new SafeAbapError('VALIDATION_FAILED', 'PLAN_BUILD',
+              `${objectKey} part ${source.part} is not losslessly readable as UTF-8.`);
+          }
+          return { part: source.part, path: source.path, text: source.text, sha256: file.sha256, bytes: file.bytes };
+        }),
         baselineHashes: {}
       });
     }
@@ -628,7 +677,8 @@ export class RepositoryObjectImportWorkflow {
       const hint = isLocalMode
         ? ' Local-package mode is PROG-only; pass transportRequest for CLAS imports.'
         : '';
-      throw new SafeAbapError('VALIDATION_FAILED', 'PLAN_BUILD', `The package contains no importable objects for this mode.${hint}`);
+      throw new SafeAbapError('VALIDATION_FAILED', 'PLAN_BUILD', `The package contains no importable objects for this mode.${hint}`,
+        { files: [...files.values()], skips });
     }
     if (candidates.length > MAX_IMPORT_OBJECTS) {
       throw new SafeAbapError('VALIDATION_FAILED', 'PLAN_BUILD',
@@ -667,6 +717,14 @@ export class RepositoryObjectImportWorkflow {
     }, this.deps.parallelReads === true);
 
     const basisRelease = await this.deps.resolveBasisRelease?.();
+    for (const candidate of candidates) {
+      for (const part of candidate.parts) {
+        const file = files.get(part.path)!;
+        file.status = 'PLANNED';
+        delete file.reason;
+        file.targetSourceUrl = fixedPartSourceUrl(candidate.objectType, candidate.objectUrl, part.part);
+      }
+    }
     if (!isLocalMode) {
       const validation = await this.validateTransports(candidates, packageName, packageUrl, transportRequest, basisRelease);
       candidates.forEach((candidate, index) => { candidate.transportValidation = validation[index]; });
@@ -702,6 +760,7 @@ export class RepositoryObjectImportWorkflow {
     const fingerprint = {
       packageName, importMode, transportRequest, sourceKind, zipSha256: sha256Hex(zipBytes), filters: { nameFilter, typeFilter },
       ...(batchActivation ? { activationMode: 'batch' } : {}),
+      files: [...files.values()],
       objects: candidates.map(candidate => ({
         objectType: candidate.objectType, objectName: candidate.objectName, action: candidate.action,
         transportValidation: candidate.transportValidation,
@@ -728,6 +787,7 @@ export class RepositoryObjectImportWorkflow {
       filters: { ...(nameFilter !== undefined ? { nameFilter } : {}), ...(typeFilter !== undefined ? { typeFilter } : {}) },
       ...(identityFrozen ? { identity: identityFrozen } : {}),
       objects: candidates,
+      files: [...files.values()],
       skips,
       counts: deployment.counts,
       notes: [...deployment.notes],
@@ -876,9 +936,11 @@ export class RepositoryObjectImportWorkflow {
         });
       }
     }
+    const restrictedFileCount = plan.files.filter(file => file.status === 'RESTRICTED').length;
     const view = this.settle(plan, 'APPLIED', {
       outcomes,
       resultSummary: `Imported ${plan.objects.length} object(s) into ${plan.packageName}.`
+        + (restrictedFileCount ? ` ${restrictedFileCount} restricted source file(s) were excluded.` : '')
     });
     await this.auditSafe(plan, 'REPO_IMPORT_COMPLETED', true);
     return { status: 'success', plan: view, applied: plan.objects.length };
@@ -1076,7 +1138,7 @@ export class RepositoryObjectImportWorkflow {
       const url = fixedPartSourceUrl(entry.objectType, entry.objectUrl, part.part);
       let actual: string;
       try {
-        actual = await readSourceWithRetry(this.deps.client, url, this.legacyClassActivation(plan, entry) ? 'active' : 'workingArea');
+        actual = await readSourceWithRetry(this.deps.client, url, entry.objectType === 'CLAS' ? 'active' : 'workingArea');
       } catch (error) {
         throw new SafeAbapError('VERIFICATION_FAILED', 'readback',
           `${entry.objectType} ${entry.objectName} does not expose source for part ${part.part} after activation: ${errorMessage(error)}`);
@@ -1149,6 +1211,7 @@ export class RepositoryObjectImportWorkflow {
     return {
       importPlanId, createdAt, expiresAt, status, systemHost, client, systemRole, toolProfile,
       packageName, mode, source, filters, skips, counts, notes, payloadHash, stages,
+      files: plan.files.map(file => ({ ...file })),
       ...(plan.activationMode ? { activationMode: plan.activationMode } : {}),
       ...(transportRequest ? { transportRequest } : {}),
       ...(identity ? { identity } : {}),

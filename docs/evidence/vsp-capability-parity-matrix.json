@@ -400,7 +400,9 @@
           "development",
           "development-workbench",
           "diagnostic-readonly",
-          "legacy-full"
+          "legacy-full",
+          "business-readonly",
+          "operations-readonly"
         ],
         "systemRoles": [
           "DEV",

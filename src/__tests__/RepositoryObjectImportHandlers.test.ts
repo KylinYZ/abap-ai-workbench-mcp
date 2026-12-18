@@ -27,6 +27,7 @@ function harness(options: { elicited?: { action: string; content?: unknown }; au
     ...(options.autoApprove ? { autoApprove: () => true } : {}),
     planSummary: planId => ({
       packageName: '$IMPORT', objectCount: 2, createCount: 1, updateCount: 1, skipCount: 1,
+      plannedFileCount: 3, restrictedFileCount: 1,
       systemHost: 'dev.example.com', client: '100'
     })
   });
@@ -50,6 +51,7 @@ describe('RepositoryObjectImportHandlers', () => {
     expect(workflow.applyConfirmed).toHaveBeenCalledWith('plan-1');
     const form = elicitInput.mock.calls[0][0];
     expect(form.message).toContain('$IMPORT');
+    expect(form.message).toContain('3 source file(s) to write, 1 restricted source file(s) excluded.');
     expect(form.requestedSchema.properties.decision.enum).toEqual(['apply', 'cancel']);
   });
 

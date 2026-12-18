@@ -34,6 +34,8 @@ export interface RepositoryImportConfirmationOptions {
     createCount: number;
     updateCount: number;
     skipCount: number;
+    plannedFileCount: number;
+    restrictedFileCount: number;
     systemHost: string;
     client: string;
   };
@@ -53,7 +55,7 @@ export class RepositoryObjectImportHandlers {
     return [
       {
         name: 'previewRepositoryObjectImport',
-        description: 'Read-only precheck for importing objects from an abapGit-format ZIP: parses the package offline, per-object existence/drift baseline, scope validation, then freezes an immutable plan for native confirmation. Two modes: transportable (packageName + transportRequest; CLAS/PROG deploy with corrNr) and $ local-package (PROG only - OO activation in local packages is currently broken on the target systems; INTF is skipped in both modes pending the system fix).',
+        description: 'Read-only precheck for importing objects from an abapGit ZIP. Returns per-file SHA-256 hashes, planned ADT source targets, and reasons for restricted or skipped entries. The frozen plan also includes per-object existence and drift baselines. Transportable mode supports CLAS/PROG with corrNr. Local-package mode supports PROG. INTF, class macros and testclasses are excluded from writes pending target validation.',
         inputSchema: {
           type: 'object',
           additionalProperties: false,
@@ -141,6 +143,7 @@ export class RepositoryObjectImportHandlers {
       mode: 'form',
       message: `Import ${plan.objectCount} object(s) into package ${plan.packageName} `
         + `(${plan.createCount} create / ${plan.updateCount} update, ${plan.skipCount} skipped) `
+        + `${plan.plannedFileCount} source file(s) to write, ${plan.restrictedFileCount} restricted source file(s) excluded. `
         + `· ${plan.systemHost}/${plan.client} · This is a batch repository write executed once.`,
       requestedSchema: {
         type: 'object',

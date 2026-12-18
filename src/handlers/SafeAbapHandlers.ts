@@ -68,7 +68,7 @@ export class SafeAbapHandlers {
     return [
       {
         name: 'inspectAbapObject',
-        description: 'Read source and metadata for one allow-listed PROGRAM, INCLUDE, CLASS, or FUNCTION_MODULE. Use classInclude to inspect the same class resource targeted by a replacement. Omit paging for the complete source; use startLine/maxLines for large source and verify a stable sourceHash across every page.',
+        description: 'Read allow-listed ABAP source. Verify a stable sourceHash across pages.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -77,7 +77,7 @@ export class SafeAbapHandlers {
             classInclude: {
               type: 'string',
               enum: ['definitions', 'implementations', 'macros', 'testclasses'],
-              description: 'Optional CLASS-only include granularity. The returned sourceHash covers exactly this source resource.'
+              description: 'CLASS only. Hash covers this include.'
             },
             startLine: {
               type: 'number',
@@ -90,6 +90,14 @@ export class SafeAbapHandlers {
               description: 'Optional maximum source lines to return. Recommended page size: 300.',
               minimum: 1,
               maximum: 1_000,
+            },
+            summary: {
+              type: 'boolean',
+              description: 'Return current hash, lines and UTF-8 byte count. No paging.'
+            },
+            ifSourceHash: {
+              type: 'string',
+              description: 'Check SAP live. Omit source on SHA-256 match (64 hex digits).'
             }
           },
           required: ['objectType', 'objectName']
@@ -168,7 +176,7 @@ export class SafeAbapHandlers {
       },
       {
         name: 'getAbapChangeStatus',
-        description: 'Read local status, stage results, and one bounded page of the frozen diff without returning source code.',
+        description: 'Read local status, stage results, any ambiguous-write readback evidence, and an optional bounded page of the frozen diff.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -273,7 +281,9 @@ export class SafeAbapHandlers {
           {
             startLine: args.startLine as number | undefined,
             maxLines: args.maxLines as number | undefined,
-            ...(args.classInclude !== undefined ? { classInclude: args.classInclude as string } : {})
+            ...(args.classInclude !== undefined ? { classInclude: args.classInclude as string } : {}),
+            ...(args.summary !== undefined ? { summary: args.summary as boolean } : {}),
+            ...(args.ifSourceHash !== undefined ? { ifSourceHash: args.ifSourceHash as string } : {})
           }
         );
       case 'previewAbapChange':

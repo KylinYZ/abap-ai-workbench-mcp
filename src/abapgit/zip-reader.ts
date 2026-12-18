@@ -1,4 +1,5 @@
 import { inflateRawSync } from 'node:zlib';
+import { createHash } from 'node:crypto';
 
 /**
  * ============================================================================
@@ -13,7 +14,7 @@ import { inflateRawSync } from 'node:zlib';
  * - 不支持 ZIP64（abapGit 离线包 ≤10MB，远离 4GB 边界；超出即报错）；
  * - 不支持加密与分卷；未知压缩方法（非 0/8）报错而非静默乱码；
  * - 不校验 CRC32（部署层有逐对象读回校验兜底，此处省去查表开销）；
- *   解压后的长度以中央目录 uncompressedSize 为准截断。
+ *   解压后的长度必须与中央目录声明一致。
  */
 
 /** 一个 ZIP 条目（文本内容——abapGit 序列化均为文本/UTF-8）。 */
@@ -22,6 +23,8 @@ export interface ZipTextEntry {
   readonly path: string
   /** 解压后的文本内容（UTF-8 解码）。 */
   readonly text: string
+  /** 解压后、UTF-8 解码前的文件字节指纹。 */
+  readonly fingerprint?: { readonly sha256: string; readonly bytes: number }
 }
 
 /** ZIP 解析失败（结构/方法/截断）。 */
@@ -65,7 +68,7 @@ function locateEndOfCentralDirectory(buffer: Buffer): number {
  * 读取 ZIP（Buffer）为 文本条目清单。
  * 目录顺序即条目顺序（中央目录序），不做排序——保持包内自然序。
  */
-export function readZipTextEntries(buffer: Buffer): ZipTextEntry[] {
+export function readZipTextEntries(buffer: Buffer, includeFingerprint = false): ZipTextEntry[] {
   if (buffer.length < 22) throw new ZipParseError(`buffer too small (${buffer.length} bytes)`)
   const eocd = locateEndOfCentralDirectory(buffer)
   const entryCount = u16(buffer, eocd + 10)
@@ -105,7 +108,14 @@ export function readZipTextEntries(buffer: Buffer): ZipTextEntry[] {
     } else {
       throw new ZipParseError(`unsupported compression method ${method}`, path)
     }
-    entries.push({ path, text: content.subarray(0, uncompressedSize).toString('utf8') })
+    if (content.length !== uncompressedSize) throw new ZipParseError('uncompressed size mismatch', path)
+    entries.push({
+      path,
+      text: content.toString('utf8'),
+      ...(includeFingerprint ? {
+        fingerprint: { sha256: createHash('sha256').update(content).digest('hex'), bytes: content.length }
+      } : {})
+    })
   }
   return entries
 }

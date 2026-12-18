@@ -43,7 +43,7 @@ export class MultiSystemServer extends Server {
   private catalog?: Promise<ListToolsResult>;
 
   constructor(private readonly configuration: MultiSystemConfig, private readonly workerPath: string) {
-    super({ name: 'abap-ai-workbench-mcp', version: '0.15.0' }, { capabilities: { tools: {} } });
+    super({ name: 'abap-ai-workbench-mcp', version: '0.16.0' }, { capabilities: { tools: {} } });
     this.setRequestHandler('tools/list', () => this.getCatalog());
     this.setRequestHandler('tools/call', (request, ctx) => this.route({
       name: request.params.name,

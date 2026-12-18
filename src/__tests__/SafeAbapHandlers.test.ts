@@ -35,7 +35,9 @@ describe('SafeAbapHandlers', () => {
         required: ['objectType', 'objectName'],
         properties: {
           startLine: { type: 'number', minimum: 1, maximum: 10_000_000 },
-          maxLines: { type: 'number', minimum: 1, maximum: 1_000 }
+          maxLines: { type: 'number', minimum: 1, maximum: 1_000 },
+          summary: { type: 'boolean' },
+          ifSourceHash: { type: 'string' }
         }
       }
     });
@@ -118,6 +120,18 @@ describe('SafeAbapHandlers', () => {
       startLine: undefined, maxLines: undefined, classInclude: 'definitions'
     });
     expect(handlers.getTools().find(tool => tool.name === 'inspectAbapObject')?.inputSchema.properties).toHaveProperty('classInclude');
+  });
+
+  it('passes summary and conditional source options through inspect', async () => {
+    const workflow = { inspect: jest.fn().mockResolvedValue({ status: 'success' }) };
+    const handlers = new SafeAbapHandlers(workflow as never);
+    const ifSourceHash = 'a'.repeat(64);
+    await handlers.handle('inspectAbapObject', {
+      objectType: 'CLASS', objectName: 'ZCL_TEST', classInclude: 'macros', summary: true, ifSourceHash
+    });
+    expect(workflow.inspect).toHaveBeenCalledWith('CLASS', 'ZCL_TEST', {
+      startLine: undefined, maxLines: undefined, classInclude: 'macros', summary: true, ifSourceHash
+    });
   });
 
   it('dispatches creation preview, confirmation, and status to the creation workflow', async () => {

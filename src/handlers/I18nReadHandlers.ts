@@ -1,4 +1,5 @@
 import { ErrorCode, McpError } from '../lib/McpErrorCompat.js';
+import { sapFailure } from '../lib/sapFailure.js';
 import type { ToolDefinition } from '../types/tools.js';
 import type {
   I18nReadClient,
@@ -184,6 +185,7 @@ export class I18nReadHandlers {
       }
     } catch (error) {
       if (error instanceof McpError) throw error;
+      if (toolName === 'getDataElementLabels' && sapFailure(error)) throw error;
       if (toolName === 'getTextPoolInLanguage') {
         if (isSessionExpiredError(error)) throw error;
         const detail = textElementsReadErrorDetail(error);

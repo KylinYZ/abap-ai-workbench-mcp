@@ -15,7 +15,7 @@ import { serializeJsonText } from '../lib/jsonResponse';
  *
  * 业务规则：
  *   - 只读工具（readOnlyHint=true、destructiveHint=false、approvalRequired=false；
- *     _meta.operationClass='read-only tenant'）；底层仅两条 SELECT。
+ *     _meta.operationClass='read-only tenant'）；底层使用定向 SELECT 和 ADT GET。
  *   - 事务码/语言键在处理器做白名单预检（InvalidParams），API 层纵深防御。
  *   - 底层异常统一脱敏为 InternalError。
  */
@@ -55,14 +55,14 @@ export class TransactionReadHandlers {
       {
         name: 'getTransaction',
         description:
-          'Read transaction code metadata: the reporting/program behind it (TSTC.PGMNA) and its description (TSTCT.TTEXT) in a specific language. Note: the ADT vit/wb TRAN endpoint is absent on some releases; this tool reads the classic TSTC/TSTCT tables via read-only SQL instead. Read-only.',
+          'Read a transaction code and its description in a specified language. Returns its startup type and available target details, development package and sources. Read-only.',
         inputSchema: {
           type: 'object',
           additionalProperties: false,
           properties: {
             transaction: {
               type: 'string',
-              description: 'Transaction code, e.g. SE38 or SM37.',
+              description: 'Transaction code, e.g. SE38, SM37 or /ABC/ZTX.',
               minLength: 1,
               maxLength: 20
             },

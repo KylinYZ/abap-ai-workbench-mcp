@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { writeFileSync, mkdtempSync, rmSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -49,6 +50,7 @@ function sampleZipEntries() {
     { path: 'zif_hello.intf.abap', text: 'INTERFACE ZIF_HELLO.\n  METHODS say_hello.\nENDINTERFACE.' },
     { path: 'zcl_hello.clas.abap', text: 'CLASS zcl_hello DEFINITION PUBLIC FINAL.\n  PUBLIC SECTION.\n    INTERFACES ZIF_HELLO.\nENDCLASS.\nCLASS zcl_hello IMPLEMENTATION.\nENDCLASS.' },
     { path: 'zcl_hello.clas.testclasses.abap', text: 'CLASS ltcl_hello DEFINITION FINAL FOR TESTING.\nENDCLASS.' },
+    { path: 'zcl_hello.clas.macros.abap', text: '' },
     { path: 'zcl_hello.clas.xml', text: '<?xml version="1.0"?><abapGit><TPOOL><item><ID>S</ID><KEY>00</KEY><ENTRY>Hello class</ENTRY></item></TPOOL></abapGit>' },
     { path: 'zprog.prog.abap', text: "REPORT zprog.\nWRITE: 'hello'." },
     { path: 'package.devc.xml', text: '<?xml version="1.0"?><DEVC/>',
@@ -151,7 +153,7 @@ function clientHarness(initial: MockObjectMap = {}) {
         links: [{ type: 'text/plain', href: 'source/main' }]
       };
     }),
-    getObjectSource: jest.fn(async (objectSourceUrl: string) => sourceText(objectSourceUrl)),
+    getObjectSource: jest.fn(async (objectSourceUrl: string, _options?: { version?: string }) => sourceText(objectSourceUrl)),
     setObjectSource: jest.fn(async (objectSourceUrl: string, source: string) => {
       if (writeFailureFor && objectSourceUrl === writeFailureFor) {
         throw new Error('write failed: session terminated');
@@ -692,11 +694,46 @@ describe('RepositoryObjectImportWorkflow', () => {
     const clasObject = result.plan.objects.find((item: Record<string, any>) => item.objectName === 'ZCL_HELLO');
     expect(clasObject.parts.map((part: Record<string, any>) => part.part)).toEqual(['main']);
     expect(result.plan.skips.some((skip: Record<string, any>) => skip.objectName === 'ZCL_HELLO|testclasses')).toBe(true);
+    expect(result.plan.files).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: 'zcl_hello.clas.abap', part: 'main', status: 'PLANNED',
+        targetSourceUrl: '/sap/bc/adt/oo/classes/zcl_hello/source/main', sha256: clasObject.parts[0].sha256 }),
+      expect.objectContaining({ path: 'zcl_hello.clas.macros.abap', part: 'macros', status: 'RESTRICTED', bytes: 0,
+        sha256: createHash('sha256').digest('hex'), reason: expect.stringContaining('not verified') }),
+      expect.objectContaining({ path: 'zcl_hello.clas.testclasses.abap', part: 'testclasses', status: 'RESTRICTED',
+        reason: expect.stringContaining('class-pool generator') }),
+      expect.objectContaining({ path: 'zcl_hello.clas.xml', status: 'REFERENCE_ONLY' }),
+      expect.objectContaining({ path: 'zif_hello.intf.abap', status: 'SKIPPED', reason: expect.stringContaining('interface-pool') })
+    ]));
+    expect(result.plan.files.every((file: Record<string, unknown>) => !('text' in file))).toBe(true);
+    expect(workflow.status(result.plan.importPlanId).files).toEqual(result.plan.files);
     const skipTypes = result.plan.skips.map((skip: Record<string, any>) => skip.objectType);
     expect(skipTypes).toContain('INTF');
     // 传输校验被调用（transportInfo + transportDetails）
     expect(client.transportInfo).toHaveBeenCalled();
     expect(client.transportDetails).toHaveBeenCalledWith('S4DK900109');
+  });
+
+  it('reports restricted-only archives without creating an apply plan or reading SAP', async () => {
+    const { workflow, client } = harness();
+    const input = sampleZipEntries().filter(entry => /\.(macros|testclasses)\.abap$/.test(entry.path));
+    await expect(workflow.preview({ packageName: 'Z001', transportRequest: 'S4DK900109', zipBase64: base64Zip(input) }))
+      .rejects.toMatchObject({ code: 'VALIDATION_FAILED', stage: 'PLAN_BUILD', details: { files: [
+        expect.objectContaining({ part: 'testclasses', status: 'RESTRICTED' }),
+        expect.objectContaining({ part: 'macros', status: 'RESTRICTED' })
+      ] } });
+    expect(client.searchObject).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['zcl_hello.clas.abap', 'ENTRY_IDENTIFICATION'],
+    ['ZCL_HELLO.clas.abap', 'ENTRY_IDENTIFICATION'],
+    ['other/zcl_hello.clas.abap', 'PLAN_BUILD']
+  ])('rejects duplicate class source %s before looking up SAP', async (path, stage) => {
+    const { workflow, client } = harness();
+    const zipBase64 = base64Zip([...clasOnlyZipEntries(), { path, text: 'ambiguous source' }]);
+    await expect(workflow.preview({ packageName: 'Z001', transportRequest: 'S4DK900109', zipBase64 }))
+      .rejects.toMatchObject({ code: 'VALIDATION_FAILED', stage });
+    expect(client.searchObject).not.toHaveBeenCalled();
   });
 
   it('rejects invalid inputs: mode/package mismatch, both sources, bad base64, and out-of-scope parts', async () => {
@@ -733,6 +770,7 @@ describe('RepositoryObjectImportWorkflow', () => {
     const zip = base64Zip(sampleZipEntries());
     const byType = await workflow.preview({ packageName: 'Z001', transportRequest: 'S4DK900109', zipBase64: zip, typeFilter: ['PROG'] }) as { plan: Record<string, any> };
     expect(byType.plan.objects.map((item: Record<string, any>) => item.objectName)).toEqual(['ZPROG']);
+    expect(byType.plan.files).toContainEqual(expect.objectContaining({ path: 'zcl_hello.clas.abap', status: 'FILTERED' }));
     const byName = await workflow.preview({ packageName: '$IMPORT', zipBase64: zip, nameFilter: 'zprog' }) as { plan: Record<string, any> };
     expect(byName.plan.objects.map((item: Record<string, any>) => item.objectName)).toEqual(['ZPROG']);
   });
@@ -784,7 +822,7 @@ describe('RepositoryObjectImportWorkflow', () => {
     expect(objects['/sap/bc/adt/oo/classes/zcl_hello'].activated).toBe(true);
   });
 
-  it('uses real CLAS activation without preaudit and active readback only on 751', async () => {
+  it('uses CLAS activation without preaudit and verifies the active source on 751', async () => {
     const classUrl = '/sap/bc/adt/oo/classes/zcl_hello';
     const test = harness({ basisRelease: 751, initial: {
       [classUrl]: {
@@ -812,7 +850,7 @@ describe('RepositoryObjectImportWorkflow', () => {
     expect(test.client.createImportShell).not.toHaveBeenCalled();
   });
 
-  it('keeps preaudit activation and working-area readback for releases without the 751 evidence', async () => {
+  it('keeps preaudit activation and verifies active class source for releases without the 751 evidence', async () => {
     const test = harness();
     const preview = await test.workflow.preview({
       packageName: 'Z001', transportRequest: 'S4DK900109', zipBase64: base64Zip(sampleZipEntries())
@@ -822,7 +860,41 @@ describe('RepositoryObjectImportWorkflow', () => {
       .find(call => call[0]['adtcore:type'] === 'CLAS/OC');
     expect(classCall?.[1]).toBe(true);
     expect(test.client.getObjectSource).toHaveBeenCalledWith(
-      '/sap/bc/adt/oo/classes/zcl_hello/source/main', { version: 'workingArea' });
+      '/sap/bc/adt/oo/classes/zcl_hello/source/main', { version: 'active' });
+  });
+
+  it('writes all planned class parts under one lock and verifies each active part after activation', async () => {
+    const { workflow, client } = harness();
+    const root = '/sap/bc/adt/oo/classes/zcl_hello';
+    const zipBase64 = base64Zip([...sampleZipEntries(),
+      { path: 'zcl_hello.clas.locals_def.abap', text: 'CLASS lcl_helper DEFINITION. ENDCLASS.' },
+      { path: 'zcl_hello.clas.locals_imp.abap', text: 'CLASS lcl_helper IMPLEMENTATION. ENDCLASS.' }
+    ]);
+    const { plan } = await workflow.preview({ packageName: 'Z001', transportRequest: 'S4DK900109', zipBase64, typeFilter: ['CLAS'] }) as any;
+    const result = await workflow.applyConfirmed(plan.importPlanId);
+    expect(result.plan).toMatchObject({ status: 'APPLIED', files: plan.files });
+    expect(client.lock).toHaveBeenCalledExactlyOnceWith(root, 'MODIFY');
+    expect(client.unLock).toHaveBeenCalledExactlyOnceWith(root, 'LOCK-0');
+    const urls = [root + '/source/main', root + '/includes/definitions', root + '/includes/implementations'];
+    expect((client.setObjectSource as jest.Mock).mock.calls.map(([url, , lock]) => [url, lock]))
+      .toEqual(urls.map(url => [url, 'LOCK-0']));
+    for (const url of urls) expect(client.getObjectSource).toHaveBeenCalledWith(url, { version: 'active' });
+  });
+
+  it('fails when a planned include differs in active source even though the work area matches', async () => {
+    const { workflow, client } = harness();
+    const path = '/sap/bc/adt/oo/classes/zcl_hello/includes/implementations';
+    const getSource = client.getObjectSource.getMockImplementation()!;
+    client.getObjectSource.mockImplementation(async (url, options) => url === path && options?.version === 'active'
+      ? '' : getSource(url, options));
+    const zipBase64 = base64Zip([...clasOnlyZipEntries(),
+      { path: 'zcl_hello.clas.locals_imp.abap', text: 'CLASS lcl_helper IMPLEMENTATION. ENDCLASS.' }
+    ]);
+    const { plan } = await workflow.preview({ packageName: 'Z001', transportRequest: 'S4DK900109', zipBase64 }) as any;
+    await expect(workflow.applyConfirmed(plan.importPlanId)).rejects.toMatchObject({
+      code: 'SOURCE_VERIFY_FAILED', stage: 'readback', message: expect.stringContaining('locals_imp'),
+      details: { plan: { status: 'FAILED', outcomes: [expect.objectContaining({ result: 'FAILED' })] } }
+    });
   });
 
   it('passes one non-preaudit flag only when a 751 batch contains CLAS', async () => {
@@ -1010,6 +1082,29 @@ describe('RepositoryObjectImportWorkflow', () => {
     const { workflow, client } = harness();
     await expect(workflow.preview({ packageName: '$IMPORT', zipBase64: Buffer.from('broken ZIP').toString('base64') }))
       .rejects.toMatchObject({ code: 'VALIDATION_FAILED', stage: 'ZIP_PARSE' });
+    expect(client.searchObject).not.toHaveBeenCalled();
+  });
+
+  it('rejects a ZIP entry whose expanded length differs from its central directory', async () => {
+    const { workflow, client } = harness();
+    const zip = writeZipStoredEntries([{ path: 'zprog.prog.abap', text: 'REPORT zprog.' }]);
+    const centralOffset = zip.readUInt32LE(zip.length - 6);
+    zip.writeUInt32LE(1, centralOffset + 24);
+    await expect(workflow.preview({ packageName: '$IMPORT', zipBase64: zip.toString('base64') }))
+      .rejects.toMatchObject({ code: 'VALIDATION_FAILED', stage: 'ZIP_PARSE', details: {
+        diagnostic: { entryPath: 'zprog.prog.abap', reason: 'uncompressed size mismatch' }
+      } });
+    expect(client.searchObject).not.toHaveBeenCalled();
+  });
+
+  it('rejects non-UTF-8 source before reading SAP so the planned text matches the file hash', async () => {
+    const { workflow, client } = harness();
+    const path = 'zprog.prog.abap';
+    const zip = writeZipStoredEntries([{ path, text: 'REPORT zprog.' }]);
+    zip[30 + Buffer.byteLength(path, 'utf8')] = 0xff;
+    await expect(workflow.preview({ packageName: '$IMPORT', zipBase64: zip.toString('base64') }))
+      .rejects.toMatchObject({ code: 'VALIDATION_FAILED', stage: 'PLAN_BUILD',
+        message: expect.stringContaining('not losslessly readable as UTF-8') });
     expect(client.searchObject).not.toHaveBeenCalled();
   });
 

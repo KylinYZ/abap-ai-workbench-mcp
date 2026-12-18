@@ -19,7 +19,7 @@
  * apply 派发前只读复查归属与范围，激活后复查该范围的非激活残留。
  */
 import { createHash } from 'crypto';
-import type { ActivationResult, InactiveObject, InactiveObjectRecord, SearchResult } from '../adt/index.js';
+import type { AbapObjectStructure, ActivationResult, InactiveObject, InactiveObjectRecord, SearchResult } from '../adt/index.js';
 import type { AuditEvent } from './AuditLogger.js';
 import { SafeAbapError } from './errors.js';
 import { ActivationResponseDecodeError, InactiveObjectFeedDecodeError } from '../adt/index.js';
@@ -34,6 +34,7 @@ import type {
   ObjectActivationPreviewResult,
   ObjectActivationEmptyResult,
   ObjectActivationResultSummary,
+  ObjectActivationSelectionDiagnostics,
   PreviewObjectActivationInput
 } from './objectActivationTypes.js';
 import { backendDiagnostic } from './PreviewDiagnostics.js';
@@ -44,6 +45,8 @@ interface ObjectActivationClient {
   inactiveObjects(): Promise<InactiveObjectRecord[]>;
   /** 只读精确身份发现；旧端口缺失时仅使用清单中已提供的身份。 */
   searchObject?(query: string, objectType?: string, max?: number): Promise<SearchResult[]>;
+  /** 只读读取类结构，验证 inactive feed 中缺失的 Include 父子关系。 */
+  objectStructure?(objectUrl: string, version: 'inactive'): Promise<AbapObjectStructure>;
   /** 写入：批量激活 ADT 对象（preaudit 语义与 legacy activate 一致） */
   activate(object: InactiveObject | InactiveObject[], preauditRequested?: boolean): Promise<ActivationResult>;
 }
@@ -57,26 +60,7 @@ interface ActivationAuditSink {
 const MAX_ACTIVATION_OBJECTS = 50;
 const MAX_EXCLUDED_OBJECTS = 100;
 
-/** 定向预览的只读诊断，解释精确身份发现和整对象范围的排除原因。 */
-export interface ObjectActivationSelectionDiagnostics {
-  requestedObjectNames: string[];
-  rawRecordCount: number;
-  matchingRecordCount: number;
-  candidateCount: number;
-  excludedCount: number;
-  excludedObjects: Array<{
-    objectName: string;
-    recordKind: 'object' | 'transport';
-    reasons: Array<{ code: string; message: string }>;
-  }>;
-  notFoundObjectNames: string[];
-  targetIssues: Array<{ objectName: string; code: string; message: string }>;
-  truncated: boolean;
-}
-
-type ActivationPreviewWithDiagnostics = (ObjectActivationPreviewResult | ObjectActivationEmptyResult) & {
-  diagnostics?: ObjectActivationSelectionDiagnostics;
-};
+export type { ObjectActivationSelectionDiagnostics } from './objectActivationTypes.js';
 
 export class ObjectActivationWorkflow {
   constructor(
@@ -96,7 +80,7 @@ export class ObjectActivationWorkflow {
    */
   async preview(
     input: PreviewObjectActivationInput
-  ): Promise<ActivationPreviewWithDiagnostics> {
+  ): Promise<ObjectActivationPreviewResult | ObjectActivationEmptyResult> {
     assertAllowedKeys(input, ['objectNames', 'objectType', 'preauditRequested'], 'activation preview');
     this.policy.assertToolOperationAllowed('previewObjectActivation');
     const objectNames = parseObjectNames(input?.objectNames);
@@ -106,7 +90,7 @@ export class ObjectActivationWorkflow {
 
     // 只读收集：inactiveObjects 是纯读 ADT 报表
     const { candidates, diagnostics, targets, legacyClassScopeHashes } = await this.collectInactiveRecords(objectNames, objectType, legacyClassRoots);
-    const diagnosticResult = objectNames.length > 0 ? { diagnostics } : {};
+    const diagnosticResult = objectNames.length > 0 || diagnostics.parentUri.missingCount > 0 ? { diagnostics } : {};
     if (candidates.length === 0) {
       return {
         status: 'no_inactive_objects',
@@ -214,7 +198,8 @@ export class ObjectActivationWorkflow {
         if (payload.legacyClassScopeHashes) {
           verifyLegacyClassScope(records, payload.targets!, payload.legacyClassScopeHashes);
         }
-        const current = this.selectTargetCandidates(records, payload.targets, payload.legacyClassRoots);
+        const resolved = await this.resolveMissingIncludeParents(records, payload.targets, payload.legacyClassRoots);
+        const current = this.selectTargetCandidates(resolved, payload.targets, payload.legacyClassRoots);
         const expectedKeys = previewed.objects.map(candidateKey).sort();
         if (current.incomplete || JSON.stringify(current.candidates.map(candidateKey).sort()) !== JSON.stringify(expectedKeys)) {
           throw new SafeAbapError(
@@ -327,10 +312,11 @@ export class ObjectActivationWorkflow {
     targets: ObjectActivationTarget[];
     legacyClassScopeHashes?: Record<string, string>;
   }> {
-    const records = await this.readInactiveRecords();
+    const rawRecords = await this.readInactiveRecords();
     const diagnostics: ObjectActivationSelectionDiagnostics = {
-      requestedObjectNames: objectNames, rawRecordCount: records.length,
+      requestedObjectNames: objectNames, rawRecordCount: rawRecords.length,
       matchingRecordCount: 0, candidateCount: 0, excludedCount: 0,
+      parentUri: { missingCount: 0, resolvedCount: 0, unresolvedCount: 0 },
       excludedObjects: [], notFoundObjectNames: [], targetIssues: [], truncated: false
     };
     const targets: ObjectActivationTarget[] = [];
@@ -349,7 +335,7 @@ export class ObjectActivationWorkflow {
         }));
       } else {
         // 兼容旧端口：仅接受本次清单实际提供的精确身份，不构造 URI。
-        const named = records.filter(record => normalizedName(record?.object?.['adtcore:name']) === objectName);
+        const named = rawRecords.filter(record => normalizedName(record?.object?.['adtcore:name']) === objectName);
         const namedUris = new Set(named.map(record => uriKey(record.object?.['adtcore:uri'])));
         identities = named.filter(record => !namedUris.has(uriKey(record.object?.['adtcore:parentUri'])))
           .map(record => ({
@@ -369,12 +355,13 @@ export class ObjectActivationWorkflow {
       if (unique.length === 1) targets.push(unique[0]);
     }
 
+    const records = await this.resolveMissingIncludeParents(rawRecords, targets, legacyClassRoots);
     const selected = objectNames.length > 0
       ? this.selectTargetCandidates(records, targets, legacyClassRoots)
       : { candidates: [] as InactiveObjectCandidate[], incomplete: false };
     const related = new Set(targets.flatMap(target => targetRecords(records, target)));
     const legacyClassRecords = this.legacyClassRecords(records, targets, legacyClassRoots);
-    for (const record of records) {
+    for (const [index, record] of records.entries()) {
       const name = normalizedName(record?.object?.['adtcore:name']);
       const transportName = normalizedName(record?.transport?.['adtcore:name']);
       if (objectNames.length > 0 && !objectNames.includes(name) && !objectNames.includes(transportName) && !related.has(record)) continue;
@@ -382,6 +369,11 @@ export class ObjectActivationWorkflow {
       const target = targets.find(target => uriKey(record.object?.['adtcore:uri']) === uriKey(target.objectUri));
       if (legacyClassRecords.has(record)) continue;
       const reasons = this.exclusionReasons(record, target);
+      if (record !== rawRecords[index]) {
+        diagnostics.parentUri.resolvedCount += 1;
+      } else if (reasons.some(reason => reason.code === 'PARENT_URI_MISSING')) {
+        diagnostics.parentUri.unresolvedCount += 1;
+      }
       if (objectNames.length === 0 && reasons.length === 0) selected.candidates.push(candidateFrom(record.object!));
       if (reasons.length > 0) {
         diagnostics.excludedCount += 1;
@@ -390,6 +382,7 @@ export class ObjectActivationWorkflow {
         }
       }
     }
+    diagnostics.parentUri.missingCount = diagnostics.parentUri.resolvedCount + diagnostics.parentUri.unresolvedCount;
     for (const target of targets) {
       const scoped = targetRecords(records, target);
       if (scoped.length === 0) {
@@ -411,6 +404,61 @@ export class ObjectActivationWorkflow {
       candidates: selected.candidates, diagnostics, targets,
       legacyClassScopeHashes: legacyClassScopeHashes(records, targets, legacyClassRoots)
     };
+  }
+
+  /** 仅补齐清单缺失的父边。对象的非激活状态和属主仍以清单为准。 */
+  private async resolveMissingIncludeParents(
+    records: InactiveObjectRecord[], targets: ObjectActivationTarget[], legacyClassRoots = false
+  ): Promise<InactiveObjectRecord[]> {
+    if (!this.client.objectStructure || legacyClassRoots || targets.length === 0) return records;
+    const byUri = new Map<string, InactiveObjectRecord[]>();
+    for (const record of records) {
+      const uri = uriKey(record?.object?.['adtcore:uri']);
+      if (!uri) continue;
+      const matches = byUri.get(uri) || [];
+      matches.push(record);
+      byUri.set(uri, matches);
+    }
+    const enriched = new Map<InactiveObjectRecord, InactiveObjectRecord>();
+    for (const target of targets) {
+      if (target.objectType !== 'CLAS/OC' || !isVerifiedRootReference(target, target)) continue;
+      const root = uriKey(target.objectUri);
+      const pending = ['definitions', 'implementations', 'macros', 'testclasses'].flatMap(kind => {
+        const matches = byUri.get(`${root}/includes/${kind}`);
+        if (matches?.length !== 1) return [];
+        const [record] = matches;
+        const candidate = candidateFrom(record.object!);
+        if (candidate.parentUri || candidate.objectType !== `CLAS/OCN/${kind.toUpperCase()}` || candidate.objectName !== target.objectName
+          || this.exclusionReasons(record).some(reason => reason.code !== 'PARENT_URI_MISSING')) return [];
+        return [{ record, kind, candidate }];
+      });
+      if (!pending.length) continue;
+
+      let structure: AbapObjectStructure;
+      try {
+        structure = await this.client.objectStructure(target.objectUri, 'inactive');
+      } catch {
+        // Lookup failure leaves the parent unresolved; the normal scope check blocks a partial plan.
+        continue;
+      }
+      if (uriKey(structure?.objectUrl) !== root
+        || normalizedName(structure.metaData?.['adtcore:name']) !== target.objectName
+        || normalizedName(structure.metaData?.['adtcore:type']) !== target.objectType
+        || !('includes' in structure) || !Array.isArray(structure.includes)) continue;
+      for (const { record, kind, candidate } of pending) {
+        const sourcePath = 'includes/' + kind;
+        const sourceUris = new Set([sourcePath, './' + sourcePath, uriKey(candidate.objectUri)]);
+        const matches = structure.includes.filter(include =>
+          include?.['class:includeType'] === kind || sourceUris.has(uriKey(include?.['abapsource:sourceUri'])));
+        const [include] = matches;
+        if (matches.length !== 1 || include['class:includeType'] !== kind
+          || !sourceUris.has(uriKey(include['abapsource:sourceUri']))
+          || normalizedName(include['adtcore:name']) !== candidate.objectName
+          || normalizedName(include['adtcore:type']) !== candidate.objectType) continue;
+        enriched.set(record, { ...record, object: { ...record.object!, 'adtcore:parentUri': target.objectUri } });
+      }
+    }
+    return records.map(record => enriched.get(record) ?? record);
   }
 
   /** 751 CLAS 兼容候选经过验证后，其整棵 feed 子树不再参与普通排除诊断。 */
@@ -510,9 +558,11 @@ export class ObjectActivationWorkflow {
       ['adtcore:type', candidate.objectType], ['adtcore:name', candidate.objectName],
       ['adtcore:uri', candidate.objectUri]
     ];
-    if (!isVerifiedRootReference(candidate, target)) requiredFields.push(['adtcore:parentUri', candidate.parentUri]);
     const missingFields = requiredFields.filter(([, value]) => !value).map(([field]) => field);
     if (missingFields.length > 0) reasons.push({ code: 'MISSING_TYPED_REFERENCE', message: `Missing typed reference fields: ${missingFields.join(', ')}.` });
+    if (!candidate.parentUri && !isVerifiedRootReference(candidate, target)) {
+      reasons.push({ code: 'PARENT_URI_MISSING', message: 'The typed reference requires adtcore:parentUri, and SAP metadata did not establish an unambiguous parent.' });
+    }
     if ((candidate.objectUri && !safeObjectUri(candidate.objectUri)) || (candidate.parentUri && !safeObjectUri(candidate.parentUri))) {
       reasons.push({ code: 'INVALID_TYPED_REFERENCE', message: 'Activation requires local ADT object paths without version selectors or URL fragments.' });
     }
@@ -683,7 +733,7 @@ function verifyLegacyClassScope(
   }
 }
 
-function isVerifiedRootReference(candidate: InactiveObjectCandidate, target?: ObjectActivationTarget): boolean {
+function isVerifiedRootReference(candidate: ObjectActivationTarget, target?: ObjectActivationTarget): boolean {
   const rootPaths: Record<string, string> = {
     'PROG/P': '/sap/bc/adt/programs/programs/',
     'CLAS/OC': '/sap/bc/adt/oo/classes/',

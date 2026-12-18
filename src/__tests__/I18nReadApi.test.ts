@@ -182,8 +182,26 @@ describe('createI18nReadClient (four read-only capabilities)', () => {
     const result = await client.getDataElementLabels({ dataElement: 'zde_test', language: 'DE' });
     const requestMock = cap.httpClient.request as jest.Mock;
     expect(requestMock.mock.calls[0][0]).toBe('/sap/bc/adt/ddic/dataelements/ZDE_TEST');
-    expect(requestMock.mock.calls[0][1].headers.Accept).toBe('application/vnd.sap.adt.dataelements.v2+xml');
+    expect(requestMock.mock.calls[0][1].headers.Accept).toBe('application/vnd.sap.adt.dataelements.v2+xml, application/vnd.sap.adt.dataelements.v1+xml;q=0.9');
     expect(requestMock.mock.calls[0][1].qs['sap-language']).toBe('DE');
     expect(result.labels).toEqual({ short: 'Short lbl', medium: 'Medium lbl', long: 'Long lbl', heading: 'Heading lbl' });
+  });
+
+  it('falls back to v1 without losing the selected language or label text', async () => {
+    const cap = capabilityMock({});
+    const v1 = 'application/vnd.sap.adt.dataelements.v1+xml';
+    const request = cap.httpClient.request as jest.Mock;
+    request.mockRejectedValueOnce(AdtErrorException.create({ status: 406, statusText: 'Not Acceptable', body: '', headers: {} }, {}));
+    request.mockResolvedValueOnce({
+      body: '<blue:wbobj><de:dataElement><de:shortFieldLabel>007</de:shortFieldLabel></de:dataElement></blue:wbobj>',
+      headers: { 'Content-Type': v1 }
+    });
+    const result = await createI18nReadClient(cap).getDataElementLabels({ dataElement: '/abc/zid', language: 'DE' });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenLastCalledWith('/sap/bc/adt/ddic/dataelements/%2FABC%2FZID', {
+      method: 'GET', qs: { 'sap-language': 'DE' }, headers: { Accept: v1 }
+    });
+    expect(result.labels).toEqual({ short: '007' });
+    expect(result.media).toEqual({ contentType: v1, requestedAccept: v1, usedFallback: true });
   });
 });

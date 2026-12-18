@@ -14,7 +14,7 @@
  *   （Stage 2 执行器职责），本层只保证静态弱序。
  */
 
-import type { AbapGitObject, AbapGitParseResult, DeployableObjectType } from './serialization.js'
+import type { AbapGitParseResult, AbapGitSourcePart, DeployableObjectType } from './serialization.js'
 
 /** 单个部署动作。 */
 export interface DeploymentAction {
@@ -24,8 +24,8 @@ export interface DeploymentAction {
   readonly packageName: string
   /** 描述（创建时使用；XML TPOOL 提取或对象名回退）。 */
   readonly description: string
-  /** 要写入的源文件（写序列：主源 → 局部定义 → 局部实现 → 测试类）。 */
-  readonly sources: ReadonlyArray<{ readonly part: 'main' | 'locals_def' | 'locals_imp' | 'testclasses', readonly text: string }>
+  /** 源文件的计划顺序。实际写入范围由受控工作流决定。 */
+  readonly sources: ReadonlyArray<{ readonly part: AbapGitSourcePart, readonly path: string, readonly text: string }>
 }
 
 /** 跳过的对象（范围外）。 */
@@ -58,9 +58,6 @@ const TYPE_ORDER: Record<DeployableObjectType, number> = {
   FUGR: 4
 }
 
-/** 源文件段的写入序。 */
-const PART_ORDER: Record<string, number> = { main: 0, locals_def: 1, locals_imp: 2, testclasses: 3 }
-
 /**
  * 从解析结果构建部署计划。
  *
@@ -92,11 +89,18 @@ export function buildDeploymentPlan(
       || left.name.localeCompare(right.name))
     .map(object => {
       counts[object.type] = (counts[object.type] ?? 0) + 1
-      const sources: Array<{ part: 'main' | 'locals_def' | 'locals_imp' | 'testclasses', text: string }> = []
-      if (object.mainSource !== undefined) sources.push({ part: 'main', text: object.mainSource })
-      if (object.localsDefSource !== undefined) sources.push({ part: 'locals_def', text: object.localsDefSource })
-      if (object.localsImpSource !== undefined) sources.push({ part: 'locals_imp', text: object.localsImpSource })
-      if (object.testclassesSource !== undefined) sources.push({ part: 'testclasses', text: object.testclassesSource })
+      const sources: Array<DeploymentAction['sources'][number]> = []
+      const appendSource = (part: AbapGitSourcePart, text: string | undefined) => {
+        if (text === undefined) return
+        const path = object.sourcePaths[part]
+        if (path === undefined) throw new Error(`Missing archive path for ${object.type} ${object.name} part ${part}.`)
+        sources.push({ part, text, path })
+      }
+      appendSource('main', object.mainSource)
+      appendSource('macros', object.macrosSource)
+      appendSource('locals_def', object.localsDefSource)
+      appendSource('locals_imp', object.localsImpSource)
+      appendSource('testclasses', object.testclassesSource)
       return {
         objectType: object.type,
         objectName: object.name,

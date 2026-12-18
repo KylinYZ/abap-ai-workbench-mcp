@@ -44,7 +44,7 @@ export interface ObjectActivationContext {
 
 /**
  * 单个未激活对象的候选快照（preview 阶段从 inactiveObjects 只读结果中提取）。
- * 字段来自 ADT InactiveObjectElement 的 adtcore 属性。
+ * 身份和归属来自非激活清单。缺失的 Include 父引用可由同一系统的类结构补齐。
  */
 export interface InactiveObjectCandidate {
   objectType: string; // adtcore:type，例如 CLAS/OC、PROG/P
@@ -149,11 +149,30 @@ export interface ObjectActivationPlanView {
   primaryError?: ObjectActivationError;
 }
 
+/** 定向预览和缺失父引用的只读诊断。父引用计数仅覆盖需要显式父引用的匹配条目。 */
+export interface ObjectActivationSelectionDiagnostics {
+  requestedObjectNames: string[];
+  rawRecordCount: number;
+  matchingRecordCount: number;
+  candidateCount: number;
+  excludedCount: number;
+  parentUri: { missingCount: number; resolvedCount: number; unresolvedCount: number };
+  excludedObjects: Array<{
+    objectName: string;
+    recordKind: 'object' | 'transport';
+    reasons: Array<{ code: string; message: string }>;
+  }>;
+  notFoundObjectNames: string[];
+  targetIssues: Array<{ objectName: string; code: string; message: string }>;
+  truncated: boolean;
+}
+
 /** preview 成功结果：plan 已冻结，等待原生确认。 */
 export interface ObjectActivationPreviewResult {
   status: 'preview';
   plan: ObjectActivationPlanView;
   confirmationRequired: true;
+  diagnostics?: ObjectActivationSelectionDiagnostics;
 }
 
 /** preview 空结果：系统当前没有可激活的未激活对象，不创建 plan。 */
@@ -161,6 +180,7 @@ export interface ObjectActivationEmptyResult {
   status: 'no_inactive_objects';
   message: string;
   confirmationRequired: false;
+  diagnostics?: ObjectActivationSelectionDiagnostics;
 }
 
 /** previewObjectActivation 工具的输入（不含任何对象引用/URL，仅可选过滤条件）。 */

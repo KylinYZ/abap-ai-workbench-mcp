@@ -2,6 +2,7 @@ import type { AdtHTTP } from './AdtHTTP'
 import { fullParse } from './utilities.js'
 import { resolveObjectSourceUrl, type RevisionSourceKind } from './RevisionSourceApi.js'
 import { normalizeLanguageKey } from './MessageClassReadApi.js'
+import { readDdicDocument, type DdicReadMedia } from './api/ddicReadMedia.js'
 import { isTextElementsNotFound, probeTextElementsProgram, TextElementsResourceUnavailableError,
   type TextElementCategory } from './api/textelements.js'
 
@@ -21,7 +22,7 @@ import { isTextElementsNotFound, probeTextElementsProgram, TextElementsResourceU
  * 端点协议：
  *   - 对象内容：源 URL GET + qs sap-language=<键>（登录语言覆盖）
  *   - 数据元素标签：GET /sap/bc/adt/ddic/dataelements/<名>，Accept
- *     application/vnd.sap.adt.dataelements.v2+xml——必须用版本化词汇类型，
+ *     application/vnd.sap.adt.dataelements.v2+xml 或 v1+xml，
  *     通用 application/xml 会被 406 拒绝（VSP i18n.go L92-99 实测注释）；
  *     解析 root(wbobj) → dataElement → short/medium/long/headingFieldLabel
  *   - 文本池：/sap/bc/adt/textelements/programs/<名>/source/{symbols,
@@ -56,6 +57,7 @@ export interface GetDataElementLabelsResult {
   dataElement: string
   language: string
   labels: DataElementLabels
+  media?: DdicReadMedia
   /** 提示：目标语言无翻译时 ADT 以主语言应答（行为差异透出）。 */
   note?: string
 }
@@ -132,8 +134,7 @@ export async function getObjectContentInLanguage(
 
 /**
  * 读取数据元素在指定语言下的四段标签（VSP GetDataElementLabels L80-120）。
- * Accept 必须是版本化词汇类型 vnd.sap.adt.dataelements.v2+xml（通用类型在
- * 7.58 上 406，VSP L92-99 实测）。
+ * Accept 使用版本化词汇类型，兼容只提供 v1 的系统。
  */
 export async function getDataElementLabels(
   h: AdtHTTP,
@@ -143,16 +144,14 @@ export async function getDataElementLabels(
   const dataElement = normalizeRepositoryNameLike(input?.dataElement, capability, 30)
   const language = normalizeLanguageKey(input?.language ?? 'EN', capability)
 
-  const response = await h.request(
+  const response = await readDdicDocument(
+    h,
     `/sap/bc/adt/ddic/dataelements/${encodeURIComponent(dataElement)}`,
-    {
-      method: 'GET',
-      qs: { 'sap-language': language },
-      headers: { Accept: 'application/vnd.sap.adt.dataelements.v2+xml' }
-    }
+    'dataelements',
+    { 'sap-language': language }
   )
 
-  const root = fullParse(response.body, { parseAttributeValue: false })
+  const root = fullParse(response.body, { parseAttributeValue: false, parseTagValue: false })
   const rootKey = Object.keys(root).find(k => k === 'wbobj' || k.endsWith(':wbobj'))
   if (!rootKey) {
     throw new Error(`${capability}: response is not a data element document (wbobj).`)
@@ -186,6 +185,7 @@ export async function getDataElementLabels(
     dataElement,
     language,
     labels,
+    media: response.media,
     note: 'ADT answers in the master language when the requested language has no translation; an answer does not prove the translation exists.'
   }
 }

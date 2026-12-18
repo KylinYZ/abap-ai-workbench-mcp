@@ -3,6 +3,7 @@ import type {
   ActivationResult,
   AdtLock,
   MainInclude,
+  ObjectSourceOptions,
   SearchResult,
   SyntaxCheckResult,
   TransportInfo,
@@ -47,7 +48,7 @@ export interface SafeAdtClient {
     columns?: Array<{ name: string }>;
     values?: Record<string, unknown>[];
   }>;
-  getObjectSource(objectSourceUrl: string, options?: { version?: 'active' | 'inactive' | 'workingArea' }): Promise<string>;
+  getObjectSource(objectSourceUrl: string, options?: Pick<ObjectSourceOptions, 'version' | 'signal' | 'existingStatefulSession'>): Promise<string>;
   setObjectSource(objectSourceUrl: string, source: string, lockHandle: string, transport?: string): Promise<void>;
   syntaxCheck(
     artifactUrl: string,
@@ -111,6 +112,17 @@ export interface ChangeStageResult {
   message?: string;
 }
 
+export interface SourceWriteEvidence {
+  requestDispatched: 'unknown';
+  writeAcknowledged: false;
+  readbackAttempted: boolean;
+  readbackVersion: 'workingArea';
+  sourceMatch: 'TARGET_MATCH' | 'ORIGINAL_MATCH' | 'OTHER_SOURCE' | 'READBACK_TIMEOUT' | 'READBACK_FAILED' | 'READBACK_CANCELLED';
+  observedSourceHash?: string;
+  activationVerified: false;
+  transportVerified: false;
+}
+
 export type ChangePlanStatus =
   | 'PREVIEWED'
   | 'APPLYING'
@@ -147,6 +159,7 @@ export interface ChangePlan {
     message: string;
   };
   executionPhase?: 'NOT_STARTED' | 'WRITE_REQUEST_SENT' | 'OUTCOME_UNKNOWN';
+  writeEvidence?: SourceWriteEvidence;
   rollbackAttempted?: boolean;
   rollbackSucceeded?: boolean;
   unlockSucceeded?: boolean;
@@ -175,6 +188,7 @@ export interface ChangePlanView {
   stages: ChangeStageResult[];
   primaryError?: ChangePlan['primaryError'];
   executionPhase?: ChangePlan['executionPhase'];
+  writeEvidence?: SourceWriteEvidence;
   execution?: {
     started: boolean;
     sourceWriteAttempted: boolean;

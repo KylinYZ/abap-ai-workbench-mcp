@@ -68,6 +68,7 @@ import { QualityCheckWorkflow } from './safe/QualityCheckWorkflow.js';
 import { RepositoryObjectCreationRegistry } from './safe/RepositoryObjectCreationRegistry.js';
 import { INITIAL_REPOSITORY_CREATION_CAPABILITIES } from './safe/repositoryCreationCapabilities.js';
 import { SafeAbapError } from './safe/errors.js';
+import { sapFailure } from './lib/sapFailure.js';
 import { SafetyPolicy } from './safe/SafetyPolicy.js';
 import { RuntimeGuardrails, type RuntimeGuardrailValues } from './config/RuntimeGuardrails.js';
 import { ToolExecutionGate } from './lib/ToolExecutionGate.js';
@@ -154,7 +155,7 @@ import type { WorkerCall } from './multi/SystemWorkerProtocol.js';
 const systemWorker = Boolean(process.send && process.env.SAP_MCP_WORKER_SYSTEM);
 const BASIS_PROBE_RETRY_DELAY_MS = 5 * 60 * 1000;
 const LEGACY_CREATION_TOOL_NAMES = new Set(['previewAbapObjectCreation', 'applyAbapObjectCreation', 'getAbapObjectCreationStatus']);
-const SERVER_VERSION = '0.15.0';
+const SERVER_VERSION = '0.16.0';
 
 function describeCdsDiscovery(
   discovery: unknown,
@@ -863,6 +864,15 @@ export class AbapAdtServer extends Server {
             ...(error instanceof LogoutError ? { data: error.data } : {})
           })
         }],
+        isError: true
+      };
+    }
+    const diagnosis = sapFailure(error);
+    if (diagnosis) {
+      return {
+        content: [{ type: 'text', text: serializeJsonText({
+          error: 'SAP operation failed', code: ErrorCode.InternalError, ...diagnosis
+        }) }],
         isError: true
       };
     }

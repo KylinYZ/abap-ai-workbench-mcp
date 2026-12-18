@@ -12,6 +12,7 @@ import { createInstallDiagnosticsClient } from '../adt/InstallDiagnosticsApi.js'
 import { createKnowledgeQueriesClient } from '../adt/KnowledgeQueriesApi.js';
 import { createClusterReadClient } from '../adt/ClusterReadApi.js';
 import { createTransportHistoryClient } from '../adt/TransportHistoryApi.js';
+import { createTransportImportStatusClient } from '../adt/index.js';
 import { createImpactAnalysisClient } from '../adt/ImpactAnalysisApi.js';
 import { createLoadGraphClient } from '../adt/LoadGraphApi.js';
 import { createWhereUsedConfigClient } from '../adt/WhereUsedConfigApi.js';
@@ -29,6 +30,7 @@ import { TransactionReadHandlers } from '../handlers/TransactionReadHandlers.js'
 import { InstallDiagnosticsHandlers } from '../handlers/InstallDiagnosticsHandlers.js';
 import { KnowledgeQueriesHandlers } from '../handlers/KnowledgeQueriesHandlers.js';
 import { TransportHistoryHandlers } from '../handlers/TransportHistoryHandlers.js';
+import { TransportImportStatusHandlers } from '../handlers/TransportImportStatusHandlers.js';
 import { TransportScopeHandlers } from '../handlers/TransportScopeHandlers.js';
 import { LoadGraphHandlers } from '../handlers/LoadGraphHandlers.js';
 import { WhereUsedConfigHandlers } from '../handlers/WhereUsedConfigHandlers.js';
@@ -64,6 +66,8 @@ export function createReadHandlers(client: ReadClient, parallelReads: boolean, s
     })),
     knowledgeQueries: new KnowledgeQueriesHandlers(createKnowledgeQueriesClient(client), createClusterReadClient(client)),
     transportHistory: new TransportHistoryHandlers(createTransportHistoryClient(client), createImpactAnalysisClient(client)),
+    transportImportStatus: new TransportImportStatusHandlers(createTransportImportStatusClient(client,
+      process.env.SAP_MCP_WORKER_SYSTEM ? { systemAlias: process.env.SAP_MCP_WORKER_SYSTEM } : undefined)),
     transportScope: new TransportScopeHandlers(async (sql, limit) => (await client.runQuery(sql, limit, true)) ?? {}, parallelReads),
     loadGraph: new LoadGraphHandlers(createLoadGraphClient(client, parallelReads)),
     whereUsedConfig: new WhereUsedConfigHandlers(createWhereUsedConfigClient({

@@ -18,6 +18,7 @@ import {
 } from "./tracetypes"
 import { AdtHTTP, RequestOptions } from "../AdtHTTP"
 import { adtException } from ".."
+import { adtHttpStatus, isAdtError } from "../AdtException"
 import { isString } from "../utilities"
 
 export {
@@ -60,14 +61,29 @@ const traceId = (id: string) =>
     ? id
     : `/sap/bc/adt/runtime/traces/abaptraces/${id}`
 
+async function readTraceBody(h: AdtHTTP, id: string, view: "hitlist" | "dbAccesses" | "statements", opts: RequestOptions) {
+  try {
+    return (await h.request(traceId(id) + "/" + view, opts)).body
+  } catch (error) {
+    const status = adtHttpStatus(error) ?? (isAdtError(error) ? error.err : undefined)
+    if (status === 416) {
+      throw new Error("SAP refused to evaluate the trace (HTTP 416). Check its recording state in tracesList or SAT. A recording that hit the size limit may need a narrower trace.", { cause: error })
+    }
+    if (view === "statements" && status === 400 && isAdtError(error) &&
+        [error.type, error.message].some(value => value.includes("invalidRequestForAggregatedTraces"))) {
+      throw new Error("SAP cannot return a call tree for this aggregated trace. Use tracesHitList or record the operation without aggregation in SAT.", { cause: error })
+    }
+    throw error
+  }
+}
+
 export const tracesHitList = async (
   h: AdtHTTP,
   id: string,
   withSystemEvents = false
 ): Promise<TraceHitList> => {
   const opts = { qs: { withSystemEvents } }
-  const response = await h.request(`${traceId(id)}/hitlist`, opts)
-  return parseTraceHitList(response.body)
+  return parseTraceHitList(await readTraceBody(h, id, "hitlist", opts))
 }
 
 export const tracesDbAccess = async (
@@ -76,8 +92,7 @@ export const tracesDbAccess = async (
   withSystemEvents = false
 ): Promise<TraceDBAccessResponse> => {
   const opts = { qs: { withSystemEvents } }
-  const response = await h.request(`${traceId(id)}/dbAccesses`, opts)
-  return parseTraceDbAccess(response.body)
+  return parseTraceDbAccess(await readTraceBody(h, id, "dbAccesses", opts))
 }
 
 export const tracesStatements = async (
@@ -90,8 +105,7 @@ export const tracesStatements = async (
       "application/vnd.sap.adt.runtime.traces.abaptraces.aggcalltree+xml, application/xml"
   }
   const opts = { qs: options, headers }
-  const response = await h.request(`${traceId(id)}/statements`, opts)
-  return parseTraceStatements(response.body)
+  return parseTraceStatements(await readTraceBody(h, id, "statements", opts))
 }
 
 export const tracesSetParameters = async (

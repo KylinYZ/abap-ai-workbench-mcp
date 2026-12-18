@@ -13,6 +13,7 @@ type ArgumentsValue = Record<string, unknown>;
 
 const STRICT_TOOL_FIELDS: Record<string, readonly string[]> = {
   getTransportScope: ['transports', 'includeLoadBoundaries', 'includeCrossRefBoundaries', 'maxDependencyQueries', 'maxEntries'],
+  getTransportImportStatus: ['transportRequests', 'since'],
   getFmTestDataSets: ['function', 'includePayload'],
   readClusterTable: ['table', 'where', 'maxRows'],
   getImpactAnalysis: ['objectType', 'objectName', 'maxDepth', 'format'],
@@ -28,7 +29,7 @@ const STRICT_TOOL_FIELDS: Record<string, readonly string[]> = {
   analyzeDependencyGraph: ['operation', 'graph', 'root', 'maxDepth', 'maxEntries', 'edgeKinds', 'boundaryScope'],
   sap: ['action', 'params'],
   sapDoctor: [],
-  inspectAbapObject: ['objectType', 'objectName', 'startLine', 'maxLines'],
+  inspectAbapObject: ['objectType', 'objectName', 'classInclude', 'startLine', 'maxLines', 'summary', 'ifSourceHash'],
   readRuntimeDumps: ['from', 'to', 'limit', 'user', 'objectName', 'runtimeError', 'exception'],
   describeClassicTable: ['tableName', 'format'],
   tableContents: ['ddicEntityName', 'rowNumber', 'decode', 'sqlQuery', 'columns', 'format'],

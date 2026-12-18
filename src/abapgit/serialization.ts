@@ -10,7 +10,7 @@
  *   - `<名>.<类型>.<扩展>`：主文件（clas/intf/prog/fugr/devc/tran/w3mi；
  *     扩展 abap=源码、xml=元数据）
  *   - `<名>.clas.testclasses.abap` / `<名>.clas.locals_def.abap` /
- *     `<名>.clas.locals_imp.abap`：类局部/测试包含
+ *     `<名>.clas.locals_imp.abap` / `<名>.clas.macros.abap`：类局部、测试及宏包含
  *   - `<名>.fugr.<包含名>.abap`：函数组包含（另有个别 `L<名>TOP`/`SAPL<名>`
  *     形态的无类型标记文件——归入"未识别"，不计入部署对象）
  *   - `package.devc.xml`：包定义；`.abapgit.xml`：仓库清单（非对象）
@@ -28,6 +28,13 @@ export type DeployableObjectType = 'CLAS' | 'INTF' | 'PROG' | 'FUGR' | 'DEVC'
 /** 部署范围外的对象类型（跳过并记原因）。 */
 export type SkippedObjectType = 'W3MI' | 'TRAN'
 
+export type AbapGitSourcePart = 'main' | 'locals_def' | 'locals_imp' | 'macros' | 'testclasses'
+
+const SOURCE_FIELD_BY_PART = {
+  main: 'mainSource', locals_def: 'localsDefSource', locals_imp: 'localsImpSource',
+  macros: 'macrosSource', testclasses: 'testclassesSource'
+} as const satisfies Record<AbapGitSourcePart, string>
+
 /** 解析出的一个逻辑对象。 */
 export interface AbapGitObject {
   /** 对象名（大写，SAP 对象口径）。 */
@@ -43,6 +50,8 @@ export interface AbapGitObject {
   /** 类局部定义/实现包含（仅 CLAS）。 */
   readonly localsDefSource?: string
   readonly localsImpSource?: string
+  readonly macrosSource?: string
+  readonly sourcePaths: Readonly<Partial<Record<AbapGitSourcePart, string>>>
   /** 元数据 XML 原文（如 .clas.xml；描述从中提取）。 */
   readonly metadataXml?: string
   /** 描述（XML TPOOL 首条或对象名回退）。 */
@@ -81,9 +90,6 @@ const TYPE_BY_MARKER: Record<string, 'CLAS' | 'INTF' | 'PROG' | 'FUGR' | 'DEVC' 
 /** 类型语义序（越小越先，与部署计划层一致：包 → 接口 → 类 → 程序 → 函数组）。 */
 const TYPE_SORT_ORDER: Record<string, number> = { DEVC: 0, INTF: 1, CLAS: 2, PROG: 3, FUGR: 4, W3MI: 8, TRAN: 9 }
 
-/** 类包含文件段名（.<名>.clas.<段>.abap 的段）。 */
-const CLASS_INCLUDE_SEGMENTS = new Set(['testclasses', 'locals_def', 'locals_imp'])
-
 /** 从类/接口元数据 XML 提取描述（TPOOL 的 S/00 条目；失败回退对象名）。 */
 function extractDescription(metadataXml: string | undefined, fallback: string): string {
   if (metadataXml === undefined) return fallback
@@ -103,7 +109,7 @@ function extractDescription(metadataXml: string | undefined, fallback: string): 
  */
 function parseFilePath(
   path: string
-): { folder: string, name: string, type: 'CLAS' | 'INTF' | 'PROG' | 'FUGR' | 'DEVC' | 'W3MI' | 'TRAN', segment?: string, extension: string } | undefined {
+): { folder: string, name: string, type: DeployableObjectType | SkippedObjectType, segment?: AbapGitSourcePart, extension: string } | undefined {
   const slash = path.lastIndexOf('/')
   const folder = slash === -1 ? '' : path.slice(0, slash)
   const fileName = slash === -1 ? path : path.slice(slash + 1)
@@ -119,9 +125,9 @@ function parseFilePath(
   if (segments.length >= 4) {
     const segment = segments[segments.length - 2].toLowerCase()
     const type2 = TYPE_BY_MARKER[segments[segments.length - 3].toLowerCase()]
-    if (CLASS_INCLUDE_SEGMENTS.has(segment) && type2 !== undefined && extension === 'abap') {
+    if (segment !== 'main' && Object.hasOwn(SOURCE_FIELD_BY_PART, segment) && type2 !== undefined && extension === 'abap') {
       const name = segments.slice(0, segments.length - 3).join('_').toUpperCase()
-      return { folder, name, type: type2, segment, extension }
+      return { folder, name, type: type2, segment: segment as AbapGitSourcePart, extension }
     }
   }
   const type = TYPE_BY_MARKER[typeMarker]
@@ -148,6 +154,8 @@ export function parseAbapGitOfflineEntries(entries: readonly ZipTextEntry[]): Ab
     testclassesSource?: string
     localsDefSource?: string
     localsImpSource?: string
+    macrosSource?: string
+    sourcePaths: Partial<Record<AbapGitSourcePart, string>>
     metadataXml?: string
   }>()
   const unrecognized: UnrecognizedFile[] = []
@@ -167,7 +175,8 @@ export function parseAbapGitOfflineEntries(entries: readonly ZipTextEntry[]): Ab
     const bucket = existing ?? {
       type: parsed.type,
       folder: parsed.folder,
-      name: parsed.name
+      name: parsed.name,
+      sourcePaths: {}
     }
     if (existing === undefined) grouped.set(key, bucket)
     if (parsed.extension === 'xml') {
@@ -176,10 +185,12 @@ export function parseAbapGitOfflineEntries(entries: readonly ZipTextEntry[]): Ab
       continue
     }
     // 源码按段归位
-    if (parsed.segment === 'testclasses') bucket.testclassesSource = entry.text
-    else if (parsed.segment === 'locals_def') bucket.localsDefSource = entry.text
-    else if (parsed.segment === 'locals_imp') bucket.localsImpSource = entry.text
-    else bucket.mainSource = entry.text
+    const part = parsed.segment ?? 'main'
+    if (bucket.sourcePaths[part] !== undefined) {
+      throw new Error(`Duplicate source part ${part} for ${parsed.type} ${parsed.name}.`)
+    }
+    bucket.sourcePaths[part] = entry.path
+    bucket[SOURCE_FIELD_BY_PART[part]] = entry.text
   }
 
   const objects: AbapGitObject[] = []
@@ -196,10 +207,12 @@ export function parseAbapGitOfflineEntries(entries: readonly ZipTextEntry[]): Ab
       name: bucket.name,
       type: bucket.type,
       folder: bucket.folder,
+      sourcePaths: bucket.sourcePaths,
       ...(bucket.mainSource !== undefined ? { mainSource: bucket.mainSource } : {}),
       ...(bucket.testclassesSource !== undefined ? { testclassesSource: bucket.testclassesSource } : {}),
       ...(bucket.localsDefSource !== undefined ? { localsDefSource: bucket.localsDefSource } : {}),
       ...(bucket.localsImpSource !== undefined ? { localsImpSource: bucket.localsImpSource } : {}),
+      ...(bucket.macrosSource !== undefined ? { macrosSource: bucket.macrosSource } : {}),
       ...(bucket.metadataXml !== undefined ? { metadataXml: bucket.metadataXml } : {}),
       description: extractDescription(bucket.metadataXml, bucket.name)
     })

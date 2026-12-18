@@ -59,7 +59,7 @@ export class SafeActivationHandlers {
     return [
       activationTool(
         'previewObjectActivation',
-        'Resolve exact named repository objects and their evidenced inactive references, or list eligible inactive objects. Freeze one bounded plan without activating anything.',
+        'Resolve exact named repository objects and their evidenced inactive references, or list eligible inactive objects. Report missing parent references and freeze one bounded plan without activating anything.',
         previewSchema(),
         true,
         false
@@ -125,7 +125,7 @@ function previewSchema(): ToolDefinition['inputSchema'] {
     properties: {
       objectNames: {
         type: 'array',
-        description: 'Exact repository names. Includes are selected only through SAP-provided parent relations. Targeted apply rechecks ownership and scope before activation.',
+        description: 'Exact repository names. Include parents must come from SAP inactive references or verified inactive class metadata. Targeted apply rechecks ownership and scope before activation.',
         minItems: 1,
         maxItems: 50,
         items: { type: 'string', minLength: 1, maxLength: 128 }

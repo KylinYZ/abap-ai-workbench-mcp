@@ -90,6 +90,7 @@ export class ChangePlanStore {
       stages: [...plan.stages],
       primaryError: plan.primaryError,
       executionPhase: plan.executionPhase,
+      ...(plan.writeEvidence ? { writeEvidence: { ...plan.writeEvidence } } : {}),
       execution: executionView(plan),
       rollbackAttempted: plan.rollbackAttempted,
       rollbackSucceeded: plan.rollbackSucceeded,

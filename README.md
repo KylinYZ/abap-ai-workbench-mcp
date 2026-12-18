@@ -8,7 +8,7 @@ An ABAP workbench for SAP developers, consultants, and operations teams. Use MCP
 
 1. Use Node.js 22.14+ and an SAP account with ADT access.
 2. Copy `sap-mcp.toml.example` to a private TOML file and fill in the SAP URL, three-digit client, username, password or credential command, and actual system role.
-3. For npx, run `npx -y abap-ai-workbench-mcp@0.15.0 --config <absolute-toml-path>`. Other installations can keep their existing launcher. Keep your 0.14.0 TOML or migrate older settings to TOML, then fully restart the client. [Codex and ZCode examples](docs/使用指南.md#客户端配置)
+3. For npx, run `npx -y abap-ai-workbench-mcp@0.16.0 --config <absolute-toml-path>`. Other installations can keep their existing launcher. Keep your existing TOML or migrate older environment settings to TOML, then fully restart the client. [Codex and ZCode examples](docs/使用指南.md#客户端配置)
 4. Restart the client, run `sapDoctor` to check ADT connectivity, then try `sap` with `action=help` or `action=search`.
 
 The default tool profile is `focused`. Use `business` for dictionary and data work or `operations` for runtime diagnostics. The system role governs execution permissions. QAS and PRD allow local and read-only operations. [Profiles and roles](docs/使用指南.md#工具集与系统角色)

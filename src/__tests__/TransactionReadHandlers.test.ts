@@ -11,7 +11,8 @@ import { ErrorCode, McpError } from '../lib/McpErrorCompat.js';
 function clientMock(): TransactionReadClient {
   return {
     getTransaction: jest.fn(async () => ({
-      transaction: 'SE38', description: 'ABAP Editor', program: 'SAPMS38M', language: 'EN'
+      transaction: 'SE38', description: 'ABAP Editor', program: 'SAPMS38M', language: 'EN',
+      kind: 'DIALOG' as const, screen: '0100', evidence: ['TSTC' as const]
     }))
   };
 }
@@ -43,6 +44,8 @@ describe('TransactionReadHandlers dispatch and validation', () => {
     const result = await handlers.handle('getTransaction', { transaction: ' se38 ', language: 'de' });
     expect(client.getTransaction).toHaveBeenCalledWith({ transaction: 'se38', language: 'de' });
     expect(result.structuredContent.status).toBe('success');
+    expect(result.structuredContent.result).toMatchObject({ kind: 'DIALOG', screen: '0100', evidence: ['TSTC'] });
+    expect(JSON.parse(result.content[0].text)).toEqual(result.structuredContent);
   });
 
   it('rejects missing/over-long transaction and malformed language', async () => {

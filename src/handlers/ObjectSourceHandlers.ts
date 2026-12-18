@@ -1,5 +1,6 @@
 import { McpError, ErrorCode } from "../lib/McpErrorCompat.js";
 import { BaseHandler } from './BaseHandler';
+import { sapFailure } from '../lib/sapFailure.js';
 import type { ToolDefinition } from '../types/tools';
 import { session_types, type ADTClient } from "../adt/index.js";
 import { sourceCache } from '../lib/sourceCache';
@@ -115,6 +116,7 @@ export class ObjectSourceHandlers extends BaseHandler {
       };
     } catch (error: any) {
       this.trackRequest(startTime, false);
+      if (sapFailure(error)) throw error;
       throw new McpError(
         ErrorCode.InternalError,
         `Failed to get object source: ${error.message || 'Unknown error'}`
@@ -158,6 +160,7 @@ export class ObjectSourceHandlers extends BaseHandler {
     } catch (error: any) {
       sourceCache.delete(args.objectSourceUrl);
       this.trackRequest(startTime, false);
+      if (sapFailure(error)) throw error;
       throw new McpError(
         ErrorCode.InternalError,
         `Failed to set object source: ${error.message || 'Unknown error'}`

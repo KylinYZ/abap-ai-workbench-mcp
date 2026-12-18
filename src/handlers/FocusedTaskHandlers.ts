@@ -6,7 +6,7 @@ import { SafeAbapError } from '../safe/errors.js';
 type ToolCall = (toolName: string, argumentsValue: Record<string, unknown>) => Promise<unknown>;
 type Healthcheck = () => unknown;
 
-const ACTIONS = ['help', 'system', 'read', 'search', 'table', 'dump', 'diagnose', 'edit', 'create', 'check', 'test', 'debug', 'quality', 'transport', 'develop'] as const;
+const ACTIONS = ['help', 'system', 'read', 'search', 'table', 'dump', 'diagnose', 'edit', 'create', 'check', 'test', 'debug', 'quality', 'transport', 'transaction', 'import_status', 'trace', 'develop'] as const;
 type FocusedAction = typeof ACTIONS[number];
 
 export class FocusedTaskHandlers {
@@ -69,7 +69,9 @@ export class FocusedTaskHandlers {
     const params = isRecord(argumentsValue.params) ? argumentsValue.params : {};
     const delegatedTool = resolveFocusedSapDelegate(action, params);
     if (!delegatedTool) throw new McpError(400, `sap action '${action}' is not available.`);
-    const result = unwrapResult(await this.callTool(delegatedTool, focusedSapArguments(delegatedTool, params)));
+    const delegated = await this.callTool(delegatedTool, focusedSapArguments(delegatedTool, params));
+    if (isRecord(delegated) && delegated.isError === true) return delegated;
+    const result = unwrapResult(delegated);
     return render({
       action,
       delegatedTool,
@@ -81,7 +83,10 @@ export class FocusedTaskHandlers {
   private help(): Array<{ action: FocusedAction; purpose: string; params: Record<string, unknown> }> {
     return [
       { action: 'system', purpose: 'Check SAP ADT capability and target identity', params: {} },
-      { action: 'read', purpose: 'Read one complete ABAP object', params: { objectType: 'CLASS', objectName: 'ZCL_EXAMPLE' } },
+      { action: 'read', purpose: 'Read ABAP source. Use summary=true for metadata or ifSourceHash with a previous full hash to omit unchanged source.', params: { objectType: 'CLASS', objectName: 'ZCL_EXAMPLE' } },
+      { action: 'transaction', purpose: 'Identify what a transaction starts', params: { transaction: 'SE38', language: 'EN' } },
+      { action: 'import_status', purpose: 'Read TPALOG steps on the selected system. Optional since is UTC. Export steps alone cannot confirm import.', params: { transportRequests: ['DEVK900001'] } },
+      { action: 'trace', purpose: 'Read a SAT trace. Choose view list, hitlist, dbAccesses or statements. Supply id for details.', params: { view: 'list', top: 20 } },
       { action: 'search', purpose: 'Search ABAP objects', params: { query: 'ZCL_*' } },
       { action: 'table', purpose: 'Describe a classic Dictionary table', params: { tableName: 'T000' } },
       { action: 'dump', purpose: 'Read bounded ST22 summaries', params: { from: '2026-01-01T00:00:00+08:00', to: '2026-01-01T01:00:00+08:00' } },
@@ -143,6 +148,17 @@ export function resolveFocusedSapDelegate(action: string, params: unknown): stri
     case 'debug': return 'debuggerStackTrace';
     case 'quality': return 'previewQualityCheck';
     case 'transport': return 'transportInfo';
+    case 'transaction': return 'getTransaction';
+    case 'import_status': return 'getTransportImportStatus';
+    case 'trace':
+      switch (isRecord(params) ? params.view : undefined) {
+        case undefined:
+        case 'list': return 'tracesList';
+        case 'hitlist': return 'tracesHitList';
+        case 'dbAccesses': return 'tracesDbAccess';
+        case 'statements': return 'tracesStatements';
+        default: return undefined;
+      }
     case 'diagnose':
       if (isRecord(params)) {
         if (typeof params.from === 'string' || typeof params.to === 'string') return 'readRuntimeDumps';
@@ -157,6 +173,13 @@ export function resolveFocusedSapDelegate(action: string, params: unknown): stri
 function focusedSapArguments(tool: string, params: Record<string, unknown>): Record<string, unknown> {
   switch (tool) {
     case 'inspectSapSystem': return {};
+    case 'tracesList':
+    case 'tracesHitList':
+    case 'tracesDbAccess':
+    case 'tracesStatements': {
+      const { view, ...traceParams } = params;
+      return traceParams;
+    }
     case 'previewRepositoryObjectCreation': return repositoryCreationParams(params);
     case 'transportInfo': {
       const { objectUrl, ...transportParams } = params;

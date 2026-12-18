@@ -13,6 +13,7 @@ export {
 export { AxiosHttpClient } from "./AxiosHttpClient"
 export * from "./AdtClient"
 export * from "./AdtException"
+export * from './TransportImportStatusApi.js';
 export { textElementsReadErrorDetail } from "./api/textelements"
 export { TABLE_V2_MEDIA_TYPE } from "./api/tableCreation"
 export { selectControlledStructureContentType, STRUCTURE_COLLECTION_PATH } from "./api/structureCreation"

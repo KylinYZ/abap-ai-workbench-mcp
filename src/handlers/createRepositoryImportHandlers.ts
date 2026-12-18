@@ -59,6 +59,8 @@ export function createRepositoryImportHandlers({
         createCount: plan.objects.filter(item => item.action === 'create').length,
         updateCount: plan.objects.filter(item => item.action === 'update').length,
         skipCount: plan.skips.length,
+        plannedFileCount: plan.files.filter(file => file.status === 'PLANNED').length,
+        restrictedFileCount: plan.files.filter(file => file.status === 'RESTRICTED').length,
         systemHost: plan.systemHost,
         client: plan.client
       };

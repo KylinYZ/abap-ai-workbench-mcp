@@ -38,18 +38,34 @@ describe('tool catalog integrity and raw advanced role policy', () => {
   beforeEach(() => sourceCache.clear());
   afterEach(() => sourceCache.clear());
 
+  it.each([
+    [403, 'AccessDenied', 'AUTHORIZATION_DENIED'],
+    [404, 'ExceptionObjectNotFound', 'OBJECT_NOT_FOUND'],
+    [404, 'ExceptionUriNotMapped', 'RESOURCE_UNAVAILABLE'],
+    [404, '', 'NOT_FOUND_UNRESOLVED'],
+    [406, '', 'MEDIA_TYPE_UNSUPPORTED'],
+    [423, 'ExceptionResourceInvalidLockHandle', 'LOCK_INVALID']
+  ] as const)('reports a sanitized SAP failure for %i %s', (status, type, reason) => {
+    const server = configureServer('DEV', 'focused');
+    const failure = AdtErrorException.create(status, {}, type, 'sensitive-response');
+    const response = server['handleError'](failure);
+    expect(response.isError).toBe(true);
+    expect(JSON.parse(response.content[0].text)).toMatchObject({ httpStatus: status, reason, nextAction: expect.any(String) });
+    expect(JSON.stringify(response)).not.toContain('sensitive-response');
+  });
+
   afterAll(() => {
     process.env = originalEnvironment;
   });
 
   it.each([
     ['safe', 7],
-    ['development', 209],
-    ['diagnostic-readonly', 150],
-    ['legacy-full', 221],
-    ['development-workbench', 186],
-    ['business-readonly', 18],
-    ['operations-readonly', 52]
+    ['development', 210],
+    ['diagnostic-readonly', 151],
+    ['legacy-full', 222],
+    ['development-workbench', 187],
+    ['business-readonly', 19],
+    ['operations-readonly', 54]
   ])('locks the DEV %s catalog at %i unique tools', (profile, expected) => {
     const server = configureServer('DEV', profile);
     const catalog = (server as any).toolCatalog as Array<{ name: string }>;
@@ -72,7 +88,7 @@ describe('tool catalog integrity and raw advanced role policy', () => {
     for (const name of ['previewAbapObjectCreation', 'applyAbapObjectCreation', 'getAbapObjectCreationStatus']) {
       expect(compact.map(tool => tool.name)).not.toContain(name);
     }
-    expect(workbench.getConfiguredToolCatalog(757)).toHaveLength(186);
+    expect(workbench.getConfiguredToolCatalog(757)).toHaveLength(187);
     expect(workbench.getConfiguredToolCatalog(757).map(tool => tool.name)).toContain('previewRepositoryObjectCreation');
   });
 
@@ -82,7 +98,7 @@ describe('tool catalog integrity and raw advanced role policy', () => {
       'safeQualityHandlers', 'gitBridgeHandlers', 'reportHandlers', 'ui5WriteHandlers',
       'repositoryObjectImportHandlers', 'ddicHandlers', 'rfcProbeHandlers'];
     try {
-      expect(server.getConfiguredToolCatalog(757)).toHaveLength(186);
+      expect(server.getConfiguredToolCatalog(757)).toHaveLength(187);
       await expect(server['dispatchTool']('healthcheck', {})).resolves.toMatchObject({ status: 'healthy' });
       for (const property of domains) {
         expect(Object.getOwnPropertyDescriptor(server, property)?.get).toBeTypeOf('function');
@@ -700,7 +716,7 @@ describe('tool catalog integrity and raw advanced role policy', () => {
     try {
       await expect(server.resolveBasisRelease()).resolves.toBeUndefined();
       clock.mockReturnValue(start + 299_999);
-      expect(server.getConfiguredToolCatalog()).toHaveLength(209);
+      expect(server.getConfiguredToolCatalog()).toHaveLength(210);
       await expect(server.resolveBasisRelease()).resolves.toBeUndefined();
       expect(probe).toHaveBeenCalledTimes(1);
       expect(write).not.toHaveBeenCalled();
@@ -764,7 +780,7 @@ describe('tool catalog integrity and raw advanced role policy', () => {
       jest.spyOn(server.basisReleaseCache, 'write').mockReturnValue({ value: 751, expiresAt: Date.now() + 60_000 });
       await expect(server.dispatchTool('healthcheck', {})).resolves.toMatchObject({ sapRelease: { source: 'unresolved' } });
       expect(probe).not.toHaveBeenCalled();
-      expect(server.getConfiguredToolCatalog()).toHaveLength(209);
+      expect(server.getConfiguredToolCatalog()).toHaveLength(210);
       const calls = Promise.all([server.resolveBasisRelease(), server.resolveBasisRelease()]);
       expect(probe).toHaveBeenCalledTimes(1);
       finishProbe(751);

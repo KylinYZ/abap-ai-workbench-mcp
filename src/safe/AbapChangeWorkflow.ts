@@ -1,5 +1,5 @@
 import { performance } from 'perf_hooks';
-import type { InactiveObjectRecord, SyntaxCheckResult } from '../adt/index.js';
+import { cacheableReadRequest, isRequestCancelled, type InactiveObjectRecord, type SyntaxCheckResult } from '../adt/index.js';
 import { sourceCache } from '../lib/sourceCache.js';
 import { readPair } from '../lib/readOperations.js';
 import { summarizeActivation } from './ActivationDiagnostics.js';
@@ -28,8 +28,11 @@ import type {
   ConfirmationMode,
   ResolvedAbapObject,
   SafeAdtClient,
+  SourceWriteEvidence,
   SupportedObjectType
 } from './types.js';
+
+const WRITE_READBACK_TIMEOUT_MS = 5_000;
 
 export interface AuditSink {
   append(event: AuditEvent): Promise<void>;
@@ -39,6 +42,8 @@ export interface InspectSourcePage {
   startLine?: number;
   maxLines?: number;
   classInclude?: string;
+  summary?: boolean;
+  ifSourceHash?: string;
 }
 
 export interface PreviewChangeInput {
@@ -83,12 +88,22 @@ export class AbapChangeWorkflow {
     this.policy.assertReadAllowed(objectName);
     const startLine = inspectPageValue(page.startLine, 'startLine', 10_000_000) ?? 1;
     const maxLines = inspectPageValue(page.maxLines, 'maxLines', 1_000);
-    const object = await this.readResolver.resolve(objectType, objectName, page.classInclude);
     const hasPaging = page.startLine !== undefined || page.maxLines !== undefined;
-    let fullSource = hasPaging ? sourceCache.get(object.sourceUrl) : undefined;
+    if (page.summary !== undefined && typeof page.summary !== 'boolean') {
+      throw new SafeAbapError('VALIDATION_FAILED', 'inspect', 'summary must be a boolean.');
+    }
+    if (page.summary && hasPaging) {
+      throw new SafeAbapError('VALIDATION_FAILED', 'inspect', 'summary=true cannot be combined with startLine or maxLines.');
+    }
+    const expectedHash = inspectSourceHash(page.ifSourceHash);
+    const requireFreshSource = page.summary === true || expectedHash !== undefined;
+    const object = await this.readResolver.resolve(objectType, objectName, page.classInclude);
+    let fullSource = hasPaging && !requireFreshSource ? sourceCache.get(object.sourceUrl) : undefined;
     if (fullSource === undefined) {
       const cacheGeneration = sourceCache.generation;
-      fullSource = await this.readClient.getObjectSource(object.sourceUrl);
+      fullSource = requireFreshSource
+        ? await cacheableReadRequest.run(false, () => this.readClient.getObjectSource(object.sourceUrl))
+        : await this.readClient.getObjectSource(object.sourceUrl);
       sourceCache.set(object.sourceUrl, fullSource, cacheGeneration);
     }
     const lines = splitSourceLines(fullSource);
@@ -101,14 +116,20 @@ export class AbapChangeWorkflow {
       );
     }
 
+    const hash = sourceHash(fullSource);
+    const unchanged = expectedHash === hash;
+    const result = {
+      status: 'success',
+      object,
+      sourceHash: hash,
+      totalLines,
+      ...(expectedHash !== undefined ? { unchanged } : {})
+    };
+    if (page.summary || unchanged) {
+      return { ...result, ...(page.summary ? { summary: true } : {}), sizeBytes: Buffer.byteLength(fullSource, 'utf8') };
+    }
     if (!hasPaging) {
-      return {
-        status: 'success',
-        object,
-        source: fullSource,
-        sourceHash: sourceHash(fullSource),
-        totalLines
-      };
+      return { ...result, source: fullSource };
     }
 
     const startIndex = startLine - 1;
@@ -117,12 +138,9 @@ export class AbapChangeWorkflow {
       : Math.min(totalLines, startIndex + maxLines);
     const selectedLines = lines.slice(startIndex, endIndex);
     return {
-      status: 'success',
-      object,
+      ...result,
       // Preserve original line terminators so consecutive pages reconstruct exact source bytes.
       source: selectedLines.join(''),
-      sourceHash: sourceHash(fullSource),
-      totalLines,
       startLine,
       returnedLines: selectedLines.length,
       hasMore: endIndex < totalLines
@@ -252,6 +270,7 @@ export class AbapChangeWorkflow {
       await this.recordStage(plan, 'LOCKED_SOURCE_REVALIDATED', true);
 
       try {
+        // The legacy phase name records the write invocation, before HTTP dispatch is known.
         plan.executionPhase = 'WRITE_REQUEST_SENT';
         try {
           await this.client.setObjectSource(
@@ -260,14 +279,18 @@ export class AbapChangeWorkflow {
             lockHandle,
             plan.transportRequest
           );
-          sourceWritten = true;
-          plan.executionPhase = undefined;
         } finally {
           sourceCache.delete(plan.object.sourceUrl);
-          if (!sourceWritten) plan.executionPhase = 'OUTCOME_UNKNOWN';
         }
+        sourceWritten = true;
+        plan.executionPhase = undefined;
       } catch (error) {
-        throw new SafeAbapError('UNKNOWN_OUTCOME', 'write', 'The source write was sent but its acknowledgement failed. Inspect active and inactive SAP source and transport before further writes.');
+        plan.executionPhase = 'OUTCOME_UNKNOWN';
+        const evidence = await this.readAmbiguousWriteOutcome(plan, isRequestCancelled(error));
+        plan.writeEvidence = evidence;
+        await this.recordStage(plan, 'WRITE_WORKING_AREA_READBACK', evidence.observedSourceHash !== undefined,
+          evidence.sourceMatch, false);
+        throw new SafeAbapError('UNKNOWN_OUTCOME', 'write', 'The source write was not acknowledged. Inspect active and inactive SAP source and transport before further writes.');
       }
       await this.recordStage(plan, 'SOURCE_WRITTEN', true);
 
@@ -462,6 +485,45 @@ export class AbapChangeWorkflow {
     return pageSourceDiff(plan.diff, page);
   }
 
+  private async readAmbiguousWriteOutcome(plan: ChangePlan, writeCancelled: boolean): Promise<SourceWriteEvidence> {
+    const evidence = {
+      requestDispatched: 'unknown',
+      writeAcknowledged: false,
+      readbackAttempted: !writeCancelled,
+      readbackVersion: 'workingArea',
+      activationVerified: false,
+      transportVerified: false
+    } as const;
+    if (writeCancelled) return { ...evidence, sourceMatch: 'READBACK_CANCELLED' };
+    const controller = new AbortController();
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timeout = setTimeout(() => {
+        controller.abort();
+        reject(controller.signal.reason);
+      }, WRITE_READBACK_TIMEOUT_MS);
+    });
+    try {
+      // Use the original stateful writer while it still holds the MODIFY lock.
+      const observed = await Promise.race([
+        this.client.getObjectSource(plan.object.sourceUrl, {
+          version: 'workingArea', signal: controller.signal, existingStatefulSession: true
+        }),
+        deadline
+      ]);
+      const observedSourceHash = sourceHash(observed);
+      const sourceMatch = observedSourceHash === plan.targetHash ? 'TARGET_MATCH'
+        : observedSourceHash === plan.originalHash ? 'ORIGINAL_MATCH' : 'OTHER_SOURCE';
+      return { ...evidence, sourceMatch, observedSourceHash };
+    } catch (error) {
+      const sourceMatch = controller.signal.aborted ? 'READBACK_TIMEOUT'
+        : isRequestCancelled(error) ? 'READBACK_CANCELLED' : 'READBACK_FAILED';
+      return { ...evidence, sourceMatch };
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
   private async validateTransport(object: ResolvedAbapObject, transportRequest: string): Promise<ExistingTransportEvidence> {
     return validateExistingTransport(this.readClient, {
       objectName: object.objectName,
@@ -590,6 +652,11 @@ export class AbapChangeWorkflow {
       transportRequest: plan.transportRequest,
       originalHash: plan.originalHash,
       targetHash: plan.targetHash,
+      ...(plan.writeEvidence ? {
+        resultSummary: `workingArea: ${plan.writeEvidence.sourceMatch} (write dispatch unknown)`,
+        verificationHash: plan.writeEvidence.observedSourceHash,
+        unknownOutcome: true
+      } : {}),
       verifiedSourceHash: plan.verifiedSourceHash,
       sourceMatchType: plan.sourceMatchType,
       rollbackVerifiedSourceHash: plan.rollbackVerifiedSourceHash,
@@ -654,4 +721,12 @@ function inspectPageValue(value: number | undefined, field: string, maximum: num
     );
   }
   return value;
+}
+
+function inspectSourceHash(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || value.length !== 64 || !/^[a-f0-9]{64}$/i.test(value)) {
+    throw new SafeAbapError('VALIDATION_FAILED', 'inspect', 'ifSourceHash must be a 64-character hexadecimal SHA-256 hash.');
+  }
+  return value.toLowerCase();
 }

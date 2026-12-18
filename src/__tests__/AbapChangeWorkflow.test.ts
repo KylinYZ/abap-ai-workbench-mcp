@@ -1,4 +1,8 @@
-import type { SyntaxCheckResult } from '../adt/index.js';
+import { vi } from 'vitest';
+import { AdtHTTP, cacheableReadRequest, HttpClientException, REQUEST_CANCELLED_CODE, session_types,
+  type HttpClientOptions, type SyntaxCheckResult } from '../adt/index.js';
+import type { HttpClientResponse } from '../adt/AdtHTTP.js';
+import { getObjectSource } from '../adt/api/objectcontents.js';
 import { AbapChangeWorkflow, type AuditSink } from '../safe/AbapChangeWorkflow';
 import { ChangePlanStore } from '../safe/ChangePlanStore';
 import { SafetyPolicy } from '../safe/SafetyPolicy';
@@ -93,12 +97,12 @@ function harness(options: {
       } as never;
     })
   };
-  const resolver = { resolve: jest.fn().mockResolvedValue(object) } as never;
+  const resolver = { resolve: jest.fn().mockResolvedValue(object) };
   const auditEvents: unknown[] = [];
   const audit: AuditSink = { append: jest.fn(async event => { auditEvents.push(event); }) };
   const plans = new ChangePlanStore(900_000, options.now ?? (() => 1_000), () => 'plan-1');
-  const workflow = new AbapChangeWorkflow(client, resolver, policy(), plans, audit, undefined, undefined, options.releaseResolver);
-  return { workflow, client, plans, calls, auditEvents, getSource: () => source, setSource: (value: string) => { source = value; } };
+  const workflow = new AbapChangeWorkflow(client, resolver as never, policy(), plans, audit, undefined, undefined, options.releaseResolver);
+  return { workflow, client, resolver, plans, calls, auditEvents, getSource: () => source, setSource: (value: string) => { source = value; } };
 }
 
 describe('AbapChangeWorkflow', () => {
@@ -359,6 +363,61 @@ describe('AbapChangeWorkflow', () => {
     expect(test.client.getObjectSource).toHaveBeenCalledTimes(1);
   });
 
+  it('returns a fresh summary with a UTF-8 byte count and no body', async () => {
+    const source = '* 中文\r\n* 🐱';
+    const test = harness({ initialSource: source });
+    sourceCache.set(object.sourceUrl, '* stale');
+    jest.mocked(test.client.getObjectSource).mockImplementationOnce(async () => {
+      expect(cacheableReadRequest.getStore()).toBe(false);
+      return source;
+    });
+    const result = await cacheableReadRequest.run(true, () => test.workflow.inspect('PROGRAM', 'ZTEST', {
+      summary: true, ifSourceHash: sourceHash(source).toUpperCase()
+    }));
+    expect(result).toEqual({
+      status: 'success', object, summary: true, sourceHash: sourceHash(source), unchanged: true, totalLines: 2, sizeBytes: 16
+    });
+  });
+
+  it('reads a fresh class include page when changed and suppresses its source when unchanged', async () => {
+    const oldSource = '* old\r\n* cached';
+    const source = '* new\r\n* current';
+    const test = harness({ initialSource: source });
+    const include = { ...object, objectType: 'CLASS' as const, objectName: 'ZCL_TEST',
+      classInclude: 'macros' as const, sourceUrl: '/sap/bc/adt/oo/classes/zcl_test/includes/macros' };
+    test.resolver.resolve.mockResolvedValue(include);
+    sourceCache.set(include.sourceUrl, oldSource);
+    const result = await test.workflow.inspect('CLASS', 'ZCL_TEST', {
+      classInclude: 'macros', startLine: 2, maxLines: 1, ifSourceHash: sourceHash(oldSource)
+    });
+    expect(result).toMatchObject({ object: include, source: '* current', sourceHash: sourceHash(source), unchanged: false,
+      totalLines: 2, startLine: 2, returnedLines: 1, hasMore: false });
+    expect(sourceCache.get(include.sourceUrl)).toBe(source);
+    expect(test.resolver.resolve).toHaveBeenCalledWith('CLASS', 'ZCL_TEST', 'macros');
+    const unchanged = await test.workflow.inspect('CLASS', 'ZCL_TEST', {
+      classInclude: 'macros', maxLines: 1, ifSourceHash: sourceHash(source)
+    });
+    expect(unchanged).toEqual({ status: 'success', object: include, sourceHash: sourceHash(source), unchanged: true,
+      totalLines: 2, sizeBytes: Buffer.byteLength(source) });
+    expect(test.client.getObjectSource).toHaveBeenNthCalledWith(1, include.sourceUrl);
+    expect(test.client.getObjectSource).toHaveBeenNthCalledWith(2, include.sourceUrl);
+    jest.mocked(test.client.getObjectSource).mockRejectedValueOnce(new Error('SAP source read failed'));
+    await expect(test.workflow.inspect('CLASS', 'ZCL_TEST', { classInclude: 'macros', ifSourceHash: sourceHash(source) }))
+      .rejects.toThrow('SAP source read failed');
+  });
+
+  it.each([
+    [{ summary: 'true' }, 'summary must be a boolean'],
+    [{ summary: true, startLine: 1 }, 'summary=true cannot be combined'],
+    [{ ifSourceHash: 'bad' }, 'ifSourceHash must be'],
+    [{ ifSourceHash: 'a'.repeat(64) + '\n' }, 'ifSourceHash must be']
+  ] as const)('validates source inspection options before resolving the object (%p)', async (page, message) => {
+    const test = harness();
+    await expect(test.workflow.inspect('PROGRAM', 'ZTEST', page as never)).rejects.toThrow(message);
+    expect(test.resolver.resolve).not.toHaveBeenCalled();
+    expect(test.client.getObjectSource).not.toHaveBeenCalled();
+  });
+
   it('prevents an overlapping inspect from recaching old source after apply', async () => {
     const test = harness();
     const originalSource = test.getSource();
@@ -559,6 +618,119 @@ describe('AbapChangeWorkflow', () => {
     expect(test.client.unLock).toHaveBeenCalledTimes(1);
     expect(test.plans.get('plan-1').originalSource).toBe('REPORT ztest.');
     await expect(test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'auto-config' })).rejects.toThrow('already outcome_unknown');
+  });
+
+  it.each([
+    ['* new', 'TARGET_MATCH'],
+    ['REPORT ztest.', 'ORIGINAL_MATCH'],
+    ['* third-party change', 'OTHER_SOURCE'],
+    [undefined, 'READBACK_FAILED']
+  ] as const)('records one same-session working area readback as %p (%s)', async (observed, sourceMatch) => {
+    const test = harness();
+    const readClient = { ...test.client, getObjectSource: jest.fn(async () => test.getSource()) };
+    const workflow = new AbapChangeWorkflow(test.client, test.resolver as never, policy(), test.plans,
+      { append: async event => { test.auditEvents.push(event); } }, readClient);
+    await workflow.preview({ objectType: 'PROGRAM', objectName: 'ZTEST', newSource: '* new', transportRequest: 'DEVK900001' });
+    jest.mocked(test.client.setObjectSource).mockRejectedValueOnce(new Error('PUT response lost'));
+    jest.mocked(test.client.getObjectSource).mockImplementation(async (_url, options) => {
+      if (options?.version !== 'workingArea') return test.getSource();
+      expect(test.client.unLock).not.toHaveBeenCalled();
+      if (observed === undefined) throw new Error('private backend details');
+      return observed;
+    });
+    const evidence = {
+      requestDispatched: 'unknown', writeAcknowledged: false, readbackAttempted: true, readbackVersion: 'workingArea',
+      sourceMatch, activationVerified: false, transportVerified: false,
+      ...(observed !== undefined ? { observedSourceHash: sourceHash(observed) } : {})
+    };
+    await expect(workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'auto-config' }))
+      .rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME', details: { plan: { status: 'OUTCOME_UNKNOWN', writeEvidence: evidence } } });
+    const status = await new SafeAbapHandlers(workflow).handle('getAbapChangeStatus', { changePlanId: 'plan-1' });
+    expect(status).toMatchObject({ plan: { status: 'OUTCOME_UNKNOWN', unlockSucceeded: true, writeEvidence: evidence } });
+    expect(JSON.stringify(status)).not.toContain('private backend details');
+    expect(test.auditEvents).toContainEqual(expect.objectContaining({ eventType: 'WRITE_WORKING_AREA_READBACK',
+      unknownOutcome: true, resultSummary: expect.stringContaining(sourceMatch) }));
+    expect(readClient.getObjectSource.mock.calls).toHaveLength(2);
+    expect(test.client.getObjectSource).toHaveBeenCalledTimes(2);
+    expect(test.client.getObjectSource).toHaveBeenNthCalledWith(2, object.sourceUrl, {
+      version: 'workingArea', signal: expect.any(AbortSignal), existingStatefulSession: true
+    });
+    expect(test.client.setObjectSource).toHaveBeenCalledTimes(1);
+    expect(test.client.syntaxCheck).toHaveBeenCalledTimes(1);
+    expect(test.client.activate).not.toHaveBeenCalled();
+  });
+
+  it('aborts a stalled working area read at the deadline and releases the lock', async () => {
+    const test = harness();
+    await test.workflow.preview({ objectType: 'PROGRAM', objectName: 'ZTEST', newSource: '* new', transportRequest: 'DEVK900001' });
+    vi.useFakeTimers();
+    try {
+      let readbackSignal: AbortSignal | undefined;
+      jest.mocked(test.client.setObjectSource).mockRejectedValueOnce(new Error('PUT response lost'));
+      jest.mocked(test.client.getObjectSource).mockImplementation(async (_url, options) => {
+        if (options?.version !== 'workingArea') return test.getSource();
+        readbackSignal = options.signal;
+        return new Promise<string>(() => undefined);
+      });
+      const apply = test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'auto-config' });
+      const outcome = expect(apply).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME', details: {
+        plan: { status: 'OUTCOME_UNKNOWN', unlockSucceeded: true, writeEvidence: { sourceMatch: 'READBACK_TIMEOUT' } }
+      } });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await outcome;
+      expect(readbackSignal?.aborted).toBe(true);
+      expect(test.client.unLock).toHaveBeenCalledTimes(1);
+      expect(test.client.setObjectSource).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves the unknown outcome and skips the readback when the source PUT was cancelled', async () => {
+    const test = harness();
+    await test.workflow.preview({ objectType: 'PROGRAM', objectName: 'ZTEST', newSource: '* new', transportRequest: 'DEVK900001' });
+    jest.mocked(test.client.setObjectSource).mockRejectedValueOnce(new HttpClientException(
+      'request cancelled', REQUEST_CANCELLED_CODE, undefined, undefined, { url: object.sourceUrl }
+    ));
+    await expect(test.workflow.apply({ changePlanId: 'plan-1', confirmedByUser: true, confirmationMode: 'auto-config' }))
+      .rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME', details: { plan: { status: 'OUTCOME_UNKNOWN',
+        writeEvidence: { requestDispatched: 'unknown', readbackAttempted: false, sourceMatch: 'READBACK_CANCELLED' }
+      } } });
+    expect(jest.mocked(test.client.getObjectSource).mock.calls.every(([, options]) => options?.version !== 'workingArea')).toBe(true);
+    expect(test.client.setObjectSource).toHaveBeenCalledTimes(1);
+    expect(test.client.unLock).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends the working area GET and signal only through an existing stateful ADT session', async () => {
+    const request = jest.fn(async (_options: HttpClientOptions): Promise<HttpClientResponse> => ({
+      status: 200, statusText: 'OK', body: '* source',
+      headers: { 'x-csrf-token': 'fixture', 'set-cookie': ['fixture-session=1'] }
+    }));
+    const http = new AdtHTTP({ request }, 'developer', 'fixture', '100', 'EN');
+    const controller = new AbortController();
+    const options = { version: 'workingArea' as const, signal: controller.signal, existingStatefulSession: true };
+    http.stateful = session_types.stateful;
+    try {
+      await expect(getObjectSource(http, object.sourceUrl, options)).rejects.toThrow('stateful SAP session is unavailable');
+      expect(request).not.toHaveBeenCalled();
+      await http.login();
+      request.mockClear();
+
+      await expect(getObjectSource(http, object.sourceUrl, options)).resolves.toBe('* source');
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request).toHaveBeenCalledWith(expect.objectContaining({
+        method: 'GET', url: object.sourceUrl, qs: { version: 'workingArea' }, signal: controller.signal,
+        headers: expect.objectContaining({ Cookie: 'fixture-session=1', 'X-sap-adt-sessiontype': session_types.stateful })
+      }));
+      request.mockResolvedValueOnce({ status: 401, statusText: 'Unauthorized', body: '', headers: {} });
+      await expect(getObjectSource(http, object.sourceUrl, options)).rejects.toThrow();
+      expect(request).toHaveBeenCalledTimes(2);
+      controller.abort();
+      await expect(getObjectSource(http, object.sourceUrl, options)).rejects.toMatchObject({ name: 'AbortError' });
+      expect(request).toHaveBeenCalledTimes(2);
+    } finally {
+      http.close();
+    }
   });
 
   it.each([

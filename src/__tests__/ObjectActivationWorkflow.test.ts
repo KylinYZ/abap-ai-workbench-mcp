@@ -12,9 +12,9 @@ import { SafetyPolicy } from '../safe/SafetyPolicy';
 import { ObjectActivationPlanStore } from '../safe/ObjectActivationPlanStore';
 import { ObjectActivationWorkflow } from '../safe/ObjectActivationWorkflow';
 import type { InactiveObjectRecord } from '../adt/index.js';
-import type { ObjectActivationPreviewResult, PreviewObjectActivationInput } from '../safe/objectActivationTypes.js';
-import type { ObjectActivationSelectionDiagnostics } from '../safe/ObjectActivationWorkflow.js';
+import type { PreviewObjectActivationInput } from '../safe/objectActivationTypes.js';
 import { inactiveObjects, InactiveObjectFeedDecodeError } from '../adt/api/activate';
+import { objectStructure } from '../adt/api/objectstructure';
 import { SafeAbapError } from '../safe/errors';
 import type { AdtHTTP } from '../adt/AdtHTTP';
 import { syntheticInactiveObjectsXml } from './fixtures/inactiveObjects';
@@ -26,8 +26,7 @@ import { parseOfflineActivation } from './fixtures/activation';
  * no_inactive_objects 分支由专门用例断言。
  */
 async function expectPreview(workflow: ObjectActivationWorkflow, input: PreviewObjectActivationInput = {}) {
-  const result: ObjectActivationPreviewResult & { diagnostics?: ObjectActivationSelectionDiagnostics } |
-    { status: 'no_inactive_objects'; diagnostics?: ObjectActivationSelectionDiagnostics } = await workflow.preview(input);
+  const result = await workflow.preview(input);
   if (result.status !== 'preview') throw new Error(`Expected a preview plan but got ${result.status}`);
   return result;
 }
@@ -99,6 +98,24 @@ function classTree(): InactiveObjectRecord[] {
     include('ZCL_ALPHA_IMPLEMENTATIONS', 'includes/implementations'),
     include('ZCL_ALPHA_METHOD', 'methods/run', `${uri}/includes/implementations`)
   ];
+}
+
+function classIncludeWithoutParent() {
+  const root = inactiveRecords()[0].object!;
+  const parentUri = root['adtcore:uri'];
+  const include = { ...root,
+    'adtcore:uri': parentUri + '/includes/definitions',
+    'adtcore:type': 'CLAS/OCN/definitions',
+    'adtcore:parentUri': ''
+  };
+  const childXml = '<class:include class:includeType="definitions" adtcore:name="ZCL_ALPHA" adtcore:type="CLAS/OCN/definitions" abapsource:sourceUri="./includes/definitions"/>';
+  const structureXml = '<class:abapClass xmlns:class="http://www.sap.com/adt/oo/classes" xmlns:adtcore="http://www.sap.com/adt/core"'
+    + ' xmlns:abapsource="http://www.sap.com/adt/abapsource" class:visibility="public" adtcore:name="ZCL_ALPHA" adtcore:type="CLAS/OC">'
+    + childXml + '</class:abapClass>';
+  const request = jest.fn().mockResolvedValue({ body: structureXml });
+  const readStructure = (uri: string, version: 'inactive') => objectStructure({ request } as unknown as AdtHTTP, uri, version);
+  return { include, parentUri, childXml, structureXml, request, readStructure,
+    searchObject: jest.fn().mockResolvedValue([root]) };
 }
 
 /** ADT activate 的成功响应样例。 */
@@ -744,15 +761,97 @@ describe('ObjectActivationWorkflow', () => {
       status: 'no_inactive_objects', confirmationRequired: false,
       diagnostics: {
         matchingRecordCount: 4, candidateCount: 0, excludedCount: 1, notFoundObjectNames: [],
+        parentUri: { missingCount: 1, resolvedCount: 0, unresolvedCount: 1 },
         excludedObjects: [{
           objectName: 'ZCL_ALPHA_DEFINITIONS',
-          reasons: [{ code: 'MISSING_TYPED_REFERENCE', message: expect.stringContaining('parentUri') }]
+          reasons: [{ code: 'PARENT_URI_MISSING', message: expect.stringContaining('parentUri') }]
         }]
       }
     });
     await expect(test.workflow.apply('activation-1')).rejects.toMatchObject({ code: 'PLAN_NOT_FOUND' });
     expect(test.client.activate).not.toHaveBeenCalled();
   });
+
+  it('freezes a missing Include parent only after read-only SAP class metadata proves its typed identity', async () => {
+    const { include, parentUri, request, readStructure, searchObject } = classIncludeWithoutParent();
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue([{ object: include }]), objectStructure: readStructure, searchObject });
+    const handlers = new SafeActivationHandlers(test.workflow, {
+      supportsFormElicitation: () => false,
+      elicitInput: jest.fn(),
+      applyConfirmed: jest.fn()
+    });
+    const response = await handlers.handle('previewObjectActivation', { objectNames: ['ZCL_ALPHA'] });
+    expect(response.structuredContent).toMatchObject({
+      status: 'preview', diagnostics: { parentUri: { missingCount: 1, resolvedCount: 1, unresolvedCount: 0 } },
+      plan: { objects: [{ objectName: 'ZCL_ALPHA', objectType: 'CLAS/OCN/DEFINITIONS', parentUri }] }
+    });
+    expect(request).toHaveBeenCalledExactlyOnceWith(parentUri, { qs: { version: 'inactive' } });
+    expect(include['adtcore:parentUri']).toBe('');
+    expect(test.client.activate).not.toHaveBeenCalled();
+    await expect(test.workflow.apply('activation-1')).resolves.toMatchObject({ status: 'success' });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(test.client.activate).toHaveBeenCalledExactlyOnceWith([{
+      'adtcore:uri': include['adtcore:uri'], 'adtcore:type': 'CLAS/OCN/DEFINITIONS',
+      'adtcore:name': 'ZCL_ALPHA', 'adtcore:parentUri': parentUri
+    }], true);
+  });
+
+  it.each(['root', 'name', 'type', 'uri', 'ambiguous', 'unavailable'])(
+    'fails closed when missing Include parent evidence is %s', async evidence => {
+      const { include, childXml, structureXml, request, readStructure, searchObject } = classIncludeWithoutParent();
+      let xml = structureXml;
+      if (evidence === 'root') xml = xml.replace('adtcore:name="ZCL_ALPHA"', 'adtcore:name="ZCL_OTHER"');
+      if (evidence === 'name') xml = xml.replace(childXml, childXml.replace('ZCL_ALPHA', 'ZCL_OTHER'));
+      if (evidence === 'type') xml = xml.replace('CLAS/OCN/definitions', 'CLAS/OCN/macros');
+      if (evidence === 'uri') xml = xml.replace('./includes/definitions', '../zcl_other/includes/definitions');
+      if (evidence === 'ambiguous') xml = xml.replace(childXml, childXml + childXml);
+      if (evidence === 'unavailable') request.mockRejectedValue(new Error('Metadata unavailable.'));
+      else request.mockResolvedValue({ body: xml });
+      const test = setup({ inactiveObjects: jest.fn().mockResolvedValue([{ object: include }]), objectStructure: readStructure, searchObject });
+      await expect(test.workflow.preview({ objectNames: ['ZCL_ALPHA'] })).resolves.toMatchObject({
+        status: 'no_inactive_objects', diagnostics: {
+          parentUri: { missingCount: 1, resolvedCount: 0, unresolvedCount: 1 },
+          excludedObjects: [{ reasons: [{ code: 'PARENT_URI_MISSING' }] }],
+          targetIssues: [{ code: 'INCOMPLETE_OBJECT_TREE' }]
+        }
+      });
+      expect(() => test.workflow.status('activation-1')).toThrow();
+    }
+  );
+
+  it('detects lost metadata evidence as drift before dispatch', async () => {
+    const { include, childXml, structureXml, request, readStructure, searchObject } = classIncludeWithoutParent();
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue([{ object: include }]), objectStructure: readStructure, searchObject });
+    await expectPreview(test.workflow, { objectNames: ['ZCL_ALPHA'] });
+    request.mockResolvedValue({ body: structureXml.replace(childXml, '') });
+    await expect(test.workflow.apply('activation-1')).rejects.toMatchObject({ code: 'STATE_DRIFT', stage: 'DRIFT_CHECK' });
+    expect(test.client.activate).not.toHaveBeenCalled();
+  });
+
+  it('reports missing parents in an unfiltered preview without supplementing its activation scope', async () => {
+    const { include, request, readStructure } = classIncludeWithoutParent();
+    const test = setup({ inactiveObjects: jest.fn().mockResolvedValue([{ object: include }, inactiveRecords()[1]]), objectStructure: readStructure });
+    const result = await expectPreview(test.workflow);
+    expect(result.plan.objects.map(object => object.objectName)).toEqual(['ZPROG_BETA']);
+    expect(result.diagnostics).toMatchObject({
+      parentUri: { missingCount: 1, resolvedCount: 0, unresolvedCount: 1 },
+      excludedObjects: [{ objectName: 'ZCL_ALPHA', reasons: [{ code: 'PARENT_URI_MISSING' }] }]
+    });
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each(['owner mismatch', 'owner missing', 'duplicate feed identity'])(
+    'does not use class metadata to bypass %s', async issue => {
+      const { include, request, readStructure, searchObject } = classIncludeWithoutParent();
+      const records = [{ object: include }];
+      if (issue === 'owner mismatch') include.user = 'OTHERUSER';
+      if (issue === 'owner missing') include.user = '';
+      if (issue === 'duplicate feed identity') records.push({ object: { ...include } });
+      const test = setup({ inactiveObjects: jest.fn().mockResolvedValue(records), objectStructure: readStructure, searchObject });
+      await expect(test.workflow.preview({ objectNames: ['ZCL_ALPHA'] })).resolves.toMatchObject({ status: 'no_inactive_objects' });
+      expect(request).not.toHaveBeenCalled();
+    }
+  );
 
   it('reports an unobserved exact name without guessing a subobject relationship', async () => {
     const test = setup();

@@ -1,7 +1,8 @@
 import { ValidateObjectUrl, ValidateStateful } from "../AdtException"
 import { AdtHTTP, RequestOptions } from "../AdtHTTP"
-import { xmlArray, xmlNode, xmlNodeAttr, xmlRoot, fullParse, btoa, parse, encodeEntity } from "../utilities"
+import { xmlArray, xmlNode, xmlNodeAttr, fullParse, btoa, parse, encodeEntity } from "../utilities"
 import { ObjectVersion } from "./objectstructure"
+import { readDdicDocument, type DdicReadMedia } from "./ddicReadMedia.js"
 
 export interface AdtLock {
   LOCK_HANDLE: string
@@ -14,6 +15,9 @@ export interface AdtLock {
 }
 export interface ObjectSourceOptions {
   version?: ObjectVersion
+  signal?: AbortSignal
+  /** Used to observe a locked work area without login, session rotation or retry. */
+  existingStatefulSession?: boolean
   gitUser?: string
   gitPassword?: string
 }
@@ -31,7 +35,10 @@ export async function getObjectSource(
     if (gitPassword) config.headers.Password = btoa(gitPassword)
   }
   if (version) config.qs = { version }
-  const response = await h.request(objectSourceUrl, config)
+  if (options?.signal) config.signal = options.signal
+  const response = options?.existingStatefulSession
+    ? await h.readInExistingStatefulSession(objectSourceUrl, config)
+    : await h.request(objectSourceUrl, config)
   return response.body as string
 }
 
@@ -250,68 +257,69 @@ export async function getDomainProperties(
   h: AdtHTTP,
   domainUrl: string,
   version?: ObjectVersion
-): Promise<{ metaData: DomainMetaData; properties: DomainProperties }> {
+): Promise<{ metaData: DomainMetaData; properties: DomainProperties; media?: DdicReadMedia }> {
   ValidateObjectUrl(domainUrl)
   const qs = version ? { version } : {}
-  const response = await h.request(domainUrl, { qs })
-  const res = fullParse(response.body)
-  const root = xmlRoot(res)
+  const response = await readDdicDocument(h, domainUrl, 'domains', qs, true)
+  // Fixed values are strings, even when they look like numbers or booleans.
+  const root = fullParse(response.body, { parseTagValue: false, removeNSPrefix: true, parseAttributeValue: false }).domain
+  if (!root || typeof root !== 'object' || !root.content) {
+    throw new Error('getDomainProperties: response is missing the domain content.')
+  }
   const attr = xmlNodeAttr(root) || {}
 
-  const packageAttr = xmlNodeAttr(xmlNode(root, "adtcore:packageRef")) || {}
+  const packageAttr = xmlNodeAttr(root.packageRef) || {}
 
   const metaData: DomainMetaData = {
-    name: attr["adtcore:name"],
-    description: attr["adtcore:description"] || "",
-    language: attr["adtcore:language"],
-    masterLanguage: attr["adtcore:masterLanguage"] || "",
-    masterSystem: attr["adtcore:masterSystem"] || "",
-    responsible: attr["adtcore:responsible"],
-    packageName: packageAttr["adtcore:name"] || "",
-    packageDescription: packageAttr["adtcore:description"],
-    packageUri: packageAttr["adtcore:uri"]
+    name: attr.name,
+    description: attr.description || "",
+    language: attr.language,
+    masterLanguage: attr.masterLanguage || "",
+    masterSystem: attr.masterSystem || "",
+    responsible: attr.responsible,
+    packageName: packageAttr.name || "",
+    packageDescription: packageAttr.description,
+    packageUri: packageAttr.uri
   }
 
-  const content = xmlNode(root, "doma:content")
-  const typeInfo = xmlNode(content, "doma:typeInformation") || {}
-  const outputInfo = xmlNode(content, "doma:outputInformation") || {}
-  const valueInfoNode = xmlNode(content, "doma:valueInformation")
+  const { typeInformation: typeInfo = {}, outputInformation: outputInfo = {}, valueInformation: valueInfoNode } = root.content
 
   const typeInformation: DomainTypeInformation = {
-    datatype: typeInfo["doma:datatype"] || "",
-    length: Number(typeInfo["doma:length"]) || 0,
-    decimals: Number(typeInfo["doma:decimals"]) || 0
+    datatype: typeInfo.datatype || "",
+    length: Number(typeInfo.length) || 0,
+    decimals: Number(typeInfo.decimals) || 0
   }
 
   const outputInformation: DomainOutputInformation = {
-    length: Number(outputInfo["doma:length"]) || 0,
-    style: outputInfo["doma:style"] || undefined,
-    conversionExit: outputInfo["doma:conversionExit"] || undefined,
-    signExists: outputInfo["doma:signExists"] === true,
-    lowercase: outputInfo["doma:lowercase"] === true,
-    ampmFormat: outputInfo["doma:ampmFormat"] === true
+    length: Number(outputInfo.length) || 0,
+    style: outputInfo.style || undefined,
+    conversionExit: outputInfo.conversionExit || undefined,
+    signExists: outputInfo.signExists === 'true',
+    lowercase: outputInfo.lowercase === 'true',
+    ampmFormat: outputInfo.ampmFormat === 'true'
   }
 
   let valueInformation: DomainValueInformation | undefined
   if (valueInfoNode) {
-    const valueTableRefAttr = xmlNodeAttr(xmlNode(valueInfoNode, "doma:valueTableRef")) || {}
-    const fixValueArr = xmlArray<any>(valueInfoNode, "doma:fixValues", "doma:fixValue")
+    const valueTableRefAttr = xmlNodeAttr(valueInfoNode.valueTableRef) || {}
+    const fixValueArr = xmlArray<any>(valueInfoNode, "fixValues", "fixValue")
     const fixValues: DomainFixValue[] = fixValueArr.map(fv => ({
-      low: fv["doma:low"] || "",
-      high: fv["doma:high"] || undefined,
-      text: fv["doma:text"] || undefined
+      low: fv.low || "",
+      high: fv.high || undefined,
+      text: fv.text || undefined
     }))
 
     valueInformation = {
-      valueTableRef: valueTableRefAttr["adtcore:name"] || "",
-      appendExists: valueInfoNode["doma:appendExists"] === true,
+      valueTableRef: valueTableRefAttr.name || "",
+      appendExists: valueInfoNode.appendExists === 'true',
       fixValues: fixValues.length > 0 ? fixValues : undefined
     }
   }
 
   return {
     metaData,
-    properties: { typeInformation, outputInformation, valueInformation }
+    properties: { typeInformation, outputInformation, valueInformation },
+    media: response.media
   }
 }
 
@@ -487,54 +495,55 @@ export async function getDataElementProperties(
   h: AdtHTTP,
   dataElementUrl: string,
   version?: ObjectVersion
-): Promise<{ metaData: DataElementMetaData; properties: DataElementProperties }> {
+): Promise<{ metaData: DataElementMetaData; properties: DataElementProperties; media?: DdicReadMedia }> {
   ValidateObjectUrl(dataElementUrl)
   const qs = version ? { version } : {}
-  const response = await h.request(dataElementUrl, { qs })
-  const res = fullParse(response.body)
-  const root = xmlRoot(res)
+  const response = await readDdicDocument(h, dataElementUrl, 'dataelements', qs, true)
+  const root = fullParse(response.body, { parseTagValue: false, removeNSPrefix: true, parseAttributeValue: false }).wbobj
+  const dtel = root?.dataElement
+  if (!dtel || typeof dtel !== 'object') {
+    throw new Error('getDataElementProperties: response is missing dataElement.')
+  }
   const attr = xmlNodeAttr(root)
 
-  const packageAttr = xmlNodeAttr(xmlNode(root, "adtcore:packageRef")) || {}
+  const packageAttr = xmlNodeAttr(root.packageRef) || {}
 
   const metaData: DataElementMetaData = {
-    name: attr["adtcore:name"],
-    description: attr["adtcore:description"] || "",
-    language: attr["adtcore:language"],
-    masterLanguage: attr["adtcore:masterLanguage"] || "",
-    masterSystem: attr["adtcore:masterSystem"] || "",
-    responsible: attr["adtcore:responsible"],
-    packageName: packageAttr["adtcore:name"] || "",
-    packageDescription: packageAttr["adtcore:description"],
-    packageUri: packageAttr["adtcore:uri"]
+    name: attr.name,
+    description: attr.description || "",
+    language: attr.language,
+    masterLanguage: attr.masterLanguage || "",
+    masterSystem: attr.masterSystem || "",
+    responsible: attr.responsible,
+    packageName: packageAttr.name || "",
+    packageDescription: packageAttr.description,
+    packageUri: packageAttr.uri
   }
-
-  const dtel = xmlNode(root, "dtel:dataElement")
 
   const properties: DataElementProperties = {
-    typeName: dtel["dtel:typeName"] || "",
-    dataType: dtel["dtel:dataType"] || "",
-    dataTypeLength: Number(dtel["dtel:dataTypeLength"]) || 0,
-    dataTypeDecimals: Number(dtel["dtel:dataTypeDecimals"]) || 0,
+    typeName: dtel.typeName || "",
+    dataType: dtel.dataType || "",
+    dataTypeLength: Number(dtel.dataTypeLength) || 0,
+    dataTypeDecimals: Number(dtel.dataTypeDecimals) || 0,
     fieldLabels: {
-      shortFieldLabel: dtel["dtel:shortFieldLabel"] || "",
-      shortFieldLength: Number(dtel["dtel:shortFieldLength"]) || undefined,
-      mediumFieldLabel: dtel["dtel:mediumFieldLabel"] || "",
-      mediumFieldLength: Number(dtel["dtel:mediumFieldLength"]) || undefined,
-      longFieldLabel: dtel["dtel:longFieldLabel"] || "",
-      longFieldLength: Number(dtel["dtel:longFieldLength"]) || undefined,
-      headingFieldLabel: dtel["dtel:headingFieldLabel"] || "",
-      headingFieldLength: Number(dtel["dtel:headingFieldLength"]) || undefined
+      shortFieldLabel: dtel.shortFieldLabel || "",
+      shortFieldLength: Number(dtel.shortFieldLength) || undefined,
+      mediumFieldLabel: dtel.mediumFieldLabel || "",
+      mediumFieldLength: Number(dtel.mediumFieldLength) || undefined,
+      longFieldLabel: dtel.longFieldLabel || "",
+      longFieldLength: Number(dtel.longFieldLength) || undefined,
+      headingFieldLabel: dtel.headingFieldLabel || "",
+      headingFieldLength: Number(dtel.headingFieldLength) || undefined
     },
-    searchHelp: dtel["dtel:searchHelp"] || undefined,
-    searchHelpParameter: dtel["dtel:searchHelpParameter"] || undefined,
-    setGetParameter: dtel["dtel:setGetParameter"] || undefined,
-    defaultComponentName: dtel["dtel:defaultComponentName"] || undefined,
-    deactivateInputHistory: dtel["dtel:deactivateInputHistory"] === true,
-    changeDocument: dtel["dtel:changeDocument"] === true,
-    leftToRightDirection: dtel["dtel:leftToRightDirection"] === true,
-    deactivateBIDIFiltering: dtel["dtel:deactivateBIDIFiltering"] === true
+    searchHelp: dtel.searchHelp || undefined,
+    searchHelpParameter: dtel.searchHelpParameter || undefined,
+    setGetParameter: dtel.setGetParameter || undefined,
+    defaultComponentName: dtel.defaultComponentName || undefined,
+    deactivateInputHistory: dtel.deactivateInputHistory === 'true',
+    changeDocument: dtel.changeDocument === 'true',
+    leftToRightDirection: dtel.leftToRightDirection === 'true',
+    deactivateBIDIFiltering: dtel.deactivateBIDIFiltering === 'true'
   }
 
-  return { metaData, properties }
+  return { metaData, properties, media: response.media }
 }

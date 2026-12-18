@@ -49,6 +49,9 @@ try {
     && names.includes('getRepositoryObjectCreationStatus')
     && actions.some(action => action.action === 'create' && action.params.objectKind === 'PROGRAM')
     && actions.some(action => action.action === 'read')
+    && ['transaction', 'import_status', 'trace'].every(name => actions.some(action => action.action === name))
+    && ['summary', 'ifSourceHash', 'classInclude'].every(field =>
+      listed.tools.find(tool => tool.name === 'inspectAbapObject')?.inputSchema.properties?.[field])
     && actions.some(action => action.action === 'diagnose')
     && actions.some(action => action.action === 'develop');
   process.stdout.write(`${passed ? 'PASS' : 'FAIL'} focused MCP entrypoint: tools=${names.length}, sap=${names.includes('sap')}, sapDoctor=${names.includes('sapDoctor')}, helpActions=${actions.length}\n`);
